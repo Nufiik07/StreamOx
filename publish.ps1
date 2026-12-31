@@ -110,7 +110,7 @@ if (-not $stagedFiles) {
     }
 }
 
-$forbiddenFilePattern = '(^|/)(config\.toml|scene\.json|scenes_.*\.json|bot\.toml|soundboard\.toml|points\.json|pet_state\.toml|streak\.toml|producer\.toml|alerts\.json|portable\.txt|\.env)$|^(target|clips|recordings|packs)/'
+$forbiddenFilePattern = '(^|/)(config\.toml|scene\.json|scenes_.*\.json|bot\.toml|automod\.toml|commands\.toml|timers\.toml|quotes\.toml|loyalty\.json|soundboard\.toml|points\.json|pet_state\.toml|streak\.toml|producer\.toml|alerts\.json|portable\.txt|\.env)$|^(target|clips|recordings|packs)/'
 foreach ($f in $stagedFiles) {
     if ($f -match $forbiddenFilePattern) {
         & git reset | Out-Null

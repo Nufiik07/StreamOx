@@ -214,6 +214,7 @@ pub fn is_command_allowed(perms: &ModeratorPermissions, cmd: &RemoteCommand) -> 
         | RemoteCommand::ResumePanic
         | RemoteCommand::IrlForceBrb { .. }
         | RemoteCommand::IrlToggleAutoSwitch
+        | RemoteCommand::ToggleHateRaidShield
         | RemoteCommand::RunMacro { .. } => perms.switch_scenes_and_safety,
 
         RemoteCommand::SetCategory { .. } | RemoteCommand::SetStreamInfo { .. } => {
@@ -246,7 +247,11 @@ pub fn is_command_allowed(perms: &ModeratorPermissions, cmd: &RemoteCommand) -> 
         | RemoteCommand::ClearDrawings
         | RemoteCommand::YouTubeAction { .. }
         | RemoteCommand::SendChat { .. }
-        | RemoteCommand::Moderate { .. } => perms.edit_overlays_and_engagement,
+        | RemoteCommand::Moderate { .. }
+        | RemoteCommand::BotAddBannedWord { .. }
+        | RemoteCommand::BotAddQuote { .. }
+        | RemoteCommand::BotToggleCommand { .. }
+        | RemoteCommand::BotToggleTimer { .. } => perms.edit_overlays_and_engagement,
 
         RemoteCommand::StartStream
         | RemoteCommand::StopStream
@@ -273,6 +278,11 @@ pub fn describe_mod_command(cmd: &RemoteCommand) -> String {
         RemoteCommand::TogglePanicBlur => "toggled Panic Blur".into(),
         RemoteCommand::TriggerPanic => "ACTIVATED GLOBAL PANIC SHIELD".into(),
         RemoteCommand::ResumePanic => "resumed stream from Panic Shield".into(),
+        RemoteCommand::ToggleHateRaidShield => "toggled Anti-Hate-Raid Shield".into(),
+        RemoteCommand::BotAddBannedWord { word } => format!("added banned word '{word}'"),
+        RemoteCommand::BotAddQuote { .. } => "added new stream quote".into(),
+        RemoteCommand::BotToggleCommand { trigger } => format!("toggled bot command '{trigger}'"),
+        RemoteCommand::BotToggleTimer { name } => format!("toggled bot timer '{name}'"),
         RemoteCommand::YouTubeAction { action, .. } => format!("YouTube player -> {action}"),
         RemoteCommand::SetCategory { category } => format!("changed category to '{category}'"),
         RemoteCommand::SetStreamInfo { title, category, .. } => {

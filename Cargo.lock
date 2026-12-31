@@ -4190,6 +4190,7 @@ name = "streamox-bot"
 version = "1.5.0-beta.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "serde",
  "serde_json",
  "streamox-core",

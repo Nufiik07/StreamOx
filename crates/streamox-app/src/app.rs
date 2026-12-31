@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -7,8 +7,11 @@ use streamox_alerts::{
     EventSubHandle, WebhookServerHandle,
 };
 use streamox_bot::{
-    BotConfig, BotContext, BotEngine, GiveawayManager, LivePoll, MiniGameKind, MiniGameManager,
-    PointsCommandResult, PointsStore,
+    handle_utility_command, AutoModAction, AutoModConfig, AutoModEngine, AutoModVerdict,
+    BotConfig, BotContext, BotEngine, CommandEngine, CommandsStore, FunGamesConfig,
+    FunGamesEngine, GiveawayManager, LivePoll, LoyaltyStore, MiniGameKind, MiniGameManager,
+    PointsCommandResult, PointsStore, QuoteStore, SmartTimerEngine, TemplateContext, TimersStore,
+    UtilityAction,
 };
 use streamox_core::{
     is_inside_home_zone, is_newer_version, resolve_runtime_data_dir, AlertKind, AppConfig,
@@ -102,6 +105,16 @@ pub enum SidebarTab {
     #[default]
     Layers,
     Inspect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BotUiTab {
+    #[default]
+    Overview,
+    Commands,
+    Timers,
+    AutoMod,
+    LoyaltyFun,
 }
 
 /// Scroll/pause state of one chat view (docked, chat-only, or pop-out).
@@ -456,6 +469,33 @@ pub struct StreamOxApp {
     pub replay_ring: VecDeque<PreviewFrame>,
     pub last_replay_ring_sample: Instant,
     pub replay_playback: Option<InstantReplayPlayback>,
+
+    // Pro Bot Overhaul (AutoMod, Commands, Timers, Quotes, Loyalty, Fun Games) + Chat Readability Pacer
+    pub automod_config: AutoModConfig,
+    pub automod_path: PathBuf,
+    pub automod: AutoModEngine,
+    pub commands_store: CommandsStore,
+    pub commands_path: PathBuf,
+    pub command_engine: CommandEngine,
+    pub timers_store: TimersStore,
+    pub timers_path: PathBuf,
+    pub smart_timer_engine: SmartTimerEngine,
+    pub quote_store: QuoteStore,
+    pub quotes_path: PathBuf,
+    pub loyalty_store: LoyaltyStore,
+    pub loyalty_path: PathBuf,
+    pub last_watchtime_tick: Instant,
+    pub active_chatters_minute: HashSet<String>,
+    pub fun_games_cfg: FunGamesConfig,
+    pub fun_games: FunGamesEngine,
+    pub bot_ui_tab: BotUiTab,
+    pub bot_cmd_search: String,
+    pub bot_test_output: String,
+    pub bot_new_ban_word: String,
+    pub bot_new_domain: String,
+    pub bot_new_quote: String,
+    pub bot_viewer_search: String,
+    pub chat_pacer: crate::chat_pacing::ChatPacer,
 }
 
 impl StreamOxApp {
@@ -496,6 +536,16 @@ impl StreamOxApp {
         let trivia_path = PathBuf::from("trivia.json");
         let mut minigames = MiniGameManager::default();
         minigames.load_trivia(&trivia_path);
+        let automod_path = PathBuf::from("automod.toml");
+        let automod_config = AutoModConfig::load_or_default(&automod_path);
+        let commands_path = PathBuf::from("commands.toml");
+        let commands_store = CommandsStore::load_or_default(&commands_path);
+        let timers_path = PathBuf::from("timers.toml");
+        let timers_store = TimersStore::load_or_default(&timers_path);
+        let quotes_path = PathBuf::from("quotes.toml");
+        let quote_store = QuoteStore::load_or_default(&quotes_path);
+        let loyalty_path = PathBuf::from("loyalty.json");
+        let loyalty_store = LoyaltyStore::load_or_default(&loyalty_path);
         let (_, portable_mode) = resolve_runtime_data_dir();
 
         Self {
@@ -701,6 +751,31 @@ impl StreamOxApp {
             replay_ring: VecDeque::with_capacity(160),
             last_replay_ring_sample: Instant::now(),
             replay_playback: None,
+            automod_config,
+            automod_path,
+            automod: AutoModEngine::default(),
+            commands_store,
+            commands_path,
+            command_engine: CommandEngine::default(),
+            timers_store,
+            timers_path,
+            smart_timer_engine: SmartTimerEngine::default(),
+            quote_store,
+            quotes_path,
+            loyalty_store,
+            loyalty_path,
+            last_watchtime_tick: Instant::now(),
+            active_chatters_minute: HashSet::new(),
+            fun_games_cfg: FunGamesConfig::default(),
+            fun_games: FunGamesEngine::default(),
+            bot_ui_tab: BotUiTab::Overview,
+            bot_cmd_search: String::new(),
+            bot_test_output: String::new(),
+            bot_new_ban_word: String::new(),
+            bot_new_domain: String::new(),
+            bot_new_quote: String::new(),
+            bot_viewer_search: String::new(),
+            chat_pacer: crate::chat_pacing::ChatPacer::default(),
         }
     }
 
@@ -2479,6 +2554,105 @@ impl StreamOxApp {
                     vod_track: c.vod_track,
                 })
                 .collect(),
+            hate_raid_active: self.automod.hate_raid_shield,
+            bot_commands: self
+                .commands_store
+                .commands
+                .iter()
+                .map(|c| (c.trigger.clone(), c.enabled))
+                .collect(),
+            bot_timers: self
+                .timers_store
+                .timers
+                .iter()
+                .map(|t| (t.name.clone(), t.enabled))
+                .collect(),
+            quotes_count: self.quote_store.quotes.len(),
+            mod_log_recent: self
+                .automod
+                .mod_log
+                .iter()
+                .take(15)
+                .map(|e| format!("[{}] {} ({:?}): {}", e.timestamp, e.user, e.action, e.reason))
+                .collect(),
+        }
+    }
+
+    pub fn save_automod(&self) {
+        if let Err(e) = self.automod_config.save(&self.automod_path) {
+            self.bus.log(format!("ERROR: could not save automod.toml: {e}"));
+        }
+    }
+
+    pub fn save_commands(&self) {
+        if let Err(e) = self.commands_store.save(&self.commands_path) {
+            self.bus.log(format!("ERROR: could not save commands.toml: {e}"));
+        }
+    }
+
+    pub fn save_timers(&self) {
+        if let Err(e) = self.timers_store.save(&self.timers_path) {
+            self.bus.log(format!("ERROR: could not save timers.toml: {e}"));
+        }
+    }
+
+    pub fn save_quotes(&self) {
+        if let Err(e) = self.quote_store.save(&self.quotes_path) {
+            self.bus.log(format!("ERROR: could not save quotes.toml: {e}"));
+        }
+    }
+
+    pub fn save_loyalty(&self) {
+        if let Err(e) = self.loyalty_store.save(&self.loyalty_path) {
+            self.bus.log(format!("ERROR: could not save loyalty.json: {e}"));
+        }
+    }
+
+    pub fn streamer_mention_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for raw in [
+            &self.config.twitch_channel,
+            &self.config.twitch_username,
+            &self.config.kick_channel,
+        ] {
+            let clean = raw.trim().trim_start_matches(['#', '@']).to_string();
+            if !clean.is_empty() && !names.iter().any(|x: &String| x.eq_ignore_ascii_case(&clean)) {
+                names.push(clean);
+            }
+        }
+        names
+    }
+
+    pub fn formatted_uptime_human(&self) -> String {
+        if !matches!(self.state, StreamState::Live { .. }) {
+            return "Offline".to_string();
+        }
+        let secs = self.stats.uptime_secs;
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if h > 0 {
+            format!("{h}h {m}m")
+        } else {
+            format!("{m}m")
+        }
+    }
+
+    pub fn toggle_hate_raid_shield(&mut self) {
+        let active = self.automod.toggle_hate_raid_shield();
+        if active {
+            self.slow_mode = true;
+            self.followers_only = true;
+            self.bus.publish(StreamEvent::SendChat("/slow 15".into()));
+            self.bus.publish(StreamEvent::SendChat("/followers 10m".into()));
+            self.bus.system("ANTI-HATE-RAID SHIELD ENABLED — Slow mode + Followers-only + strict spam filter active");
+            self.bus.hud_notice("ANTI-HATE-RAID SHIELD ON!");
+        } else {
+            self.slow_mode = false;
+            self.followers_only = false;
+            self.bus.publish(StreamEvent::SendChat("/slowoff".into()));
+            self.bus.publish(StreamEvent::SendChat("/followersoff".into()));
+            self.bus.system("Anti-Hate-Raid Shield disabled");
+            self.bus.hud_notice("Hate-Raid Shield OFF");
         }
     }
 
@@ -2500,11 +2674,19 @@ impl StreamOxApp {
                         m.deleted = true;
                     }
                 }
+                if !msg_id.is_empty() {
+                    self.chat_pacer.mark_deleted(msg_id);
+                }
             }
             ModAction::Timeout { username, .. } | ModAction::Ban { username, .. } => {
                 for m in &mut self.chat {
                     if m.user.eq_ignore_ascii_case(username) {
                         m.deleted = true;
+                    }
+                }
+                for e in &mut self.chat_pacer.visible {
+                    if e.item.user.eq_ignore_ascii_case(username) {
+                        e.item.deleted = true;
                     }
                 }
             }
@@ -2702,6 +2884,7 @@ impl StreamOxApp {
             AlertKind::Sub => ("PrimeSupporter".to_string(), "Tier 1 Subscription · 3 months".to_string()),
             AlertKind::Raid => ("NightRaider".to_string(), "Raiding with 42 viewers".to_string()),
             AlertKind::Donate => ("GenerousFan".to_string(), "$10.00 — Keep up the great stream!".to_string()),
+            AlertKind::Shoutout => ("CoolCreator".to_string(), "Go check them out and drop a follow!".to_string()),
             AlertKind::Marker => ("Streamer".to_string(), "Test marker".to_string()),
             AlertKind::HypeClip => ("Streamer".to_string(), "Hype clip saved to clips/".to_string()),
         };
@@ -3422,6 +3605,18 @@ impl StreamOxApp {
                 self.clear_all_drawings();
             }
         }
+        // Global Chat Readability manual pause hotkey (`Ctrl+Shift+P`)
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::P)) {
+            let names = self.streamer_mention_names();
+            self.chat_pacer
+                .toggle_manual_pause(&self.config.chat_readability, Instant::now(), &names);
+            let msg = if self.chat_pacer.manual_paused {
+                "Chat reading paused (Ctrl+Shift+P)"
+            } else {
+                "Chat reading resumed"
+            };
+            self.bus.hud_notice(msg);
+        }
     }
 
     fn push_log(&mut self, s: String) {
@@ -3444,6 +3639,68 @@ impl StreamOxApp {
             match self.rx.try_recv() {
                 Ok(ev) => match ev {
                     StreamEvent::ChatMessage { id, user_id, user, color, badges, platform, text, timestamp } => {
+                        let hm = timestamp.with_timezone(&chrono::Local).format("%H:%M").to_string();
+                        let now = Instant::now();
+                        let is_local_vip = self.loyalty_store.is_local_vip(&user);
+
+                        // 0. Pro AutoMod & Anti-Hate-Raid Shield runs FIRST in real time (0 ms delay, independent of slow-read!)
+                        if self.bot_config.enabled && !id.starts_with("local-") {
+                            let verdict = self.automod.check_message(
+                                &self.automod_config,
+                                &user,
+                                &badges,
+                                is_local_vip,
+                                &text,
+                                now,
+                                self.config.language,
+                            );
+                            if let AutoModVerdict::Block {
+                                action,
+                                reason,
+                                warning_reply,
+                                strike,
+                                triggered_hate_raid,
+                            } = verdict
+                            {
+                                let mod_act = match action {
+                                    AutoModAction::Delete => ModAction::Delete {
+                                        msg_id: id.clone(),
+                                        username: user.clone(),
+                                    },
+                                    AutoModAction::Timeout60s => ModAction::Timeout {
+                                        user_id: user_id.clone(),
+                                        username: user.clone(),
+                                        duration_secs: 60,
+                                    },
+                                    AutoModAction::Timeout10m => ModAction::Timeout {
+                                        user_id: user_id.clone(),
+                                        username: user.clone(),
+                                        duration_secs: 600,
+                                    },
+                                    AutoModAction::Ban => ModAction::Ban {
+                                        user_id: user_id.clone(),
+                                        username: user.clone(),
+                                    },
+                                };
+                                self.execute_moderation(mod_act);
+                                if let Some(warn) = warning_reply {
+                                    self.bus.publish(StreamEvent::SendChat(warn));
+                                }
+                                if triggered_hate_raid {
+                                    self.slow_mode = true;
+                                    self.followers_only = true;
+                                    self.bus.publish(StreamEvent::SendChat("/slow 15".into()));
+                                    self.bus.publish(StreamEvent::SendChat("/followers 10m".into()));
+                                    self.bus.system("AUTO-DETECTED HATE RAID — Shield Mode + Slow/Followers activated!");
+                                    self.bus.hud_notice("HATE-RAID SHIELD TRIGGERED!");
+                                }
+                                self.push_log(format!(
+                                    "[AutoMod] {user} -> {action:?} (strike #{strike}): {reason}"
+                                ));
+                                continue;
+                            }
+                        }
+
                         let show_plat_tag = self.config.has_kick_channel() || self.config.has_youtube_chat();
                         self.overlay_chat.push(OverlayChatMessage {
                             user: user.clone(),
@@ -3456,8 +3713,18 @@ impl StreamOxApp {
                             },
                             text: text.clone(),
                         });
-                        let hm = timestamp.with_timezone(&chrono::Local).format("%H:%M").to_string();
-                        let now = Instant::now();
+
+                        // Track unified loyalty + watchtime activity + smart timer chat lines
+                        if !id.starts_with("local-") {
+                            let bonus = if self.bot_config.points_enabled {
+                                self.bot_config.points_per_message
+                            } else {
+                                0
+                            };
+                            self.loyalty_store.record_message(&user, bonus);
+                            self.active_chatters_minute.insert(user.clone());
+                            self.smart_timer_engine.record_chat_line(&self.timers_store);
+                        }
 
                         // v0.5 Hype Detector Auto-Clipper
                         if let Some(reason) = self.hype_detector.observe(&text, now, &self.hype_config) {
@@ -3647,26 +3914,163 @@ impl StreamOxApp {
                             self.apply_minigame_outcome(mg_out);
                         }
 
-                        // v0.5 Native Chat Bot Command Evaluator (skip own local echo to prevent loops)
-                        if !id.starts_with("local-") {
-                            let uptime_s = crate::theme::fmt_uptime(self.stats.uptime_secs);
-                            let ctx = BotContext {
+                        // Pro Bot Engine: Streamer Utilities, Quotes, Points Fun Games & Custom Commands (0 ms real-time!)
+                        if self.bot_config.enabled && !id.starts_with("local-") {
+                            let bot_name = self.bot_config.resolved_bot_name();
+                            let uptime_human = self.formatted_uptime_human();
+                            let wt_str = LoyaltyStore::format_watchtime(self.loyalty_store.watch_mins(&user));
+                            let rank_str = self.loyalty_store.rank_for(&user);
+                            let pet_str = format!("{} (Lv.{})", self.pet_state.name, self.pet_state.level);
+                            let user_pts = self.loyalty_store.points(&user);
+                            let mut handled_pro_cmd = false;
+
+                            // 1. Custom Commands (`commands.toml`) — takes priority so user can customize !uptime, !lurk, !so, etc.
+                            let tctx = TemplateContext {
                                 user: &user,
-                                uptime_str: &uptime_s,
+                                touser: &user,
                                 game: &self.config.stream_category,
+                                title: &self.config.stream_title,
+                                uptime: &uptime_human,
+                                count: 0,
+                                points: user_pts,
+                                watchtime: &wt_str,
+                                rank: &rank_str,
+                                streak: self.streak.current_streak_days,
+                                pet: &pet_str,
+                                query: "",
                             };
-                            if let Some(reply) = self.bot_engine.handle_chat(
-                                &mut self.bot_config,
+                            let loyalty_ref = &mut self.loyalty_store;
+                            if let Some(reply) = self.command_engine.execute(
+                                &mut self.commands_store,
                                 &badges,
+                                is_local_vip,
                                 &text,
-                                &ctx,
+                                &tctx,
                                 now,
+                                |u, cost| loyalty_ref.spend_points(u, cost),
                             ) {
                                 self.bus.publish(StreamEvent::SendChat(reply));
+                                self.save_commands();
+                                handled_pro_cmd = true;
+                                // If it was !so @target, ALSO fire the on-stream Shoutout alert card!
+                                let fw = text.split_whitespace().next().unwrap_or("");
+                                if fw.eq_ignore_ascii_case("!so") || fw.eq_ignore_ascii_case("!shoutout") {
+                                    if let Some(tgt) = text.split_whitespace().nth(1) {
+                                        let clean_tgt = tgt.trim_start_matches('@').to_string();
+                                        if !clean_tgt.is_empty() {
+                                            self.bus.publish(StreamEvent::Shoutout {
+                                                username: clean_tgt,
+                                                detail: format!("Shoutout from @{user}!"),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. Built-in Quote System (`!addquote`, `!quote`, `!delquote`)
+                            if !handled_pro_cmd {
+                                let seed = self.fun_games.next_rand();
+                                if let Some((qreply, dirty)) = self.quote_store.handle_command(
+                                    &user,
+                                    &badges,
+                                    is_local_vip,
+                                    &text,
+                                    &self.config.stream_category,
+                                    seed,
+                                ) {
+                                    self.bus.publish(StreamEvent::SendChat(format!("{bot_name}: {qreply}")));
+                                    if dirty {
+                                        self.save_quotes();
+                                    }
+                                    handled_pro_cmd = true;
+                                }
+                            }
+
+                            // 3. Fun Channel-Points Games (`!gamble`, `!slots`, `!duel` + `!accept`, `!8ball`, `!coinflip`)
+                            if !handled_pro_cmd {
+                                if let Some((greply, dirty)) = self.fun_games.handle_command(
+                                    &self.fun_games_cfg,
+                                    &mut self.loyalty_store,
+                                    &user,
+                                    &text,
+                                    &bot_name,
+                                    now,
+                                ) {
+                                    self.bus.publish(StreamEvent::SendChat(greply));
+                                    if dirty {
+                                        self.save_loyalty();
+                                    }
+                                    handled_pro_cmd = true;
+                                }
+                            }
+
+                            // 4. Built-in Streamer & Mod Utilities (`!so`, `!title`, `!game`, `!permit`, `!uptime`, `!lurk`, `!commands`, `!watchtime`, `!rank`, `!points`, `!top`)
+                            if !handled_pro_cmd {
+                                let triggers: Vec<String> = self
+                                    .commands_store
+                                    .commands
+                                    .iter()
+                                    .filter(|c| c.enabled)
+                                    .map(|c| c.trigger.clone())
+                                    .collect();
+                                if let Some(uact) = handle_utility_command(
+                                    &user,
+                                    &badges,
+                                    is_local_vip,
+                                    &text,
+                                    &bot_name,
+                                    &uptime_human,
+                                    &self.config.stream_category,
+                                    &self.loyalty_store,
+                                    &triggers,
+                                ) {
+                                    handled_pro_cmd = true;
+                                    match uact {
+                                        UtilityAction::Reply(msg) => {
+                                            self.bus.publish(StreamEvent::SendChat(msg));
+                                        }
+                                        UtilityAction::Shoutout { username, chat_reply, detail } => {
+                                            self.bus.publish(StreamEvent::SendChat(chat_reply));
+                                            self.bus.publish(StreamEvent::Shoutout { username, detail });
+                                        }
+                                        UtilityAction::UpdateTitle { title, reply } => {
+                                            self.config.stream_title = title;
+                                            self.update_stream_info();
+                                            self.bus.publish(StreamEvent::SendChat(reply));
+                                        }
+                                        UtilityAction::UpdateCategory { category, reply } => {
+                                            self.set_live_category(category, None);
+                                            self.bus.publish(StreamEvent::SendChat(reply));
+                                        }
+                                        UtilityAction::PermitUser { username, reply } => {
+                                            self.automod.grant_permit(&username, now, 60);
+                                            self.bus.publish(StreamEvent::SendChat(reply));
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 5. Legacy bot.toml fallback commands
+                            if !handled_pro_cmd {
+                                let uptime_s = crate::theme::fmt_uptime(self.stats.uptime_secs);
+                                let ctx = BotContext {
+                                    user: &user,
+                                    uptime_str: &uptime_s,
+                                    game: &self.config.stream_category,
+                                };
+                                if let Some(reply) = self.bot_engine.handle_chat(
+                                    &mut self.bot_config,
+                                    &badges,
+                                    &text,
+                                    &ctx,
+                                    now,
+                                ) {
+                                    self.bus.publish(StreamEvent::SendChat(reply));
+                                }
                             }
                         }
 
-                        self.chat.push(ChatItem {
+                        let chat_item = ChatItem {
                             id,
                             user_id,
                             user,
@@ -3677,7 +4081,15 @@ impl StreamOxApp {
                             timestamp_hm: hm,
                             received_at: now,
                             deleted: false,
-                        });
+                        };
+                        let mention_names = self.streamer_mention_names();
+                        self.chat_pacer.enqueue(
+                            chat_item.clone(),
+                            &self.config.chat_readability,
+                            &mention_names,
+                            now,
+                        );
+                        self.chat.push(chat_item);
                         for v in [&mut self.chat_view, &mut self.popout_chat_view] {
                             if v.paused || !v.pinned_to_bottom {
                                 v.unread_count += 1;
@@ -4128,6 +4540,33 @@ impl StreamOxApp {
                                 self.save_config_quiet();
                             }
                         }
+                        RemoteCommand::ToggleHateRaidShield => {
+                            self.toggle_hate_raid_shield();
+                        }
+                        RemoteCommand::BotAddBannedWord { word } => {
+                            if self.automod_config.add_banned_word(&word, None) {
+                                self.save_automod();
+                                self.bus.system(format!("AutoMod: added banned word '{word}'"));
+                            }
+                        }
+                        RemoteCommand::BotAddQuote { text } => {
+                            if let Some(q) = self.quote_store.add_quote(&text, "Moderator", &self.config.stream_category) {
+                                self.save_quotes();
+                                self.bus.system(format!("Added Quote #{}: {}", q.id, q.text));
+                            }
+                        }
+                        RemoteCommand::BotToggleCommand { trigger } => {
+                            if let Some(c) = self.commands_store.commands.iter_mut().find(|c| c.trigger.eq_ignore_ascii_case(&trigger)) {
+                                c.enabled = !c.enabled;
+                                self.save_commands();
+                            }
+                        }
+                        RemoteCommand::BotToggleTimer { name } => {
+                            if let Some(t) = self.timers_store.timers.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&name)) {
+                                t.enabled = !t.enabled;
+                                self.save_timers();
+                            }
+                        }
                     },
                     StreamEvent::Bridge(bev) => match bev {
                         BridgeEvent::EmoteSync { provider, channel, emotes } => {
@@ -4194,6 +4633,7 @@ impl StreamOxApp {
                                 m.deleted = true;
                             }
                         }
+                        self.chat_pacer.mark_deleted(&msg_id);
                     }
                     StreamEvent::UserModerated { username, summary } => {
                         for m in &mut self.chat {
@@ -4242,6 +4682,24 @@ impl StreamOxApp {
                             timestamp,
                         });
                     }
+                    StreamEvent::Shoutout { username, detail } => {
+                        let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+                        self.push_activity(ActivityItem {
+                            category: ActivityCategory::Alert(AlertKind::Shoutout),
+                            headline: AlertKind::Shoutout.headline(&username),
+                            detail: detail.clone(),
+                            timestamp: ts,
+                        });
+                        self.active_alert = Some(ActiveAlert {
+                            kind: AlertKind::Shoutout,
+                            user: username.clone(),
+                            detail,
+                            custom_image_path: String::new(),
+                            started_at: Instant::now(),
+                            duration_secs: self.config.alert_duration_secs.clamp(3.0, 12.0),
+                        });
+                        self.bus.hud_notice(format!("Shoutout: @{username}!"));
+                    }
                     StreamEvent::CategoryChanged { .. } | StreamEvent::PollStarted { .. } | StreamEvent::PollEnded { .. } => {}
                     StreamEvent::SendChat(_) => {}
                 },
@@ -4258,6 +4716,7 @@ pub fn alert_kind_color(kind: AlertKind) -> egui::Color32 {
         AlertKind::Sub => crate::theme::PURPLE,
         AlertKind::Raid => crate::theme::LIVE_RED,
         AlertKind::Donate => crate::theme::EMERALD,
+        AlertKind::Shoutout => crate::theme::ACCENT_HOVER,
         AlertKind::Marker | AlertKind::HypeClip => crate::theme::AMBER,
     }
 }
@@ -4466,8 +4925,48 @@ impl eframe::App for StreamOxApp {
         }
         if self.last_timer_poll.elapsed() >= Duration::from_secs(2) {
             self.last_timer_poll = Instant::now();
-            for msg in self.bot_engine.poll_timers(&self.bot_config, Instant::now()) {
-                self.bus.publish(StreamEvent::SendChat(msg));
+            if self.bot_config.enabled {
+                let is_live = matches!(self.state, StreamState::Live { .. });
+                let uptime_human = self.formatted_uptime_human();
+                let pet_str = format!("{} (Lv.{})", self.pet_state.name, self.pet_state.level);
+                let tctx = TemplateContext {
+                    user: "Chat",
+                    touser: "Chat",
+                    game: &self.config.stream_category,
+                    title: &self.config.stream_title,
+                    uptime: &uptime_human,
+                    count: 0,
+                    points: 0,
+                    watchtime: "0m",
+                    rank: "Viewer",
+                    streak: self.streak.current_streak_days,
+                    pet: &pet_str,
+                    query: "",
+                };
+                if let Some(msg) = self.smart_timer_engine.poll(&self.timers_store, is_live, &tctx, now) {
+                    self.bus.publish(StreamEvent::SendChat(msg));
+                }
+                for msg in self.bot_engine.poll_timers(&self.bot_config, now) {
+                    self.bus.publish(StreamEvent::SendChat(msg));
+                }
+            }
+        }
+        // Tick client-side Chat Readability slow-read queue (releases 1 message per interval when not paused)
+        let mention_names = self.streamer_mention_names();
+        self.chat_pacer
+            .tick(now, &self.config.chat_readability, &mention_names);
+        // Tick Loyalty watchtime (+1 min every 60s for active chatters while LIVE)
+        if self.last_watchtime_tick.elapsed() >= Duration::from_secs(60) {
+            self.last_watchtime_tick = now;
+            if matches!(self.state, StreamState::Live { .. }) && !self.active_chatters_minute.is_empty() {
+                let bonus = if self.bot_config.points_enabled { 5 } else { 0 };
+                let chatters: Vec<String> = self.active_chatters_minute.drain().collect();
+                for u in chatters {
+                    self.loyalty_store.add_watch_minute(&u, bonus);
+                }
+                self.save_loyalty();
+            } else {
+                self.active_chatters_minute.clear();
             }
         }
         self.sync_remote_snapshot();

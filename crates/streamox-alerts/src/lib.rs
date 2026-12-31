@@ -108,7 +108,7 @@ impl AlertStudioConfig {
             AlertKind::Sub => &self.sub,
             AlertKind::Raid => &self.raid,
             AlertKind::Donate => &self.donate,
-            AlertKind::Marker | AlertKind::HypeClip => &self.follow,
+            AlertKind::Shoutout | AlertKind::Marker | AlertKind::HypeClip => &self.follow,
         }
     }
 

@@ -5,6 +5,7 @@
 
 mod app;
 mod audio;
+mod chat_pacing;
 mod emotes;
 mod icons;
 mod logo;

@@ -4,179 +4,186 @@
 
 <br /><br />
 
-[![Status: Public Beta](https://img.shields.io/badge/Status-Public%20Beta-F59E0B?style=flat&labelColor=111114)](https://github.com/Nufiik07/streamox/releases)
-[![CI Build](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml/badge.svg)](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/Nufiik07/streamox?include_prereleases&style=flat&color=3B82F6)](https://github.com/Nufiik07/streamox/releases)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0--only-232329?style=flat&labelColor=111114&color=3B82F6)](LICENSE)
-[![Rust 100% Native](https://img.shields.io/badge/Rust-100%25%20Native%20egui-111114?style=flat&color=10B981)](Cargo.toml)
-[![Platforms](https://img.shields.io/badge/Platforms-Twitch%20%7C%20Kick%20%7C%20YouTube-111114?style=flat&color=232329)](#multi-platform-broadcast--unified-chat)
+**Native Rust streaming studio replacing OBS, StreamElements, Nightbot, and paid IRL relays — zero Chromium, ~75 MB RAM.**
 
-**An ultra-lightweight, open-source, 100% native Rust streaming studio replacing OBS + StreamElements + paid IRL relays — with zero Electron, zero CEF, and zero browser-source bloat.**
+<br />
 
-> **Public Beta (`v1.5.0-beta.1`):** StreamOx Desktop (Windows) & StreamOx Mobile (Flutter Android/iOS) are in active public beta. Feedback, bug reports, and ideas are very welcome on [GitHub Issues](https://github.com/Nufiik07/streamox/issues)!
+[![Public Beta](https://img.shields.io/badge/Status-Public%20Beta-F59E0B?style=flat-square&labelColor=111114)](https://github.com/Nufiik07/streamox/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/Nufiik07/streamox/ci.yml?branch=main&label=CI&style=flat-square&labelColor=111114)](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Nufiik07/streamox?include_prereleases&label=Release&style=flat-square&labelColor=111114&color=3B82F6)](https://github.com/Nufiik07/streamox/releases)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-3B82F6?style=flat-square&labelColor=111114)](LICENSE)
+[![Pure Rust](https://img.shields.io/badge/Rust-100%25%20Native-10B981?style=flat-square&labelColor=111114)](Cargo.toml)
+[![RAM](https://img.shields.io/badge/Memory-~75%20MB%20RAM-232329?style=flat-square&labelColor=111114)](#why-streamox)
 
-[Download Beta Release](https://github.com/Nufiik07/streamox/releases) · [Features](#feature-highlights) · [StreamOx Mobile](mobile/README.md) · [OBS 1-Click Migration](#1-click-migration-from-obs-studio) · [Architecture](#workspace-architecture) · [Build from Source](#build-from-source)
+<br />
+
+[Download Beta](#quick-start) &middot; [Features](#features) &middot; [Screenshots](#screenshots) &middot; [OBS Migration](#obs-migration) &middot; [License](#license)
 
 </div>
 
 ---
 
-## Why StreamOx?
+## Why StreamOx
 
-Traditional streaming setups force creators to juggle **OBS Studio + Chromium Browser Sources + StreamElements + third-party chatbots + paid IRL cloud relays**, eating 1–3 GB of RAM and stealing frame pacing from games.
-
-**StreamOx** compiles into a single native Rust binary with GPU-accelerated `egui`/`eframe` rendering, direct FFmpeg hardware encoding (`NVENC` / `AMF` / `QSV` / `x264`), and every creator tool built right in — while starting cleanly on a **blank canvas** so you only enable what you actually use.
-
-| Capability | **StreamOx v1.5 Beta** | OBS Studio + StreamElements + LiveU / IRLToolkit |
-|---|---|---|
-| **Chromium / CEF Overhead** | **0 MB** (100% native Rust UI & overlays) | 400 MB – 2.5 GB across browser docks & overlays |
-| **Idle Studio RAM Footprint** | **~35–70 MB** (drops further in `F12` Sleep Mode) | 500 MB – 1.8 GB+ |
-| **1-Monitor Ghost HUD** | **Built-in** (`WDA_EXCLUDEFROMCAPTURE` + click-through `F9`) | Requires 3rd-party overlays / unsafe hooks |
-| **Per-App Audio & 1-Click VOD Shield** | **Built-in** Vertical dB VU Mixer + RNNoise AI + Auto-Duck | Manual WASAPI routing + external VSTs |
-| **Emergency Panic & Alt+Tab Shield** | **Built-in** (`Ctrl+Shift+Backspace` + auto-blur protected apps) | Manual hotkeys / plugins |
-| **Chat Bot, Giveaways, Polls & Pets 2.0** | **Built-in** (Twitch + Kick + YouTube unified, 7TV/BTTV/FFZ) | Requires 3–5 separate web dashboards |
-| **QR Mobile Remote Deck** | **Built-in** local Wi-Fi PWA + scannable QR code | Paid Stream Deck hardware / third-party servers |
-| **Home-PC IRL Rig + Anti-Dox Map** | **€0/month** (SRT ingest + auto-BRB + Home Safe Zone + BLE HR) | €30–€150+/month cloud relays & hardware |
-| **OBS Studio Scene Import** | **1-Click JSON Importer** (scenes, sources & transforms) | — |
+| Metric | **StreamOx Beta** | **OBS + StreamElements + Paid IRL** |
+| :--- | :--- | :--- |
+| **RAM Footprint** | **~75 MB** (lower in `F12` Sleep Mode) | 1.2–1.8 GB |
+| **Browser / Chromium Overhead** | **0% Native Rust** (`egui` / `eframe`) | Heavy CEF browser docks & sources |
+| **Multi-Platform & Chat** | **Twitch + Kick + YT Unified + Local Slow-Read** | Plugins & separate web dashboards |
+| **Audio & VOD Shield** | **Native WASAPI + 1-Click VOD Exclude** | Complex virtual cable routing |
+| **Built-In Creator Tools** | **Bot, AutoMod, Pets 2.0, Ghost HUD, Panic Shield, MCP** | 4+ external tools & overlays |
+| **Home-PC IRL Rig** | **€0/mo SRT + Auto-BRB + Map/BPM** | €40–80/mo cloud or €2,000+ backpack |
 
 ---
 
-## Feature Highlights
+## Features
 
-<details open>
-<summary><strong>Core Studio & Full OBS Parity</strong></summary>
-
-- **Multi-Layer Capture Sources**: Add multiple `Display Capture`, `Window Capture`, `Game Capture`, `Webcam` (Circle / Hexagon / Rounded masks + Chroma Key), `Nested Scenes` (cycle-protected), `Image Slideshow`, `Video / Media` (loop, trim, speed, green screen), `Color / Gradient Shapes`, `YouTube Player` (VOD-safe), and `Per-App Audio` layers in any scene.
-- **Pro 2-Column Add Source Modal**: Searchable source catalog with a 3-column **"Add Existing"** visual reuse grid so you never reconfigure your camera, chat, or alerts twice.
-- **Studio Mode (`Preview` | `Transition ->` | `Program Live`)**: Edit scenes silently on the left while viewers watch live Program on the right (`Fade`, `Cut`, `Slide`, `Pixel Dissolve`, `Glitch Flash`, `Stinger`).
-- **OBS-Grade Canvas Precision**: `Alt + Drag` edge cropping with green dashed indicators, `Ctrl+F` Fit to Screen, Stage Zoom (`50%–250%`) + Middle-drag / `Space+Drag` pan, Snap-to-grid + center guides, and a split-pane **Per-Source Filter Stack** (`Crop/Pad`, `Chroma Key`, `Color Correction`, `Corner/Border`, `Blur/Pixelate`, `Shadow/Glow`, `RNNoise`, `Gain`, `Limiter`).
-- **Performance Sleep Mode (`F12`)**: Suspends the main Studio preview & animations while live so games get maximum FPS, keeping only Chat, Ghost HUD, or headless tray active.
-- **Pro Broadcast Audio Mixer**: Switchable **Vertical Stereo dB VU Meters** (`0` to `-60 dB` + peak hold) and **Horizontal Bars**, pure-Rust **RNNoise** (`nnnoiseless`), **Auto-Ducking**, **-1 dB Limiter**, and 1-click **Twitch VOD Track 2** protection.
-- **Local Recording + Vertical 9:16 Auto-Clipper**: Crash-safe `.mkv` -> `.mp4` recording, circular Replay Buffer with **Chat-Spike Hype Auto-Clipper**, and automatic TikTok / YouTube Shorts 9:16 vertical clip generation.
-- **Profiles, Scene Collections, Virtual Camera & Localization (`EN` / `SK` / `CZ`)**.
-
-</details>
-
-<details>
-<summary><strong>Multi-Platform Broadcast & Unified Chat</strong></summary>
-
-- Stream to **Twitch**, **Kick**, **YouTube Live**, or **3-Way Multistream** simultaneously via FFmpeg `tee` muxing with auto-reconnect protection.
-- Unified real-time chat with platform badges (`[T]`, `[K]`, `[YT]`), native **7TV / BTTV / FFZ** emote rendering, 1-click moderation (Delete / Timeout / Ban), pop-out second-monitor chat window, and searchable Kick/Twitch **Category Picker** with per-scene auto-sync.
-
-</details>
-
-<details>
-<summary><strong>Themes, Dynamic Branding & Pro Desktop UI</strong></summary>
-
-- **7 Built-In Themes with Distinct Layouts**: `Modern` (neutral pro graphite modeled after Zed / DaVinci Resolve / Blender with 44px Activity Rail & 38px Top Bar), `Pixel` (authentic 8-bit bevel studio), `Old` (**Classic Easy Mode** with oversized beginner-friendly 3-block controls), `Kick` (**KickOx**), `Twitch` (**TwitchOx**), `YouTube` (**YouTubeOx**), and `Custom`.
-- **Dynamic Branding**: Wordmark, emblem color, and OS window title adapt automatically to `StreamOx`, `KickOx`, `TwitchOx`, or `YouTubeOx`.
-
-</details>
-
-<details>
-<summary><strong>Broadcast Overlays, Live Draw & Stream Pets 2.0</strong></summary>
-
-- **16 Animated Overlay Themes** (`Obsidian Glass`, `Cyber Cobalt`, `Kick Neon`, `Twitch Vapor`, `YouTube Crimson`, `Synthwave 84`, `Sakura Soft`, `Terminal Hacker`, `Gold Luxury`, `Arctic Ice`, `Pixel 8-Bit`, `Retro VHS`, and more) + **Free In-App Marketplace** + **1-click `.soxpack` sharing** (strictly strips all secrets).
-- **Stream Pets 2.0**: Genuine **16×16 multi-frame pixel-art sprites** (`Mini Ox`, `Cyber Cat`, `Arctic Fox`, `Pixel Dragon`, `Slime Buddy`) + cel-shaded vector pets with chat-glancing eyes, unlockable cosmetics (`Crown`, `Gaming Headset`, `Sunglasses`, `Wizard Hat`, `Streamer Scarf`), custom PNG/GIF sprite support, and viewer commands (`!feed`, `!pet`, `!play`).
-- **Live Draw / Telestrator (`F10`)**: Draw freehand, arrows, boxes, circles, highlighters, or quick text callouts live on stream with optional 5-second sports broadcast auto-fade.
-- **Native Creator Tools**: Custom `!commands` bot (`*Ox`), Live Giveaways, Cross-Platform Live Polls (`!1 !2`), Local Channel Points, Counters/Streaks, Subathon Timers, Soundboard ("StreamOx Blerps"), Native Windows TTS, and End-of-Stream Recap with YouTube Chapters export.
-
-</details>
-
-<details>
-<summary><strong>€0/mo Home-PC IRL Engine, Anti-Dox Map, Heart Rate & Mod Producer</strong></summary>
-
-- **Home-PC IRL Ingest**: Turn 1 or 2 ordinary phones into an SRT / browser camera IRL rig with automatic low-bitrate BRB fallback while your home PC keeps the stream online.
-- **IRL Live Map (`IrlMapWidget`)**: Built-in **Home Privacy Zone** (Haversine radius `500m–5km`) automatically freezes and hides the map whenever GPS enters your safe zone.
-- **Live Heart Rate (`HeartRateWidget`)**: Free **Web Bluetooth (`0x180D`/`0x2A37`)** phone bridge, Pulsoid/local webhook, or built-in simulator.
-- **€0/mo Moderator Remote Producer (`/mod`)**: Role-based revocable invite links (with Cloudflare Quick Tunnel & `!sox` chat fallback + `.soxpatch` / GitHub Gist offline sync) — moderators **never** see `stream_key`, `oauth_token`, or `config.toml`.
-- **Zero-Lag Chrome / Edge Extension (`extensions/streamox-chrome`)**: Unified 7TV/BTTV/FFZ web emotes + right-click *"Send Image/GIF to Overlay"* and *"Send Audio to Soundboard"*.
-
-</details>
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Native Rust Studio &amp; OBS Parity</strong><br />
+      Multi-layer Display, Window, Game, Webcam, Video, Slideshow, and Nested Scene capture with Studio Mode (Preview/Program), per-source filter stacks, Instant Replay, and 1-click OBS JSON import.
+    </td>
+    <td width="50%" valign="top">
+      <strong>6 Themes &amp; Easy Mode</strong><br />
+      Purpose-built layouts for every creator: Pro Graphite, KickOx, TwitchOx, YouTubeOx, 8-Bit Pixel, Custom, and Classic Easy Mode with oversized beginner controls and <code>EN</code>/<code>SK</code>/<code>CZ</code> localization.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Built-In Pro Bot &amp; AutoMod</strong><br />
+      Custom <code>&lt;Name&gt;Ox</code> bot identity with dynamic variables, anti-spam timers, wildcard/diacritics/leetspeak AutoMod, 1-click Anti-Hate-Raid shield, loyalty ranks, quotes, and chat mini-games — 0% AI bloat.
+    </td>
+    <td width="50%" valign="top">
+      <strong>€0/mo IRL Engine &amp; Mod Producer</strong><br />
+      1-phone or 2-phone home-PC SRT/camera ingest with automatic low-bitrate BRB fallback, Home-Zone anti-dox live map, BLE heart rate (BPM), and zero-secret <code>/mod</code> remote producer controls.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Performance Sleep &amp; Ghost HUD</strong><br />
+      Press <code>F12</code> to suspend the stage UI while live for maximum game FPS, keep the capture-excluded 1-monitor Ghost HUD (<code>F9</code>) on top of games, and lock down audio/video instantly with the Global Panic Button.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Native MCP Server</strong><br />
+      First-class Model Context Protocol server (<code>streamox-mcp.exe</code> stdio &amp; local <code>/mcp</code> HTTP) allowing Claude, Codex, or Cursor to build scenes and tune broadcasts with strict secret redaction.
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Screenshots Gallery
+## Screenshots
 
-> Screenshots live in [`docs/screenshots/`](docs/screenshots/README.md).
-
-| Modern Pro Studio | KickOx Dynamic Studio |
-|---|---|
-| ![Modern Studio](docs/screenshots/studio.png) | ![KickOx Studio](docs/screenshots/kickox.png) |
-
-| Classic Easy Mode | Creator Dashboard & Marketplace |
-|---|---|
-| ![Classic Easy Mode](docs/screenshots/classic-easy.png) | ![Creator Dashboard](docs/screenshots/dashboard.png) |
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/studio.png" alt="StreamOx Modern Pro Studio" width="100%" /><br />
+      <sub><strong>Modern Pro Studio</strong> — Neutral graphite workspace &amp; multi-layer stage</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/kickox.png" alt="KickOx Dynamic Studio" width="100%" /><br />
+      <sub><strong>KickOx Theme</strong> — Dynamic platform branding &amp; unified chat</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/classic-easy.png" alt="StreamOx Classic Easy Mode" width="100%" /><br />
+      <sub><strong>Classic Easy Mode</strong> — Simplified layout for fast onboarding</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/dashboard.png" alt="StreamOx Creator Dashboard" width="100%" /><br />
+      <sub><strong>Creator Dashboard</strong> — Pro Bot, telemetry, streaks, replay &amp; quick controls</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Quick Start
 
-### Option 1: Download Pre-Built Windows Release (Recommended)
-1. Download **`StreamOx-Windows-x64.zip`** from the [Latest Release](https://github.com/Nufiik07/streamox/releases/latest).
-2. Ensure **FFmpeg** is installed in `PATH` (`winget install Gyan.FFmpeg`).
-3. Extract and launch **`streamox.exe`**. *(Optional: drop an empty `portable.txt` beside `streamox.exe` for self-contained USB Portable Mode.)*
+1. **Download Beta** — Grab `StreamOx-Windows-x64.zip` from [GitHub Releases](https://github.com/Nufiik07/streamox/releases) and ensure `ffmpeg` is in `PATH` (`winget install Gyan.FFmpeg`).
+2. **Extract & Run** — Launch `streamox.exe` directly with zero installer required. Drop an empty `portable.txt` next to the binary for self-contained USB portable mode.
+3. **Create or Import** — Fresh installs open on a clean blank canvas. Click **Create First Scene** or use **Import from OBS** to bring over your existing scenes in seconds.
 
-### Option 2: Build from Source
-**Prerequisites:** Windows 10/11, [Rust toolchain](https://rustup.rs/) (`stable`), and `ffmpeg` in `PATH`.
+### OBS Migration
+
+Open StreamOx and click **Import from OBS** on the empty stage (or via **Settings -> Overlays & Alerts**). StreamOx automatically scans `%APPDATA%\obs-studio\basic\scenes\*.json` and imports scenes, source layers, transforms, media paths, and text sources without touching your OBS installation.
+
+---
+
+## Technical Reference
+
+<details>
+<summary><b>Architecture &amp; Workspace Crates</b></summary>
+
+StreamOx is structured as a modular 14-crate native Rust workspace:
+
+| Crate | Purpose |
+| :--- | :--- |
+| `streamox-core` | Async `EventBus`, TOML config, streaming profiles, `i18n` (`EN`/`SK`/`CZ`), streak tracker, anti-dox Haversine math, pet & recap models |
+| `streamox-overlay` | Multi-layer scenes, per-source filter stack, 16 animated themes, Pets 2.0 sprites, `.soxpack` bundles, OBS JSON importer |
+| `streamox-engine` | WASAPI real-time audio mixer (`cpal` + `nnnoiseless` RNNoise + auto-ducking + VOD pipe), FFmpeg multistream, local recorder, replay buffer, 9:16 clipper, TTS |
+| `streamox-app` | GPU-accelerated `egui`/`eframe` Studio UI, Studio Mode, local chat slow-read pacer, Win32 Ghost HUD, 5-tab Bot UI, system monitor |
+| `streamox-bot` | Pro AutoMod & Anti-Hate-Raid shield, `$(...)` custom commands, smart timers, quotes, unified loyalty/ranks, points games, giveaways, polls, chat mini-games |
+| `streamox-twitch` | Native WebSocket Twitch IRC client (`tokio-tungstenite`) and Helix API (stream info, categories, moderation) |
+| `streamox-kick` | Native Pusher WebSocket Kick live chat client and badge parser |
+| `streamox-youtube` | YouTube Live Chat and Super Chat listener with automatic donation alert triggers |
+| `streamox-emotes` | Async 7TV, BetterTTV, and FrankerFaceZ emote catalog loader and tokenizer |
+| `streamox-alerts` | Twitch EventSub WebSocket client and local donation webhook listener (Ko-fi, StreamElements, custom JSON) |
+| `streamox-remote` | Embedded `axum` + WebSocket server for QR Mobile Remote, Safe Remote Go Live, `/mod` producer, `/guest` cam, `/irl-cam`, Chrome bridge, and `/mcp` |
+| `streamox-irl` | Home-PC SRT ingest manager, LAN/Tailscale discovery, and Disconnect Protection hysteresis state machine |
+| `streamox-producer` | Role-based moderator access control, Cloudflare Quick Tunnel wrapper, `!sox` chat fallback, and `.soxpatch` / Gist offline sync |
+| `streamox-mcp` | Standalone stdio + HTTP JSON-RPC 2.0 MCP server (`streamox-mcp.exe`) with strict secret redaction |
+
+</details>
+
+<details>
+<summary><b>Build From Source &amp; MCP Setup</b></summary>
+
+**Prerequisites:** Windows 10/11, [Rust stable toolchain](https://rustup.rs/), and `ffmpeg` in `PATH`.
 
 ```powershell
 git clone https://github.com/Nufiik07/streamox.git
 cd streamox
-cargo build --release
-.\target\release\streamox.exe
-```
-
-Run the full test suite (94+ unit tests across 13 crates):
-```powershell
 cargo test --workspace
+cargo build --release --workspace
 ```
 
----
+Binaries are written to `target\release\streamox.exe` and `target\release\streamox-mcp.exe`.
 
-## 1-Click Migration from OBS Studio
+**MCP Client Configuration (Claude Desktop / Codex / Cursor):**
 
-Switching from OBS takes under 10 seconds:
-1. Open **StreamOx** (fresh installs start cleanly on a blank canvas).
-2. Click **`Import from OBS`** directly on the empty stage (or open *Settings → Overlays & Alerts → Import from OBS*).
-3. StreamOx auto-detects `%APPDATA%\obs-studio\basic\scenes\*.json` and imports your scenes, layers, transforms, media paths, and text sources cleanly.
+```json
+{
+  "mcpServers": {
+    "streamox": {
+      "command": "C:\\path\\to\\streamox-mcp.exe",
+      "env": {
+        "STREAMOX_URL": "http://127.0.0.1:8787"
+      }
+    }
+  }
+}
+```
 
----
+</details>
 
-## Workspace Architecture
+<details>
+<summary><b>Roadmap (v1.5 Beta &amp; Native Mobile App)</b></summary>
 
-StreamOx is engineered as a clean, modular **13-crate Rust workspace**:
+- [x] **v1.3–v1.4**: Multi-layer OBS-parity sources, Studio Mode, Filter Stack, real Windows WASAPI audio engine + RNNoise, Native MCP server, Chrome extension.
+- [x] **v1.5 Beta**: On-stream Instant Replay (`ReplayWidget`), Webcam Cinema LUTs & blur, Cross-Platform Chat Mini-Games, No Day Off Streak, Pro Bot & AutoMod overhaul, Local Chat Slow-Read engine, Safe Remote Go Live API, and Flutter Mobile Companion (`mobile/`).
+- [ ] **v1.6**: Native `wgpu` zero-copy DXGI GPU compositor and hardware-accelerated DirectShow Virtual Camera filter.
+- [ ] **v1.7**: Linux (Wayland / PipeWire) and macOS (ScreenCaptureKit) backend parity.
+- [ ] **v2.0**: Optional StreamOx Cloud Relay and public web Overlay & Designer portal.
 
-| Crate | Responsibility |
-|---|---|
-| `streamox-core` | Async `EventBus`, TOML config, Profiles, Haversine anti-dox math, `i18n` (`EN`/`SK`/`CZ`), Recap & Pet state |
-| `streamox-overlay` | Multi-layer scenes, `SourceFilter` stack, 16 animated themes, `pets_sprites` (16×16 + vector), `.soxpack`, OBS importer |
-| `streamox-engine` | FFmpeg streaming/multistream, `nnnoiseless` RNNoise DSP, Auto-Ducking, Local Recorder, Replay Buffer, 9:16 clipper, TTS, Webcam/Video capture |
-| `streamox-app` | Native GPU-accelerated `egui`/`eframe` Studio UI, Activity Rail, Studio Mode, Modals, Win32 Ghost HUD & CPU/RAM monitor |
-| `streamox-twitch` | Native WebSocket Twitch IRC client (`tokio-tungstenite`) + Twitch Helix API (Stream Info, Categories, Moderation) |
-| `streamox-kick` | Native Pusher WebSocket Kick live chat reader & platform badge parser |
-| `streamox-youtube` | YouTube Live Chat & Super Chat reader with automatic donation alert triggers |
-| `streamox-emotes` | Async 7TV, BetterTTV, and FrankerFaceZ emote catalog fetcher & tokenizer |
-| `streamox-remote` | Embedded `axum` + WebSocket server powering QR Mobile Remote, `/mod` Producer, `/guest` Cam, `/irl-cam` & Chrome Bridge |
-| `streamox-bot` | Native `*Ox` chat commands, timed announcements, Live Giveaways, Cross-Platform Polls & Local Channel Points |
-| `streamox-alerts` | Twitch EventSub WebSocket client + local Donation Webhook listener (Ko-fi / StreamElements / Custom JSON) |
-| `streamox-irl` | Home-PC SRT ingest manager, LAN/Tailscale endpoint discovery & Disconnect Protection hysteresis state machine |
-| `streamox-producer` | Role-based Moderator permissions, Cloudflare Quick Tunnel, `!sox` chat fallback & `.soxpatch` / GitHub Gist sync plugin |
-
----
-
-## Roadmap
-
-- **v1.3 (Current)**: Multi-layer Capture Sources, Nested Scenes, Source Filter Stack, Pro Add Source Modal, Studio Mode (Preview/Program), Vertical dB Mixer, Pets 2.0, `EN`/`SK`/`CZ` localization.
-- **v1.4**: Native `wgpu` zero-copy DXGI GPU compositor & hardware-accelerated DirectShow Virtual Camera filter.
-- **v1.5**: Linux (Wayland/PipeWire) & macOS (ScreenCaptureKit) native backend parity.
-- **v2.0**: StreamOx Cloud Relay (optional) & official web Overlay/Designer portal.
+</details>
 
 ---
 
-## License, Copyright & Brand Ownership
+## License
 
-- **Copyright**: Copyright © 2026 **StreamOx Studio (Nufiiik)**. All rights reserved.
-- **License**: Licensed strictly under **[GNU AGPL-3.0-only](LICENSE)**. Any modified or network-hosted derivative work must disclose complete corresponding source code under AGPL-3.0-only and retain all copyright & [`NOTICE`](NOTICE) attributions.
-- **Trademarks**: The names **StreamOx**, **KickOx**, **TwitchOx**, **YouTubeOx**, and all official emblems/banners are protected trademarks of **StreamOx Studio (Nufiiik)**. Forks must rebrand per [`TRADEMARK.md`](TRADEMARK.md).
-- **Commercial Licensing**: Need a proprietary/white-label license without AGPL-3.0 copyleft? See [`NOTICE`](NOTICE).
+Copyright &copy; 2026 **StreamOx Studio (Nufiiik)**. All rights reserved.
+
+StreamOx is free and open-source software licensed under **[GNU AGPL-3.0-only](LICENSE)**. Attribution and commercial licensing details are documented in [`NOTICE`](NOTICE); brand and logo usage rules are governed by [`TRADEMARK.md`](TRADEMARK.md).

@@ -10,6 +10,11 @@ config.toml
 scene.json
 scenes_*.json
 bot.toml
+automod.toml
+commands.toml
+timers.toml
+quotes.toml
+loyalty.json
 soundboard.toml
 points.json
 pet_state.toml

@@ -1,4 +1,5 @@
 use crate::app::{ChatPlatformFilter, StreamOxApp};
+use crate::chat_pacing::{ChatFilterTab, DisplayChatEntry};
 use crate::icons::{self, Icon};
 use crate::logo;
 use crate::theme::*;
@@ -6,9 +7,10 @@ use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Rect, RichText, Sense,
     Stroke, TextFormat, TextWrapMode, UiBuilder,
 };
+use std::time::Instant;
 use streamox_core::{
-    ChatBadge, ChatDockPosition, ChatPlatform, ModAction, StreamEvent, StreamState,
-    TwitchConnectionState, WorkspaceMode,
+    tr, ChatBadge, ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatPlatform, ModAction,
+    StreamEvent, StreamState, TwitchConnectionState, WorkspaceMode,
 };
 use streamox_emotes::{tokenize_message, EmoteSpan};
 use streamox_overlay::{ensure_readable_on_dark, fallback_user_color, parse_hex_color};
@@ -163,8 +165,13 @@ pub fn render_chat_panel(
     let mut view = if in_popout { app.popout_chat_view.clone() } else { app.chat_view.clone() };
     let show_ts = app.config.chat_show_timestamps;
     let can_mod = app.config.has_twitch_auth();
+    let lang = app.config.language;
     let (mut do_popout, mut do_ts, mut do_pause, mut do_clear, mut do_collapse, mut do_settings) =
         (false, false, false, false, false, false);
+    let mut cfg_dirty = false;
+    let mut do_jump_live = false;
+    let mut pin_entry: Option<DisplayChatEntry> = None;
+    let mut dismiss_pin = false;
     let mut set_chat_pos: Option<ChatDockPosition> = None;
     let mut send_text: Option<String> = None;
     let mut mod_to_run: Option<ModAction> = None;
@@ -175,8 +182,8 @@ pub fn render_chat_panel(
         let header_h = 30.0;
         let (header_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
 
-        let btn_count = 3 + usize::from(!in_popout) * 2 + usize::from(show_collapse);
-        let buttons_w = (btn_count as f32) * 28.0 + 6.0;
+        let btn_count = 5 + usize::from(!in_popout) * 2 + usize::from(show_collapse);
+        let buttons_w = (btn_count as f32) * 26.0 + 18.0;
         let right_rect = Rect::from_min_max(
             pos2((header_rect.right() - buttons_w).max(header_rect.left()), header_rect.top()),
             header_rect.max,
@@ -189,37 +196,124 @@ pub fn render_chat_panel(
         ui.scope_builder(
             UiBuilder::new().max_rect(right_rect).layout(Layout::right_to_left(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 if show_collapse
-                    && icons::icon_button(ui, Icon::ChevronRight, 24.0, false, "Hide chat panel").clicked()
+                    && icons::icon_button(ui, Icon::ChevronRight, 23.0, false, "Hide chat panel").clicked()
                 {
                     do_collapse = true;
                 }
-                if icons::icon_button_tinted(ui, Icon::Trash, 24.0, p.text_muted, LIVE_RED, "Clear chat").clicked() {
+                if icons::icon_button_tinted(ui, Icon::Trash, 23.0, p.text_muted, LIVE_RED, "Clear chat").clicked() {
                     do_clear = true;
                 }
+                let is_manual_paused = app.chat_pacer.manual_paused || view.paused;
                 if icons::icon_button(
                     ui,
-                    if view.paused { Icon::Play } else { Icon::Pause },
-                    24.0,
-                    view.paused,
-                    if view.paused { "Resume chat scroll" } else { "Pause chat scroll" },
+                    if is_manual_paused { Icon::Play } else { Icon::Pause },
+                    23.0,
+                    is_manual_paused,
+                    if is_manual_paused { "Resume chat (Ctrl+Shift+P)" } else { "Pause chat (Ctrl+Shift+P)" },
                 )
                 .clicked()
                 {
                     do_pause = true;
                 }
-                if icons::icon_button(ui, Icon::Clock, 24.0, show_ts, "Toggle timestamps").clicked() {
+                if icons::icon_button(ui, Icon::Clock, 23.0, show_ts, "Toggle timestamps").clicked() {
                     do_ts = true;
                 }
+
+                // `Aa` Chat Display Settings popover (font size, density, zebra, focus mode, unread line)
+                let aa_pid = ui.make_persistent_id((salt, "chat_display_pop"));
+                let aa_resp = ghost_button(ui, "Aa", false).on_hover_text(tr(lang, "chat_display"));
+                if aa_resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(aa_pid));
+                }
+                egui::popup_below_widget(
+                    ui,
+                    aa_pid,
+                    &aa_resp,
+                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                    |ui| {
+                        ui.set_min_width(230.0);
+                        section_label(ui, tr(lang, "chat_display"));
+                        ui.add_space(4.0);
+                        let r = &mut app.config.chat_readability;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Font Size").size(11.5).color(p.text_muted));
+                            cfg_dirty |= ui.add(egui::Slider::new(&mut r.font_size, 12.0..=24.0).step_by(0.5).suffix("px")).changed();
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Density").size(11.5).color(p.text_muted));
+                            for d in ChatLineDensity::all() {
+                                if tool_button(ui, d.label(), r.line_density == d).clicked() {
+                                    r.line_density = d;
+                                    cfg_dirty = true;
+                                }
+                            }
+                        });
+                        cfg_dirty |= ui.checkbox(&mut r.zebra_rows, "Alternating row shading").changed();
+                        cfg_dirty |= ui.checkbox(&mut r.focus_hide_badges, "Focus mode: hide badges").changed();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Max emotes/line").size(11.5).color(p.text_muted));
+                            cfg_dirty |= ui.add(egui::DragValue::new(&mut r.focus_max_emotes).range(0..=8)).changed();
+                            ui.label(RichText::new("(0=all)").size(10.0).color(p.text_dim));
+                        });
+                        cfg_dirty |= ui.checkbox(&mut r.show_unread_marker, "Unread marker line").changed();
+                    },
+                );
+
+                // Reading Speed / Slow-Read popover (`Live` / `Smooth` / `Chill` / `Custom`)
+                let spd_pid = ui.make_persistent_id((salt, "chat_speed_pop"));
+                let spd_active = app.config.chat_readability.pace_mode != ChatPaceMode::Live;
+                let spd_lbl = match app.config.chat_readability.pace_mode {
+                    ChatPaceMode::Live => "Live",
+                    ChatPaceMode::Smooth => "400ms",
+                    ChatPaceMode::Chill => "900ms",
+                    ChatPaceMode::Custom => "Slow",
+                };
+                let spd_resp = ghost_button(ui, spd_lbl, spd_active).on_hover_text(tr(lang, "chat_speed"));
+                if spd_resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(spd_pid));
+                }
+                egui::popup_below_widget(
+                    ui,
+                    spd_pid,
+                    &spd_resp,
+                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                    |ui| {
+                        ui.set_min_width(220.0);
+                        section_label(ui, tr(lang, "chat_speed"));
+                        ui.label(
+                            RichText::new("Visual reading pace only — Bot, AutoMod & Giveaways stay 0ms real-time.")
+                                .size(10.5)
+                                .color(p.text_dim),
+                        );
+                        ui.add_space(4.0);
+                        let r = &mut app.config.chat_readability;
+                        for pm in ChatPaceMode::all() {
+                            if ui.selectable_label(r.pace_mode == pm, pm.label()).clicked() {
+                                r.pace_mode = pm;
+                                cfg_dirty = true;
+                            }
+                        }
+                        if r.pace_mode == ChatPaceMode::Custom {
+                            cfg_dirty |= ui
+                                .add(egui::Slider::new(&mut r.custom_pace_ms, 100..=2500).suffix(" ms"))
+                                .changed();
+                        }
+                        ui.separator();
+                        cfg_dirty |= ui.checkbox(&mut r.hover_to_pause, "Instant Hover-to-Pause").changed();
+                        cfg_dirty |= ui.checkbox(&mut r.collapse_duplicates, "Collapse duplicates (GG ×N)").changed();
+                    },
+                );
+
                 if !in_popout
-                    && icons::icon_button(ui, Icon::Popout, 24.0, false, "Pop out chat to second monitor").clicked()
+                    && icons::icon_button(ui, Icon::Popout, 23.0, false, "Pop out chat to second monitor").clicked()
                 {
                     do_popout = true;
                 }
                 if !in_popout {
                     let pos_pid = ui.make_persistent_id((salt, "chat_pos_pop"));
-                    let pos_resp = icons::icon_button(ui, Icon::ChevronDown, 22.0, false, "Move Chat Dock side");
+                    let pos_resp = icons::icon_button(ui, Icon::ChevronDown, 21.0, false, "Move Chat Dock side");
                     if pos_resp.clicked() {
                         ui.memory_mut(|m| m.toggle_popup(pos_pid));
                     }
@@ -282,33 +376,89 @@ pub fn render_chat_panel(
                     names.join(" / ")
                 };
                 let label_color = if !has_t && !has_k && !has_y { p.text_muted } else { p.text_primary };
-                ui.add(egui::Label::new(bold(title, 13.5, label_color)).wrap_mode(TextWrapMode::Truncate))
+                ui.add(egui::Label::new(bold(title, 13.0, label_color)).wrap_mode(TextWrapMode::Truncate))
                     .on_hover_text(&status_tip);
             },
         );
 
+        // Compact borderless ghost Quick Filter Strip (`All` | `Questions & @` | `VIP / Mod` | `Subs & Alerts`)
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
+            for tab in ChatFilterTab::all() {
+                let lbl = match tab {
+                    ChatFilterTab::All => tr(lang, "chat_filter_all"),
+                    ChatFilterTab::QuestionsAndMentions => tr(lang, "chat_filter_qa"),
+                    ChatFilterTab::VipMod => tr(lang, "chat_filter_vip"),
+                    ChatFilterTab::SubsAlerts => tr(lang, "chat_filter_subs"),
+                };
+                if ghost_button(ui, lbl, app.chat_pacer.filter_tab == tab).clicked() {
+                    app.chat_pacer.filter_tab = tab;
+                }
+            }
+        });
+
         // Multi-platform filter row (`All` | `Twitch` | `Kick` | `YT`) when multiple platforms are configured
         if app.config.has_multiple_chat_platforms() {
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
                 for (f, lbl) in [
                     (ChatPlatformFilter::All, "All"),
                     (ChatPlatformFilter::Twitch, "Twitch"),
                     (ChatPlatformFilter::Kick, "Kick"),
                     (ChatPlatformFilter::YouTube, "YT"),
                 ] {
-                    if tool_button(ui, lbl, app.chat_filter == f).clicked() {
+                    if ghost_button(ui, lbl, app.chat_filter == f).clicked() {
                         app.chat_filter = f;
                     }
                 }
             });
         }
 
+        // Pinned-to-Reply collapsible banner (stays pinned until dismissed `×`)
+        if let Some(pinned) = app.chat_pacer.pinned.clone() {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(p.accent_tint)
+                .stroke(Stroke::new(1.0_f32, p.accent))
+                .corner_radius(p.ctrl_radius)
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(bold(tr(lang, "chat_pinned"), 10.0, p.accent_hover));
+                        ui.label(bold(&pinned.item.user, 11.5, p.text_primary));
+                        ui.add(
+                            egui::Label::new(RichText::new(&pinned.item.text).size(11.5).color(p.text_primary))
+                                .wrap_mode(TextWrapMode::Truncate),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ghost_button(ui, "×", false).on_hover_text("Dismiss pinned message").clicked() {
+                                dismiss_pin = true;
+                            }
+                        });
+                    });
+                });
+        }
+
+        // Subtle Hover-to-Pause top indicator
+        if app.config.chat_readability.hover_to_pause && app.chat_pacer.hover_paused && !app.chat_pacer.manual_paused {
+            ui.add_space(3.0);
+            egui::Frame::new()
+                .fill(p.bg_surface)
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(tr(lang, "chat_hover_paused")).size(10.5).color(AMBER));
+                });
+        }
+
         ui.add_space(4.0);
         let y = ui.cursor().top();
         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(p.border_w, p.border));
-        ui.add_space(6.0);
+        ui.add_space(4.0);
     }
 
     // ---- composer (bottom) ----
@@ -369,41 +519,64 @@ pub fn render_chat_panel(
             }
         });
 
-    // ---- message list with badges + inline 1-click moderation ----
-    let total = app.chat.len();
-    let shown = if view.paused { view.frozen_len.min(total) } else { total };
+    // ---- message list with readability controls, duplicate badges, filters, pin & 1-click moderation ----
+    let rcfg = app.config.chat_readability.clone();
+    let font_sz = rcfg.font_size.clamp(12.0, 24.0);
+    let pad_y = rcfg.line_density.row_pad_y();
+    let gap_y = rcfg.line_density.item_gap_y();
+    let is_paused_now = app.chat_pacer.is_paused(&rcfg) || view.paused;
+    let total = app.chat_pacer.visible.len();
     let mut list_rect = ui.available_rect_before_wrap();
     let mut selected_mod_idx = app.mod_selected_chat_idx;
     let mut confirm_ban_idx = app.mod_confirm_ban_idx;
+    let unread_id = app.chat_pacer.unread_marker_id.clone();
 
     egui::CentralPanel::default().frame(egui::Frame::new()).show_inside(ui, |ui| {
         let jump = std::mem::take(&mut view.jump_to_bottom);
         let out = egui::ScrollArea::vertical()
             .id_salt((salt, "scroll"))
             .auto_shrink([false, false])
-            .stick_to_bottom(view.pinned_to_bottom && !view.paused)
+            .stick_to_bottom(view.pinned_to_bottom && !is_paused_now)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                if shown == 0 {
+                ui.spacing_mut().item_spacing.y = gap_y;
+                if total == 0 {
                     ui.add_space(28.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("Waiting for messages...").color(TEXT_DIM));
                     });
                 }
                 let w = ui.available_width();
-                let regular = egui::FontId::proportional(13.5);
+                let regular = egui::FontId::proportional(font_sz);
                 let show_platform_badge = app.config.has_kick_channel() || app.config.has_youtube_chat();
                 let emo_flags = app.emote_flags();
-                let filter = if app.config.has_multiple_chat_platforms() {
+                let plat_filter = if app.config.has_multiple_chat_platforms() {
                     app.chat_filter
                 } else {
                     ChatPlatformFilter::All
                 };
-                for idx in 0..shown {
-                    let m = app.chat[idx].clone();
-                    if !filter.matches(m.platform) {
+                let tab_filter = app.chat_pacer.filter_tab;
+                let mut rendered_row = 0usize;
+
+                for idx in 0..total {
+                    let entry = app.chat_pacer.visible[idx].clone();
+                    let m = &entry.item;
+                    if !plat_filter.matches(m.platform) || !entry.matches_filter(tab_filter) {
                         continue;
                     }
+
+                    // Thin Unread Marker Divider
+                    if rcfg.show_unread_marker {
+                        if let Some(ref uid) = unread_id {
+                            if uid == &m.id {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(bold(format!("── {} ──", tr(lang, "chat_unread")), 10.0, p.accent_hover));
+                                });
+                                ui.add_space(2.0);
+                            }
+                        }
+                    }
+
                     let user_col = ensure_readable_on_dark(
                         m.color
                             .as_deref()
@@ -416,23 +589,29 @@ pub fn render_chat_panel(
                     let text_col = if m.deleted { p.text_dim } else { p.text_primary };
                     let strike = if m.deleted { Stroke::new(1.0_f32, p.text_dim) } else { Stroke::NONE };
                     let is_selected = selected_mod_idx == Some(idx);
+                    let zebra_bg = if rcfg.zebra_rows && (rendered_row % 2 == 1) {
+                        Color32::from_rgb(0x14, 0x14, 0x18)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    rendered_row += 1;
 
                     let resp = if !has_emotes {
                         let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = (w - 16.0).max(20.0);
+                        job.wrap.max_width = (w - 18.0).max(20.0);
                         if show_ts {
                             job.append(
                                 &format!("{}  ", m.timestamp_hm),
                                 0.0,
                                 TextFormat {
-                                    font_id: egui::FontId::proportional(11.0),
+                                    font_id: egui::FontId::proportional((font_sz - 2.5).max(10.0)),
                                     color: p.text_dim,
                                     valign: Align::Center,
                                     ..Default::default()
                                 },
                             );
                         }
-                        if show_platform_badge {
+                        if !rcfg.focus_hide_badges && show_platform_badge {
                             let (pbg, pfg) = match m.platform {
                                 ChatPlatform::Twitch => (TWITCH_PURPLE, Color32::WHITE),
                                 ChatPlatform::Kick => (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04)),
@@ -451,52 +630,87 @@ pub fn render_chat_panel(
                             );
                             job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
                         }
-                        for &b in &m.badges {
-                            let bc = badge_color(b);
-                            job.append(
-                                &format!(" {} ", b.short_label()),
-                                0.0,
-                                TextFormat {
-                                    font_id: bold_font(9.5),
-                                    color: Color32::WHITE,
-                                    background: bc.gamma_multiply(0.85),
-                                    valign: Align::Center,
-                                    ..Default::default()
-                                },
-                            );
-                            job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
+                        if !rcfg.focus_hide_badges {
+                            if entry.is_first_time {
+                                job.append(
+                                    " FIRST ",
+                                    0.0,
+                                    TextFormat {
+                                        font_id: bold_font(9.0),
+                                        color: Color32::WHITE,
+                                        background: EMERALD.gamma_multiply(0.85),
+                                        valign: Align::Center,
+                                        ..Default::default()
+                                    },
+                                );
+                                job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
+                            }
+                            for &b in &m.badges {
+                                let bc = badge_color(b);
+                                job.append(
+                                    &format!(" {} ", b.short_label()),
+                                    0.0,
+                                    TextFormat {
+                                        font_id: bold_font(9.5),
+                                        color: Color32::WHITE,
+                                        background: bc.gamma_multiply(0.85),
+                                        valign: Align::Center,
+                                        ..Default::default()
+                                    },
+                                );
+                                job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
+                            }
                         }
                         job.append(
                             &format!("{}  ", m.user),
                             0.0,
-                            TextFormat { font_id: bold_font(13.5), color: name_col, strikethrough: strike, ..Default::default() },
+                            TextFormat { font_id: bold_font(font_sz), color: name_col, strikethrough: strike, ..Default::default() },
                         );
                         job.append(
                             &m.text,
                             0.0,
                             TextFormat { font_id: regular.clone(), color: text_col, strikethrough: strike, ..Default::default() },
                         );
-                        let galley = ui.painter().layout_job(job);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(w, galley.size().y + 10.0), Sense::click());
-                        if resp.hovered() || is_selected {
-                            ui.painter().rect_filled(rect, p.ctrl_radius, p.bg_row_hover);
+                        if entry.repeat_count > 1 {
+                            job.append(
+                                &format!("  ×{} ", entry.repeat_count),
+                                0.0,
+                                TextFormat {
+                                    font_id: bold_font((font_sz - 1.5).max(10.5)),
+                                    color: p.accent_hover,
+                                    background: p.accent_tint,
+                                    valign: Align::Center,
+                                    ..Default::default()
+                                },
+                            );
                         }
-                        ui.painter().galley(rect.min + vec2(8.0, 5.0), galley, p.text_primary);
+                        let galley = ui.painter().layout_job(job);
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, galley.size().y + pad_y + 2.0), Sense::click());
+                        let bg = if resp.hovered() || is_selected { p.bg_row_hover } else { zebra_bg };
+                        if bg != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(rect, p.ctrl_radius, bg);
+                        }
+                        if entry.should_highlight() && !m.deleted {
+                            let bar_col = if entry.is_mention { p.accent } else if entry.is_question { AMBER } else { EMERALD };
+                            let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(2.0, (rect.height() - 4.0).max(4.0)));
+                            ui.painter().rect_filled(bar, CornerRadius::same(1), bar_col);
+                        }
+                        ui.painter().galley(rect.min + vec2(8.0, pad_y * 0.5 + 1.0), galley, p.text_primary);
                         resp
                     } else {
                         // Inline 7TV / BTTV / FFZ emote rendering row
                         let row_frame = egui::Frame::new()
-                            .fill(if is_selected { p.bg_row_hover } else { Color32::TRANSPARENT })
+                            .fill(if is_selected { p.bg_row_hover } else { zebra_bg })
                             .corner_radius(p.ctrl_radius)
-                            .inner_margin(Margin::symmetric(8, 4));
+                            .inner_margin(Margin::symmetric(8, (pad_y * 0.5).round() as i8));
                         let inner = row_frame.show(ui, |ui| {
                             ui.set_width((w - 16.0).max(20.0));
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
                                 if show_ts {
-                                    ui.label(RichText::new(&m.timestamp_hm).size(11.0).color(p.text_dim));
+                                    ui.label(RichText::new(&m.timestamp_hm).size((font_sz - 2.5).max(10.0)).color(p.text_dim));
                                 }
-                                if show_platform_badge {
+                                if !rcfg.focus_hide_badges && show_platform_badge {
                                     let (pbg, pfg) = match m.platform {
                                         ChatPlatform::Twitch => (TWITCH_PURPLE, Color32::WHITE),
                                         ChatPlatform::Kick => (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04)),
@@ -506,35 +720,59 @@ pub fn render_chat_panel(
                                         ui.label(bold(m.platform.short_label(), 9.0, pfg));
                                     });
                                 }
-                                for &b in &m.badges {
-                                    egui::Frame::new().fill(badge_color(b)).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(3, 1)).show(ui, |ui| {
-                                        ui.label(bold(b.short_label(), 9.0, Color32::WHITE));
-                                    });
+                                if !rcfg.focus_hide_badges {
+                                    if entry.is_first_time {
+                                        egui::Frame::new().fill(EMERALD).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(3, 1)).show(ui, |ui| {
+                                            ui.label(bold("FIRST", 8.5, Color32::WHITE));
+                                        });
+                                    }
+                                    for &b in &m.badges {
+                                        egui::Frame::new().fill(badge_color(b)).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(3, 1)).show(ui, |ui| {
+                                            ui.label(bold(b.short_label(), 9.0, Color32::WHITE));
+                                        });
+                                    }
                                 }
-                                ui.label(bold(&m.user, 13.5, name_col));
+                                ui.label(bold(&m.user, font_sz, name_col));
+                                let mut emo_count = 0usize;
+                                let emo_sz = (font_sz + 8.0).clamp(18.0, 32.0);
                                 for sp in &spans {
                                     match sp {
                                         EmoteSpan::Text(t) => {
                                             if !t.trim().is_empty() {
-                                                ui.label(RichText::new(t.trim()).size(13.5).color(text_col));
+                                                ui.label(RichText::new(t.trim()).size(font_sz).color(text_col));
                                             }
                                         }
                                         EmoteSpan::Emote(def) => {
+                                            if rcfg.focus_max_emotes > 0 && emo_count >= rcfg.focus_max_emotes {
+                                                continue;
+                                            }
+                                            emo_count += 1;
                                             if let Some(tid) = app.emotes.texture_for_url(&app.rt, &def.url) {
-                                                ui.add(egui::Image::new((tid, vec2(22.0, 22.0))))
+                                                ui.add(egui::Image::new((tid, vec2(emo_sz, emo_sz))))
                                                     .on_hover_text(format!("{} ({})", def.code, def.provider.label()));
                                             } else {
-                                                ui.label(RichText::new(&def.code).size(13.0).color(p.accent_hover));
+                                                ui.label(RichText::new(&def.code).size(font_sz).color(p.accent_hover));
                                             }
                                         }
                                     }
                                 }
+                                if entry.repeat_count > 1 {
+                                    egui::Frame::new().fill(p.accent_tint).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(4, 1)).show(ui, |ui| {
+                                        ui.label(bold(format!("×{}", entry.repeat_count), (font_sz - 2.0).max(10.0), p.accent_hover));
+                                    });
+                                }
                             });
                         });
+                        if entry.should_highlight() && !m.deleted {
+                            let r = inner.response.rect;
+                            let bar_col = if entry.is_mention { p.accent } else if entry.is_question { AMBER } else { EMERALD };
+                            let bar = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(2.0, (r.height() - 4.0).max(4.0)));
+                            ui.painter().rect_filled(bar, CornerRadius::same(1), bar_col);
+                        }
                         inner.response.interact(Sense::click())
                     };
 
-                    if can_mod && !m.deleted && resp.clicked() {
+                    if !m.deleted && resp.clicked() {
                         if is_selected {
                             selected_mod_idx = None;
                             confirm_ban_idx = None;
@@ -544,8 +782,8 @@ pub fn render_chat_panel(
                         }
                     }
 
-                    // Inline 1-click moderation bar below selected chat message
-                    if can_mod && is_selected && !m.deleted {
+                    // Inline action bar: Pin-to-Reply (always) + 1-click moderation (when Twitch auth present)
+                    if is_selected && !m.deleted {
                         egui::Frame::new()
                             .fill(BG_BASE)
                             .stroke(Stroke::new(1.0_f32, BORDER))
@@ -554,43 +792,49 @@ pub fn render_chat_panel(
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                    if pill_button(ui, "Delete", false).clicked() {
-                                        mod_to_run = Some(ModAction::Delete {
-                                            msg_id: m.id.clone(),
-                                            username: m.user.clone(),
-                                        });
+                                    if pill_button(ui, tr(lang, "chat_pin"), false).clicked() {
+                                        pin_entry = Some(entry.clone());
                                         selected_mod_idx = None;
                                     }
-                                    if pill_button(ui, "60s", false).on_hover_text("Timeout 60 seconds").clicked() {
-                                        mod_to_run = Some(ModAction::Timeout {
-                                            user_id: m.user_id.clone(),
-                                            username: m.user.clone(),
-                                            duration_secs: 60,
-                                        });
-                                        selected_mod_idx = None;
-                                    }
-                                    if pill_button(ui, "10m", false).on_hover_text("Timeout 10 minutes").clicked() {
-                                        mod_to_run = Some(ModAction::Timeout {
-                                            user_id: m.user_id.clone(),
-                                            username: m.user.clone(),
-                                            duration_secs: 600,
-                                        });
-                                        selected_mod_idx = None;
-                                    }
-                                    if confirm_ban_idx == Some(idx) {
-                                        if cta_button(ui, "Confirm Ban", LIVE_RED, Color32::WHITE, vec2(84.0, 24.0)).clicked() {
-                                            mod_to_run = Some(ModAction::Ban {
-                                                user_id: m.user_id.clone(),
+                                    if can_mod {
+                                        if pill_button(ui, "Delete", false).clicked() {
+                                            mod_to_run = Some(ModAction::Delete {
+                                                msg_id: m.id.clone(),
                                                 username: m.user.clone(),
                                             });
                                             selected_mod_idx = None;
-                                            confirm_ban_idx = None;
                                         }
-                                        if pill_button(ui, "No", false).clicked() {
-                                            confirm_ban_idx = None;
+                                        if pill_button(ui, "60s", false).on_hover_text("Timeout 60 seconds").clicked() {
+                                            mod_to_run = Some(ModAction::Timeout {
+                                                user_id: m.user_id.clone(),
+                                                username: m.user.clone(),
+                                                duration_secs: 60,
+                                            });
+                                            selected_mod_idx = None;
                                         }
-                                    } else if cta_button(ui, "Ban", LIVE_RED.gamma_multiply(0.85), Color32::WHITE, vec2(44.0, 24.0)).clicked() {
-                                        confirm_ban_idx = Some(idx);
+                                        if pill_button(ui, "10m", false).on_hover_text("Timeout 10 minutes").clicked() {
+                                            mod_to_run = Some(ModAction::Timeout {
+                                                user_id: m.user_id.clone(),
+                                                username: m.user.clone(),
+                                                duration_secs: 600,
+                                            });
+                                            selected_mod_idx = None;
+                                        }
+                                        if confirm_ban_idx == Some(idx) {
+                                            if cta_button(ui, "Confirm Ban", LIVE_RED, Color32::WHITE, vec2(84.0, 24.0)).clicked() {
+                                                mod_to_run = Some(ModAction::Ban {
+                                                    user_id: m.user_id.clone(),
+                                                    username: m.user.clone(),
+                                                });
+                                                selected_mod_idx = None;
+                                                confirm_ban_idx = None;
+                                            }
+                                            if pill_button(ui, "No", false).clicked() {
+                                                confirm_ban_idx = None;
+                                            }
+                                        } else if cta_button(ui, "Ban", LIVE_RED.gamma_multiply(0.85), Color32::WHITE, vec2(44.0, 24.0)).clicked() {
+                                            confirm_ban_idx = Some(idx);
+                                        }
                                     }
                                 });
                             });
@@ -602,11 +846,20 @@ pub fn render_chat_panel(
                 }
             });
         list_rect = out.inner_rect;
+        // Hover-to-Pause detection on the live chat viewport
+        let pointer_in_list = ui.ctx().input(|i| {
+            i.pointer
+                .hover_pos()
+                .map(|pos| list_rect.contains(pos))
+                .unwrap_or(false)
+        });
+        app.chat_pacer.set_hover_paused(pointer_in_list, &rcfg);
+
         let max_scroll = (out.content_size.y - out.inner_rect.height()).max(0.0);
         let dist_from_bottom = max_scroll - out.state.offset.y;
         if dist_from_bottom > 24.0 && max_scroll > 10.0 {
             view.pinned_to_bottom = false;
-        } else if dist_from_bottom <= 10.0 && !view.paused {
+        } else if dist_from_bottom <= 10.0 && !is_paused_now {
             view.pinned_to_bottom = true;
             view.unread_count = 0;
         }
@@ -615,42 +868,61 @@ pub fn render_chat_panel(
     app.mod_selected_chat_idx = selected_mod_idx;
     app.mod_confirm_ban_idx = confirm_ban_idx;
 
-    // Floating "New messages" pill
-    let pending = if view.paused { total.saturating_sub(shown) } else { view.unread_count };
-    if (!view.pinned_to_bottom || view.paused) && (pending > 0 || view.paused) {
+    // Floating "N queued · Jump to Live" pill
+    let queued = app.chat_pacer.queued_count();
+    let pending = queued.max(view.unread_count);
+    if queued > 0 || !view.pinned_to_bottom || app.chat_pacer.manual_paused || view.paused {
         egui::Area::new(Id::new((salt, "newmsg")))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(pos2(list_rect.center().x, list_rect.bottom() - 10.0))
             .show(ui.ctx(), |ui| {
-                let label = if view.paused && pending > 0 {
-                    format!("Paused ({pending} new)")
-                } else if view.paused {
-                    "Chat paused - Resume".to_string()
+                let jump_lbl = tr(lang, "chat_jump_live");
+                let label = if queued > 0 {
+                    format!("{queued} queued · {jump_lbl}")
+                } else if app.chat_pacer.manual_paused || view.paused {
+                    format!("Paused · {jump_lbl}")
+                } else if pending > 0 {
+                    format!("{pending} new · {jump_lbl}")
                 } else {
-                    format!("New messages ({pending})")
+                    jump_lbl.to_string()
                 };
-                if cta_button(ui, &label, ACCENT, ACCENT_TEXT, vec2(0.0, 28.0)).clicked() {
-                    view.paused = false;
-                    view.pinned_to_bottom = true;
-                    view.unread_count = 0;
-                    view.jump_to_bottom = true;
+                if cta_button(ui, &label, p.accent, p.accent_text, vec2(0.0, 26.0)).clicked() {
+                    do_jump_live = true;
                 }
             });
     }
 
+    if let Some(entry) = pin_entry {
+        app.chat_pacer.pin_entry(entry);
+    }
+    if dismiss_pin {
+        app.chat_pacer.dismiss_pin();
+    }
+    if do_jump_live {
+        let names = app.streamer_mention_names();
+        app.chat_pacer.flush_to_live(&app.config.chat_readability, &names, Instant::now());
+        app.chat_pacer.clear_unread_marker();
+        view.paused = false;
+        view.pinned_to_bottom = true;
+        view.unread_count = 0;
+        view.jump_to_bottom = true;
+    }
     if let Some(action) = mod_to_run {
         app.execute_moderation(action);
     }
     if do_ts {
         app.config.chat_show_timestamps = !app.config.chat_show_timestamps;
+        cfg_dirty = true;
+    }
+    if cfg_dirty {
         app.save_config_quiet();
     }
     if do_pause {
-        view.paused = !view.paused;
-        if view.paused {
-            view.frozen_len = total;
-        } else {
+        let names = app.streamer_mention_names();
+        app.chat_pacer.toggle_manual_pause(&app.config.chat_readability, Instant::now(), &names);
+        view.paused = app.chat_pacer.manual_paused;
+        if !view.paused {
             view.pinned_to_bottom = true;
             view.unread_count = 0;
             view.jump_to_bottom = true;
@@ -668,6 +940,7 @@ pub fn render_chat_panel(
     }
     if do_clear {
         app.chat.clear();
+        app.chat_pacer.clear();
         app.overlay_chat.clear();
         app.mod_selected_chat_idx = None;
         app.mod_confirm_ban_idx = None;

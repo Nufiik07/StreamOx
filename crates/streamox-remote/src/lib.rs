@@ -360,6 +360,17 @@ pub struct RemoteSnapshot {
     pub replay_active: bool,
     #[serde(default)]
     pub audio_strips: Vec<RemoteAudioStrip>,
+    // Pro Bot, AutoMod & Anti-Hate-Raid state (strictly non-secret)
+    #[serde(default)]
+    pub hate_raid_active: bool,
+    #[serde(default)]
+    pub bot_commands: Vec<(String, bool)>,
+    #[serde(default)]
+    pub bot_timers: Vec<(String, bool)>,
+    #[serde(default)]
+    pub quotes_count: usize,
+    #[serde(default)]
+    pub mod_log_recent: Vec<String>,
 }
 
 /// Strictly sanitized Moderator Producer state snapshot.
@@ -381,6 +392,16 @@ pub struct ModSafeSnapshot {
     pub scenes: Vec<RemoteSceneItem>,
     pub sound_clips: Vec<RemoteSoundItem>,
     pub text_widgets: Vec<RemoteTextWidgetItem>,
+    #[serde(default)]
+    pub hate_raid_active: bool,
+    #[serde(default)]
+    pub bot_commands: Vec<(String, bool)>,
+    #[serde(default)]
+    pub bot_timers: Vec<(String, bool)>,
+    #[serde(default)]
+    pub quotes_count: usize,
+    #[serde(default)]
+    pub mod_log_recent: Vec<String>,
 }
 
 impl From<&RemoteSnapshot> for ModSafeSnapshot {
@@ -401,6 +422,11 @@ impl From<&RemoteSnapshot> for ModSafeSnapshot {
             scenes: s.scenes.clone(),
             sound_clips: s.sound_clips.clone(),
             text_widgets: s.text_widgets.clone(),
+            hate_raid_active: s.hate_raid_active,
+            bot_commands: s.bot_commands.clone(),
+            bot_timers: s.bot_timers.clone(),
+            quotes_count: s.quotes_count,
+            mod_log_recent: s.mod_log_recent.clone(),
         }
     }
 }

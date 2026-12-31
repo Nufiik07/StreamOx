@@ -1459,6 +1459,123 @@ impl AiProvider {
     }
 }
 
+/// Client-side visual chat pacing speed (does NOT delay bot, AutoMod, giveaways, polls, or alerts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatPaceMode {
+    #[default]
+    Live,
+    Smooth,
+    Chill,
+    Custom,
+}
+
+impl ChatPaceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatPaceMode::Live => "Live",
+            ChatPaceMode::Smooth => "Smooth (400ms)",
+            ChatPaceMode::Chill => "Chill (900ms)",
+            ChatPaceMode::Custom => "Custom",
+        }
+    }
+
+    pub fn interval_ms(self, custom_ms: u32) -> u32 {
+        match self {
+            ChatPaceMode::Live => 0,
+            ChatPaceMode::Smooth => 400,
+            ChatPaceMode::Chill => 900,
+            ChatPaceMode::Custom => custom_ms.clamp(100, 2500),
+        }
+    }
+
+    pub fn all() -> [ChatPaceMode; 4] {
+        [
+            ChatPaceMode::Live,
+            ChatPaceMode::Smooth,
+            ChatPaceMode::Chill,
+            ChatPaceMode::Custom,
+        ]
+    }
+}
+
+/// Visual spacing density for Studio Chat, Chat Only, Pop-Out Chat, and Ghost HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatLineDensity {
+    Compact,
+    #[default]
+    Comfortable,
+    Airy,
+}
+
+impl ChatLineDensity {
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatLineDensity::Compact => "Compact",
+            ChatLineDensity::Comfortable => "Comfortable",
+            ChatLineDensity::Airy => "Airy",
+        }
+    }
+
+    pub fn row_pad_y(self) -> f32 {
+        match self {
+            ChatLineDensity::Compact => 4.0,
+            ChatLineDensity::Comfortable => 8.0,
+            ChatLineDensity::Airy => 14.0,
+        }
+    }
+
+    pub fn item_gap_y(self) -> f32 {
+        match self {
+            ChatLineDensity::Compact => 0.0,
+            ChatLineDensity::Comfortable => 2.0,
+            ChatLineDensity::Airy => 5.0,
+        }
+    }
+
+    pub fn all() -> [ChatLineDensity; 3] {
+        [
+            ChatLineDensity::Compact,
+            ChatLineDensity::Comfortable,
+            ChatLineDensity::Airy,
+        ]
+    }
+}
+
+/// Streamer Chat Readability & Local Slow-Read settings persisted in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatReadabilityConfig {
+    pub pace_mode: ChatPaceMode,
+    pub custom_pace_ms: u32,
+    pub hover_to_pause: bool,
+    pub collapse_duplicates: bool,
+    pub font_size: f32,
+    pub line_density: ChatLineDensity,
+    pub zebra_rows: bool,
+    pub focus_hide_badges: bool,
+    pub focus_max_emotes: usize,
+    pub show_unread_marker: bool,
+}
+
+impl Default for ChatReadabilityConfig {
+    fn default() -> Self {
+        Self {
+            pace_mode: ChatPaceMode::Live,
+            custom_pace_ms: 600,
+            hover_to_pause: true,
+            collapse_duplicates: true,
+            font_size: 13.5,
+            line_density: ChatLineDensity::Comfortable,
+            zebra_rows: true,
+            focus_hide_badges: false,
+            focus_max_emotes: 0,
+            show_unread_marker: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -1581,6 +1698,7 @@ pub struct AppConfig {
     pub chat_popout_always_on_top: bool,
     pub chat_popout_compact: bool,
     pub chat_show_timestamps: bool,
+    pub chat_readability: ChatReadabilityConfig,
 
     // Mobile Remote & 1-Monitor Ghost HUD (v0.3 + customizable layout)
     pub remote_enabled: bool,
@@ -1728,6 +1846,7 @@ impl Default for AppConfig {
             chat_popout_always_on_top: false,
             chat_popout_compact: false,
             chat_show_timestamps: true,
+            chat_readability: ChatReadabilityConfig::default(),
             remote_enabled: false,
             remote_port: 8787,
             ghost_hud_enabled: false,

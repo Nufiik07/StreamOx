@@ -354,10 +354,20 @@ fn quick_scenes_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 app.toggle_replay_buffer();
             }
             if tool_button(ui, "Bot", app.bot_panel_open)
-                .on_hover_text("Toggle Native Chat Bot & Timers editor")
+                .on_hover_text("Toggle Pro Chat Bot, AutoMod, Timers, Quotes & Loyalty")
                 .clicked()
             {
                 app.bot_panel_open = !app.bot_panel_open;
+            }
+            if tool_button(
+                ui,
+                if app.automod.hate_raid_shield { "Raid Shield ON" } else { "Raid Shield" },
+                app.automod.hate_raid_shield,
+            )
+            .on_hover_text("1-Click Anti-Hate-Raid Lockdown (Strict spam filter + /slow + /followers)")
+            .clicked()
+            {
+                app.toggle_hate_raid_shield();
             }
             if tool_button(ui, "Mod Producer", app.producer_config.enabled && !app.producer_config.moderators.is_empty())
                 .on_hover_text("Configure €0/month Moderator Remote Producer & Cloudflare Tunnel")

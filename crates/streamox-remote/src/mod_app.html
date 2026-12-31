@@ -129,6 +129,24 @@
     <div class="card-title">Offline-PC Mod Draft (.soxpatch)</div>
     <button class="btn" style="width:100%" onclick="exportOfflinePatch()">Export Offline Draft (.soxpatch)</button>
   </div>
+
+  <div class="card">
+    <div class="card-title">Bot, AutoMod &amp; Anti-Hate-Raid <span id="quotesCountLbl"></span></div>
+    <button id="btnHateRaid" class="btn danger" style="width:100%;margin-bottom:10px" onclick="sendCmd({cmd:'toggle_hate_raid_shield'})">Anti-Hate-Raid Shield: OFF</button>
+    <div class="row">
+      <input id="banWordIn" placeholder="Add banned word or wildcard*..." />
+      <button class="btn warn" style="white-space:nowrap" onclick="addBanWord()">+ Ban Word</button>
+    </div>
+    <div class="row">
+      <input id="quoteIn" placeholder="Add stream quote..." />
+      <button class="btn primary" style="white-space:nowrap" onclick="addQuote()">+ Quote</button>
+    </div>
+    <div class="card-title" style="margin-top:8px">Commands &amp; Timers</div>
+    <div class="cat-list" id="botCmdsList" style="max-height:90px"></div>
+    <div class="cat-list" id="botTimersList" style="max-height:70px"></div>
+    <div class="card-title" style="margin-top:10px">Recent Moderation Log</div>
+    <div id="modLogBox" style="max-height:110px;overflow-y:auto;font-size:11.5px;color:var(--muted);line-height:1.45"></div>
+  </div>
 </div>
 
 <div id="toast" class="toast hidden"></div>
@@ -176,6 +194,17 @@ function startPoll(){
   const q = document.getElementById('pollQ').value.trim();
   const opts = ['pollO1','pollO2','pollO3','pollO4'].map(i=>document.getElementById(i).value.trim()).filter(Boolean);
   if(q && opts.length>=2) sendCmd({cmd:'start_poll', question:q, options:opts, duration_secs:60});
+}
+
+function addBanWord(){
+  const el = document.getElementById('banWordIn');
+  const w = el.value.trim();
+  if(w){ sendCmd({cmd:'bot_add_banned_word', word:w}); el.value=''; }
+}
+function addQuote(){
+  const el = document.getElementById('quoteIn');
+  const t = el.value.trim();
+  if(t){ sendCmd({cmd:'bot_add_quote', text:t}); el.value=''; }
 }
 
 function toggleStreamPower(){
@@ -244,6 +273,31 @@ function render(){
   const prev = sel.value;
   sel.innerHTML = (snap.text_widgets||[]).map(w => `<option value="${w.id}">${w.name.replace(/</g,'&lt;')}</option>`).join('');
   if(prev) sel.value = prev;
+
+  const bh = document.getElementById('btnHateRaid');
+  if(bh){
+    bh.textContent = snap.hate_raid_active ? 'ANTI-HATE-RAID SHIELD: ACTIVE (Click to Disable)' : 'Anti-Hate-Raid Shield: OFF';
+    bh.className = 'btn ' + (snap.hate_raid_active ? 'danger' : 'warn');
+  }
+  const qc = document.getElementById('quotesCountLbl');
+  if(qc) qc.textContent = (snap.quotes_count||0) + ' quotes';
+  const bc = document.getElementById('botCmdsList');
+  if(bc){
+    bc.innerHTML = (snap.bot_commands||[]).map(([t,en]) =>
+      `<button class="chip ${en?'active':''}" onclick="sendCmd({cmd:'bot_toggle_command',trigger:'${t.replace(/'/g,"\\'")}'})">${t.replace(/</g,'&lt;')}</button>`
+    ).join('');
+  }
+  const bt = document.getElementById('botTimersList');
+  if(bt){
+    bt.innerHTML = (snap.bot_timers||[]).map(([n,en]) =>
+      `<button class="chip ${en?'active':''}" onclick="sendCmd({cmd:'bot_toggle_timer',name:'${n.replace(/'/g,"\\'")}'})">⏱ ${n.replace(/</g,'&lt;')}</button>`
+    ).join('');
+  }
+  const ml = document.getElementById('modLogBox');
+  if(ml){
+    const logs = snap.mod_log_recent || [];
+    ml.innerHTML = logs.length ? logs.map(l => `<div>${l.replace(/</g,'&lt;')}</div>`).join('') : '<div>No moderation events yet.</div>';
+  }
   renderCats();
 }
 

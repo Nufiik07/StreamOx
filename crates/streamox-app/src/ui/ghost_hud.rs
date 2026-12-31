@@ -44,7 +44,8 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     }
 
     let opacity = app.config.ghost_hud_opacity.clamp(0.0, 0.90);
-    let font_size = app.config.ghost_hud_font_size.clamp(11.0, 18.0);
+    let rcfg = app.config.chat_readability.clone();
+    let font_size = rcfg.font_size.clamp(11.0, 22.0);
     let max_lines = app.config.ghost_hud_max_lines.clamp(3, 15);
     let locked = app.config.ghost_hud_locked;
     let accent = hud_accent_color(app.config.ghost_hud_accent);
@@ -235,14 +236,15 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             }
 
                             let visible_msgs: Vec<_> = app
-                                .chat
+                                .chat_pacer
+                                .visible
                                 .iter()
-                                .filter(|m| {
-                                    if m.deleted {
+                                .filter(|e| {
+                                    if e.item.deleted {
                                         return false;
                                     }
                                     if fade_secs > 0.5 {
-                                        m.received_at.elapsed().as_secs_f32() < fade_secs
+                                        e.item.received_at.elapsed().as_secs_f32() < fade_secs
                                     } else {
                                         true
                                     }
@@ -261,7 +263,9 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             } else {
                                 let w = ui.available_width();
                                 let show_plat = app.config.has_kick_channel() || app.config.has_youtube_chat();
-                                for m in &visible_msgs[start..] {
+                                ui.spacing_mut().item_spacing.y = rcfg.line_density.item_gap_y();
+                                for entry in &visible_msgs[start..] {
+                                    let m = &entry.item;
                                     let alpha_mul = if fade_secs > 0.5 {
                                         let rem = fade_secs - m.received_at.elapsed().as_secs_f32();
                                         (rem / 2.0).clamp(0.0, 1.0)
@@ -278,11 +282,16 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                     let tcol = TEXT_PRIMARY.gamma_multiply(alpha_mul);
                                     let spans = tokenize_message(&m.text, &app.emotes.catalog, emo_flags);
                                     let has_emo = spans.iter().any(|s| matches!(s, EmoteSpan::Emote(_)));
+                                    let repeat_suffix = if entry.repeat_count > 1 {
+                                        format!("  ×{}", entry.repeat_count)
+                                    } else {
+                                        String::new()
+                                    };
 
                                     if !has_emo {
                                         let mut job = egui::text::LayoutJob::default();
                                         job.wrap.max_width = w;
-                                        if show_plat {
+                                        if show_plat && !rcfg.focus_hide_badges {
                                             let (pbg, pfg) = match m.platform {
                                                 ChatPlatform::Twitch => (TWITCH_PURPLE, Color32::WHITE),
                                                 ChatPlatform::Kick => (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04)),
@@ -314,8 +323,20 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                 ..Default::default()
                                             },
                                         );
+                                        if !repeat_suffix.is_empty() {
+                                            job.append(
+                                                &repeat_suffix,
+                                                0.0,
+                                                TextFormat {
+                                                    font_id: bold_font((font_size - 1.5).max(10.0)),
+                                                    color: accent.gamma_multiply(alpha_mul),
+                                                    ..Default::default()
+                                                },
+                                            );
+                                        }
                                         ui.label(job);
                                     } else {
+                                        let mut rendered_emotes = 0usize;
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = vec2(3.0, 1.0);
                                             ui.label(bold(&m.user, font_size, ucol));
@@ -325,8 +346,12 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                         ui.label(RichText::new(t.trim()).size(font_size).color(tcol));
                                                     }
                                                     EmoteSpan::Emote(def) => {
+                                                        if rcfg.focus_max_emotes > 0 && rendered_emotes >= rcfg.focus_max_emotes {
+                                                            continue;
+                                                        }
+                                                        rendered_emotes += 1;
                                                         if let Some(tid) = app.emotes.texture_for_url(&app.rt, &def.url) {
-                                                            let sz = (font_size + 5.0).clamp(16.0, 24.0);
+                                                            let sz = (font_size + 5.0).clamp(16.0, 26.0);
                                                             ui.add(egui::Image::new((tid, vec2(sz, sz))));
                                                         } else {
                                                             ui.label(RichText::new(&def.code).size(font_size).color(accent));
@@ -334,6 +359,9 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                     }
                                                     _ => {}
                                                 }
+                                            }
+                                            if !repeat_suffix.is_empty() {
+                                                ui.label(bold(&repeat_suffix, (font_size - 1.5).max(10.0), accent.gamma_multiply(alpha_mul)));
                                             }
                                         });
                                     }

@@ -4,11 +4,29 @@
 //! Native Twitch Chat Bot (commands, timers, variables) & Live Giveaways engine.
 //! Persisted cleanly in `bot.toml`.
 
+pub mod automod;
+pub mod commands;
+pub mod extras;
 pub mod minigames;
+pub mod timers;
+
+pub use automod::{
+    extract_domains, has_zalgo_or_invisible, is_domain_whitelisted, normalize_for_filter,
+    wildcard_matches, AutoModAction, AutoModConfig, AutoModEngine, AutoModVerdict, BannedWordRule,
+    ModLogEntry, MAX_MOD_LOG_ENTRIES,
+};
+pub use commands::{
+    render_template, CommandEngine, CommandsStore, CustomCommand, RoleLevel, TemplateContext,
+};
+pub use extras::{
+    default_rank_tiers, handle_utility_command, FunGamesConfig, FunGamesEngine, LoyaltyStore,
+    QuoteItem, QuoteStore, RankTier, UtilityAction, ViewerLoyalty,
+};
 pub use minigames::{
     BossFightState, ChatRaceState, LiveTriviaState, MiniGameKind, MiniGameManager,
     MiniGameStepOutcome, RaceEntrant, TriviaPack, TriviaQuestion,
 };
+pub use timers::{SmartTimer, SmartTimerEngine, TimersStore};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

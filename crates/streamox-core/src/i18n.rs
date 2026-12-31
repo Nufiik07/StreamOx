@@ -218,6 +218,75 @@ pub fn tr(lang: AppLanguage, key: &str) -> &'static str {
         (AppLanguage::Sk, "language") => "Jazyk",
         (AppLanguage::Cz, "language") => "Jazyk",
 
+        // Chat Readability & Slow-Read Engine
+        (AppLanguage::En, "chat_speed") => "Reading Speed",
+        (AppLanguage::Sk, "chat_speed") => "Rýchlosť čítania",
+        (AppLanguage::Cz, "chat_speed") => "Rychlost čtení",
+
+        (AppLanguage::En, "chat_display") => "Chat Display",
+        (AppLanguage::Sk, "chat_display") => "Zobrazenie chatu",
+        (AppLanguage::Cz, "chat_display") => "Zobrazení chatu",
+
+        (AppLanguage::En, "chat_filter_all") => "All",
+        (AppLanguage::Sk, "chat_filter_all") => "Všetko",
+        (AppLanguage::Cz, "chat_filter_all") => "Vše",
+
+        (AppLanguage::En, "chat_filter_qa") => "Questions & @",
+        (AppLanguage::Sk, "chat_filter_qa") => "Otázky & @",
+        (AppLanguage::Cz, "chat_filter_qa") => "Otázky & @",
+
+        (AppLanguage::En, "chat_filter_vip") => "VIP / Mod",
+        (AppLanguage::Sk, "chat_filter_vip") => "VIP / Mod",
+        (AppLanguage::Cz, "chat_filter_vip") => "VIP / Mod",
+
+        (AppLanguage::En, "chat_filter_subs") => "Subs & Alerts",
+        (AppLanguage::Sk, "chat_filter_subs") => "Suby & Alerty",
+        (AppLanguage::Cz, "chat_filter_subs") => "Suby & Alerty",
+
+        (AppLanguage::En, "chat_hover_paused") => "Paused — hover off to resume",
+        (AppLanguage::Sk, "chat_hover_paused") => "Pozastavené — odíď myšou pre obnovenie",
+        (AppLanguage::Cz, "chat_hover_paused") => "Pozastaveno — odjeď myší pro obnovení",
+
+        (AppLanguage::En, "chat_jump_live") => "Jump to Live",
+        (AppLanguage::Sk, "chat_jump_live") => "Skočiť naživo",
+        (AppLanguage::Cz, "chat_jump_live") => "Skočit živě",
+
+        (AppLanguage::En, "chat_unread") => "New messages",
+        (AppLanguage::Sk, "chat_unread") => "Nové správy",
+        (AppLanguage::Cz, "chat_unread") => "Nové zprávy",
+
+        (AppLanguage::En, "chat_pin") => "Pin",
+        (AppLanguage::Sk, "chat_pin") => "Pripnúť",
+        (AppLanguage::Cz, "chat_pin") => "Připnout",
+
+        (AppLanguage::En, "chat_pinned") => "Pinned",
+        (AppLanguage::Sk, "chat_pinned") => "Pripnuté",
+        (AppLanguage::Cz, "chat_pinned") => "Připnuté",
+
+        (AppLanguage::En, "bot_overview") => "Overview & Identity",
+        (AppLanguage::Sk, "bot_overview") => "Prehľad a identita",
+        (AppLanguage::Cz, "bot_overview") => "Přehled a identita",
+
+        (AppLanguage::En, "bot_commands") => "Commands",
+        (AppLanguage::Sk, "bot_commands") => "Príkazy",
+        (AppLanguage::Cz, "bot_commands") => "Příkazy",
+
+        (AppLanguage::En, "bot_timers") => "Timers",
+        (AppLanguage::Sk, "bot_timers") => "Časovače",
+        (AppLanguage::Cz, "bot_timers") => "Časovače",
+
+        (AppLanguage::En, "bot_automod") => "AutoMod & Ban Words",
+        (AppLanguage::Sk, "bot_automod") => "AutoMod a zakázané slová",
+        (AppLanguage::Cz, "bot_automod") => "AutoMod a zakázaná slova",
+
+        (AppLanguage::En, "bot_loyalty") => "Loyalty, Quotes & Fun",
+        (AppLanguage::Sk, "bot_loyalty") => "Vernost, hlášky a hry",
+        (AppLanguage::Cz, "bot_loyalty") => "Věrnost, hlášky a hry",
+
+        (AppLanguage::En, "hate_raid_shield") => "Anti-Hate-Raid Shield",
+        (AppLanguage::Sk, "hate_raid_shield") => "Anti-Hate-Raid štít",
+        (AppLanguage::Cz, "hate_raid_shield") => "Anti-Hate-Raid štít",
+
         _ => "",
     }
 }

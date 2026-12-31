@@ -120,6 +120,7 @@ pub enum AlertKind {
     Sub,
     Raid,
     Donate,
+    Shoutout,
     Marker,
     HypeClip,
 }
@@ -131,6 +132,7 @@ impl AlertKind {
             AlertKind::Sub => "SUB",
             AlertKind::Raid => "RAID",
             AlertKind::Donate => "DONATION",
+            AlertKind::Shoutout => "SHOUTOUT",
             AlertKind::Marker => "MARKER",
             AlertKind::HypeClip => "HYPE CLIP",
         }
@@ -142,6 +144,7 @@ impl AlertKind {
             AlertKind::Sub => format!("{user} subscribed!"),
             AlertKind::Raid => format!("{user} is raiding!"),
             AlertKind::Donate => format!("{user} sent a donation!"),
+            AlertKind::Shoutout => format!("Shoutout to @{user}!"),
             AlertKind::Marker => "Stream marker".to_string(),
             AlertKind::HypeClip => "Hype Clip Saved!".to_string(),
         }
@@ -242,6 +245,20 @@ pub enum RemoteCommand {
     },
     ToggleStripVod {
         strip_id: String,
+    },
+    /// Pro Bot & AutoMod remote / moderator actions
+    ToggleHateRaidShield,
+    BotAddBannedWord {
+        word: String,
+    },
+    BotAddQuote {
+        text: String,
+    },
+    BotToggleCommand {
+        trigger: String,
+    },
+    BotToggleTimer {
+        name: String,
     },
 }
 
@@ -344,6 +361,10 @@ pub enum StreamEvent {
         mod_name: String,
         action: String,
         timestamp: String,
+    },
+    Shoutout {
+        username: String,
+        detail: String,
     },
 }
 
