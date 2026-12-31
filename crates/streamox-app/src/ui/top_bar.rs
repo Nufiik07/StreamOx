@@ -11,7 +11,8 @@ use egui::{
     pos2, vec2, Align, Color32, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
     UiBuilder,
 };
-use streamox_core::{tr, AppThemePreset, StreamState, WorkspaceMode};
+use crate::i18n::tr;
+use streamox_core::{AppThemePreset, StreamState, WorkspaceMode};
 
 fn status_badge_frame(fill: Color32, stroke: Color32) -> egui::Frame {
     egui::Frame::new()
@@ -19,73 +20,6 @@ fn status_badge_frame(fill: Color32, stroke: Color32) -> egui::Frame {
         .stroke(Stroke::new(1.0_f32, stroke))
         .corner_radius(PILL_RADIUS)
         .inner_margin(Margin::symmetric(9, 2))
-}
-
-fn dot(ui: &mut egui::Ui, color: Color32) {
-    let (r, _) = ui.allocate_exact_size(vec2(6.5, 6.5), Sense::hover());
-    ui.painter().circle_filled(r.center(), 3.25, color);
-}
-
-/// Compact pill status badge (used by Classic Easy Mode & Pop-out Chat strip).
-pub fn status_pill(app: &StreamOxApp, ui: &mut egui::Ui, compact: bool) {
-    let t = ui.input(|i| i.time) as f32;
-    let pulse = 0.55 + 0.45 * (t * 4.0).sin().abs();
-    let s = &app.stats;
-
-    let (col, label) = match &app.state {
-        StreamState::Live { test_mode: false } => (LIVE_RED, "LIVE"),
-        StreamState::Live { test_mode: true } => (AMBER, "TEST"),
-        StreamState::Reconnecting { .. } => (AMBER, "RECONNECTING"),
-        StreamState::Starting => (AMBER, "STARTING"),
-        StreamState::Stopping => (AMBER, "STOPPING"),
-        StreamState::Error(_) => (LIVE_RED, "ERROR"),
-        StreamState::Offline => (TEXT_DIM, "OFFLINE"),
-    };
-    let p = palette();
-    let live = matches!(app.state, StreamState::Live { .. });
-    let reconnecting = matches!(app.state, StreamState::Reconnecting { .. });
-    let fill = if live || reconnecting { col.gamma_multiply(0.14) } else { p.bg_surface };
-    let stroke = if live || reconnecting { col.gamma_multiply(0.45) } else { p.border };
-
-    status_badge_frame(fill, stroke).show(ui, |ui| {
-        ui.set_height(16.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            dot(ui, if live || reconnecting { col.gamma_multiply(pulse) } else { col });
-            ui.label(bold(label, 11.0, if live || reconnecting { col } else { p.text_muted }));
-            if let StreamState::Reconnecting { attempt, .. } = &app.state {
-                ui.label(
-                    RichText::new(format!("#{attempt}"))
-                        .monospace()
-                        .size(11.0)
-                        .color(p.text_primary),
-                );
-            }
-            if live {
-                ui.label(
-                    RichText::new(fmt_uptime(s.uptime_secs))
-                        .monospace()
-                        .size(11.0)
-                        .color(p.text_primary),
-                );
-                if !compact {
-                    ui.label(
-                        RichText::new(format!("{:.0}k | {:.0}fps", s.bitrate_kbps, s.fps))
-                            .size(11.0)
-                            .color(p.text_muted),
-                    );
-                }
-            }
-        });
-    });
-
-    if !live && app.config.bandwidth_test {
-        status_badge_frame(AMBER.gamma_multiply(0.12), AMBER.gamma_multiply(0.42)).show(ui, |ui| {
-            ui.set_height(16.0);
-            ui.label(bold("TEST", 10.5, AMBER))
-                .on_hover_text("Bandwidth test mode enabled (?bandwidthtest=true)");
-        });
-    }
 }
 
 /// Ultra-clean flat inline status readout for the 38px Top Bar (`● OFFLINE` or `● LIVE 01:12:04`).
@@ -244,7 +178,14 @@ fn right_broadcast_controls(app: &mut StreamOxApp, ui: &mut egui::Ui) {
         app.toggle_chat_dock();
     }
 
-    // 4. Performance Sleep Mode (F12) moon icon
+    // 4. Performance Mode (1-click disable live canvas preview) + Sleep Mode (F12)
+    if ghost_toggle(ui, "Perf", app.config.performance_mode)
+        .on_hover_text("Performance Mode — Disable live canvas preview while keeping Stream, Recording, Audio & Chat at full speed")
+        .clicked()
+    {
+        app.toggle_performance_mode();
+    }
+
     if icons::icon_button(
         ui,
         Icon::SleepMoon,
@@ -264,23 +205,46 @@ fn right_broadcast_controls(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     // 3. Panic Shield icon button
     panic_icon_button(app, ui);
 
+    // 2b. Virtual Camera quick toggle (crisp 16x16 camera vector icon)
+    if icons::icon_button(
+        ui,
+        Icon::VirtualCam,
+        26.0,
+        app.virtual_cam_active,
+        if app.virtual_cam_active {
+            "Stop Virtual Camera"
+        } else {
+            "Start Virtual Camera"
+        },
+    )
+    .clicked()
+    {
+        app.toggle_virtual_camera();
+    }
+
     toolbar_divider(ui, 16.0);
 
     // 2. Primary Go Live / End Stream CTA (ONLY solid accent-filled button in the top bar!)
     let lang = app.config.language;
     match app.state.clone() {
         StreamState::Offline | StreamState::Error(_) => {
-            if cta_button(ui, tr(lang, "go_live"), ACCENT, ACCENT_TEXT, vec2(78.0, 26.0)).clicked() {
+            if cta_button(ui, tr(lang, "go_live"), ACCENT, ACCENT_TEXT, vec2(0.0, 26.0))
+                .on_hover_text(tr(lang, "start_streaming"))
+                .clicked()
+            {
                 app.request_start_stream();
             }
         }
         StreamState::Starting | StreamState::Live { .. } | StreamState::Reconnecting { .. } => {
-            if cta_button(ui, tr(lang, "end_stream"), LIVE_RED, Color32::WHITE, vec2(88.0, 26.0)).clicked() {
+            if cta_button(ui, tr(lang, "end_stream"), LIVE_RED, Color32::WHITE, vec2(0.0, 26.0))
+                .on_hover_text(tr(lang, "stop_streaming"))
+                .clicked()
+            {
                 app.stop_stream();
             }
         }
         StreamState::Stopping => {
-            ui.add_enabled(false, egui::Button::new("Stopping...").min_size(vec2(84.0, 26.0)));
+            ui.add_enabled(false, egui::Button::new(tr(lang, "stopping")).min_size(vec2(0.0, 26.0)));
         }
     }
 
@@ -298,106 +262,187 @@ fn right_broadcast_controls(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Dedicated Classic Easy Mode (`AppThemePreset::Old`) top bar:
-/// large readable fonts, plain-language labels, zero jargon, optional Advanced Tools menu.
+/// Exact OBS Studio 32 (Yami Dark) 24px Top Menu Bar (`AppThemePreset::Old`):
+/// `Súbor | Upraviť | Zobraziť | Doky | Profil | Sada scén | Nástroje | Pomoc`
 fn show_classic_easy_top_bar(app: &mut StreamOxApp, ctx: &egui::Context) {
     let p = palette();
-    let brand = app.config.brand_identity();
     let ctx_clone = ctx.clone();
+    let lang = app.config.language;
+    let divider = hairline_border(&p);
 
     egui::TopBottomPanel::top("top_bar_easy")
-        .exact_height(56.0)
-        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(16, 0)))
+        .exact_height(24.0)
+        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(6, 0)))
+        .show_separator_line(false)
         .show(ctx, |ui| {
             let full = ui.max_rect();
             ui.scope_builder(
                 UiBuilder::new().max_rect(full).layout(Layout::left_to_right(Align::Center)),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    logo::show_logo(ui, 24.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(bold(brand.prefix, 19.0, p.text_primary));
-                        ui.label(bold(brand.suffix, 19.0, p.accent_hover));
+                    // Flat borderless OBS 32 menu items: transparent at rest, #2B2E3B on hover, #2A52BE when open
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    w.inactive.bg_fill = Color32::TRANSPARENT;
+                    w.inactive.bg_stroke = Stroke::NONE;
+                    w.inactive.corner_radius = egui::CornerRadius::same(3);
+                    w.hovered.weak_bg_fill = YAMI_CTRL;
+                    w.hovered.bg_fill = YAMI_CTRL;
+                    w.hovered.bg_stroke = Stroke::NONE;
+                    w.hovered.corner_radius = egui::CornerRadius::same(3);
+                    w.active.weak_bg_fill = YAMI_COBALT;
+                    w.active.bg_fill = YAMI_COBALT;
+                    w.active.bg_stroke = Stroke::NONE;
+                    w.active.corner_radius = egui::CornerRadius::same(3);
+                    w.open.weak_bg_fill = YAMI_COBALT;
+                    w.open.bg_fill = YAMI_COBALT;
+                    w.open.bg_stroke = Stroke::NONE;
+                    w.open.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+                    w.open.corner_radius = egui::CornerRadius::same(3);
+
+                    // 1. Súbor / File
+                    ui.menu_button(RichText::new(tr(lang, "menu_file")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(210.0);
+                        if ui.button(tr(lang, "show_recordings")).clicked() {
+                            let rec_dir = streamox_engine::recordings_output_dir();
+                            let _ = std::fs::create_dir_all(&rec_dir);
+                            #[cfg(target_os = "windows")]
+                            {
+                                let _ = std::process::Command::new("explorer").arg(&rec_dir).spawn();
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "remux_recordings")).clicked() {
+                            let rec_dir = streamox_engine::recordings_output_dir();
+                            let _ = std::fs::create_dir_all(&rec_dir);
+                            if let Some(mkv) = rfd::FileDialog::new()
+                                .set_directory(&rec_dir)
+                                .add_filter("Matroska Video", &["mkv"])
+                                .pick_file()
+                            {
+                                let mp4 = mkv.with_extension("mp4");
+                                let bus = app.bus.clone();
+                                app.rt.spawn(async move {
+                                    let mut cmd = tokio::process::Command::new("ffmpeg");
+                                    cmd.args([
+                                        "-hide_banner", "-loglevel", "error", "-y",
+                                        "-i", &mkv.to_string_lossy(),
+                                        "-c", "copy", "-movflags", "+faststart",
+                                        &mp4.to_string_lossy(),
+                                    ]);
+                                    #[cfg(windows)]
+                                    cmd.creation_flags(0x0800_0000);
+                                    match cmd.output().await {
+                                        Ok(out) if out.status.success() => {
+                                            bus.hud_notice(format!("Remuxed -> {}", mp4.file_name().unwrap_or_default().to_string_lossy()));
+                                        }
+                                        Ok(out) => {
+                                            let err = String::from_utf8_lossy(&out.stderr);
+                                            bus.hud_notice(format!("ERROR: Remux failed: {}", err.trim()));
+                                        }
+                                        Err(e) => {
+                                            bus.hud_notice(format!("ERROR: Remux failed (FFmpeg missing?): {e}"));
+                                        }
+                                    }
+                                });
+                            }
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button(tr(lang, "settings")).clicked() {
+                            app.open_settings();
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "show_settings_folder")).clicked() {
+                            let dir = app
+                                .config_path
+                                .parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .map(|p| p.to_path_buf())
+                                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+                            #[cfg(target_os = "windows")]
+                            {
+                                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "show_profile_folder")).clicked() {
+                            let dir = app
+                                .config_path
+                                .parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .map(|p| p.to_path_buf())
+                                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+                            #[cfg(target_os = "windows")]
+                            {
+                                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                            }
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button(tr(lang, "exit_app")).clicked() {
+                            ctx_clone.send_viewport_cmd(egui::ViewportCommand::Close);
+                            ui.close_menu();
+                        }
                     });
-                    ui.add_space(6.0);
-                    status_pill(app, ui, false);
-                    ui.add_space(12.0);
 
-                    // Clean plain-language navigation (Studio | Chat | Settings)
-                    let lang = app.config.language;
-                    let studio_on = app.config.workspace_mode == WorkspaceMode::Studio;
-                    if ui
-                        .add(
-                            egui::Button::new(bold(tr(lang, "studio"), 15.0, if studio_on { p.accent_text } else { p.text_primary }))
-                                .fill(if studio_on { p.accent } else { p.bg_surface })
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(p.ctrl_radius)
-                                .min_size(vec2(78.0, 34.0)),
-                        )
-                        .clicked()
-                    {
-                        app.set_workspace_mode(WorkspaceMode::Studio);
-                    }
-                    let chat_on = app.config.workspace_mode == WorkspaceMode::ChatOnly;
-                    if ui
-                        .add(
-                            egui::Button::new(bold("Chat", 15.0, if chat_on { p.accent_text } else { p.text_primary }))
-                                .fill(if chat_on { p.accent } else { p.bg_surface })
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(p.ctrl_radius)
-                                .min_size(vec2(68.0, 34.0)),
-                        )
-                        .clicked()
-                    {
-                        app.set_workspace_mode(WorkspaceMode::ChatOnly);
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(bold(tr(lang, "settings"), 15.0, p.text_primary))
-                                .fill(p.bg_surface)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(p.ctrl_radius)
-                                .min_size(vec2(96.0, 34.0)),
-                        )
-                        .clicked()
-                    {
-                        app.open_settings();
-                    }
+                    // 2. Upraviť / Edit
+                    ui.menu_button(RichText::new(tr(lang, "menu_edit")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(190.0);
+                        if ui.button("Undo (Ctrl+Z)").clicked() {
+                            app.undo_scene_edit();
+                            ui.close_menu();
+                        }
+                        if ui.button("Redo (Ctrl+Y)").clicked() {
+                            app.redo_scene_edit();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if let Some(sid) = app.editor.selected_widget_id.clone() {
+                            if ui.button(tr(lang, "fit_to_screen")).clicked() {
+                                app.push_scene_undo();
+                                if let Some(s) = app.scenes.active_scene_mut() {
+                                    s.fit_widget_to_screen(&sid);
+                                    app.save_scenes_quiet();
+                                }
+                                ui.close_menu();
+                            }
+                            if ui.button(tr(lang, "reset_transform")).clicked() {
+                                app.push_scene_undo();
+                                if let Some(s) = app.scenes.active_scene_mut() {
+                                    s.reset_widget_transform(&sid);
+                                    app.save_scenes_quiet();
+                                }
+                                ui.close_menu();
+                            }
+                        }
+                        if ui.checkbox(&mut app.editor.edit_mode, tr(lang, "edit")).changed() {}
+                        if ui.checkbox(&mut app.editor.snap_to_grid, tr(lang, "snap")).changed() {}
+                    });
 
-                    ui.menu_button(bold("Advanced Tools", 14.0, p.text_muted), |ui| {
-                        if ui.button("Open Creator Dashboard").clicked() {
+                    // 3. Zobraziť / View
+                    ui.menu_button(RichText::new(tr(lang, "menu_view")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(204.0);
+                        let mut perf_on = app.config.performance_mode;
+                        if ui.checkbox(&mut perf_on, tr(lang, "performance_mode")).changed() {
+                            app.toggle_performance_mode();
+                        }
+                        ui.separator();
+                        if ui.selectable_label(app.config.workspace_mode == WorkspaceMode::Studio, tr(lang, "studio")).clicked() {
+                            app.set_workspace_mode(WorkspaceMode::Studio);
+                            ui.close_menu();
+                        }
+                        if ui.selectable_label(app.config.workspace_mode == WorkspaceMode::Dashboard, tr(lang, "dashboard")).clicked() {
                             app.set_workspace_mode(WorkspaceMode::Dashboard);
                             ui.close_menu();
                         }
-                        if ui.button("Open Free Overlays Marketplace").clicked() {
+                        if ui.selectable_label(app.config.workspace_mode == WorkspaceMode::Marketplace, tr(lang, "marketplace")).clicked() {
                             app.set_workspace_mode(WorkspaceMode::Marketplace);
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Record Video Locally").clicked() {
-                            app.toggle_recording();
-                            ui.close_menu();
-                        }
-                        if ui.button("Mobile Remote / Phone Control").clicked() {
-                            app.remote_modal_open = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("IRL Phone Camera Setup").clicked() {
-                            app.irl_modal_open = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("Soundboard").clicked() {
-                            app.config.soundboard_open = !app.config.soundboard_open;
-                            ui.close_menu();
-                        }
-                        if ui.button("1-Monitor Overlay HUD").clicked() {
-                            app.config.ghost_hud_enabled = !app.config.ghost_hud_enabled;
-                            app.save_config_quiet();
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        ui.menu_button("Switch Theme Style", |ui| {
+                        ui.menu_button(tr(lang, "theme"), |ui| {
                             for preset in AppThemePreset::all() {
                                 if ui.selectable_label(app.config.theme_preset == preset, preset.label()).clicked() {
                                     app.set_theme_preset(&ctx_clone, preset);
@@ -406,56 +451,125 @@ fn show_classic_easy_top_bar(app: &mut StreamOxApp, ctx: &egui::Context) {
                             }
                         });
                     });
-                },
-            );
 
-            ui.scope_builder(
-                UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let lang = app.config.language;
-                    match app.state.clone() {
-                        StreamState::Offline | StreamState::Error(_) => {
-                            if cta_button(ui, tr(lang, "start_streaming"), ACCENT, ACCENT_TEXT, vec2(158.0, 38.0)).clicked() {
-                                app.request_start_stream();
+                    // 4. Doky / Docks (Toggle every OBS dock + StreamOx Unified Chat)
+                    ui.menu_button(RichText::new(tr(lang, "menu_docks")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(204.0);
+                        ui.checkbox(&mut app.obs_classic.show_scenes, obs_title_case(tr(lang, "scenes")));
+                        ui.checkbox(&mut app.obs_classic.show_sources, obs_title_case(tr(lang, "sources")));
+                        ui.checkbox(&mut app.obs_classic.show_mixer, obs_title_case(tr(lang, "audio_mixer")));
+                        ui.checkbox(&mut app.obs_classic.show_transitions, obs_title_case(tr(lang, "scene_transitions")));
+                        ui.checkbox(&mut app.obs_classic.show_controls, obs_title_case(tr(lang, "controls")));
+                        ui.separator();
+                        let mut chat_on = app.config.chat_dock_visible && !app.config.chat_popout_open;
+                        if ui.checkbox(&mut chat_on, tr(lang, "streamox_chat")).changed() {
+                            app.toggle_chat_dock();
+                        }
+                    });
+
+                    // 5. Profil / Profile
+                    ui.menu_button(RichText::new(tr(lang, "menu_profile")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(180.0);
+                        let names: Vec<String> = app.config.profiles.iter().map(|pr| pr.name.clone()).collect();
+                        for name in names {
+                            if ui.selectable_label(app.config.active_profile == name, &name).clicked() {
+                                app.apply_profile(&name);
+                                ui.close_menu();
                             }
                         }
-                        StreamState::Starting | StreamState::Live { .. } | StreamState::Reconnecting { .. } => {
-                            if cta_button(ui, tr(lang, "stop_streaming"), LIVE_RED, Color32::WHITE, vec2(158.0, 38.0)).clicked() {
-                                app.stop_stream();
+                        ui.separator();
+                        if ui.button("+ Save New Profile").clicked() {
+                            let n = format!("Profile {}", app.config.profiles.len() + 1);
+                            app.save_current_as_profile(n);
+                            ui.close_menu();
+                        }
+                    });
+
+                    // 6. Sada scén / Scene Collection
+                    ui.menu_button(RichText::new(tr(lang, "menu_scene_collection")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(200.0);
+                        let cols = app.config.scene_collections.clone();
+                        for cname in cols {
+                            if ui.selectable_label(app.config.active_collection == cname, &cname).clicked() {
+                                app.switch_scene_collection(&cname);
+                                ui.close_menu();
                             }
                         }
-                        StreamState::Stopping => {
-                            ui.add_enabled(false, egui::Button::new("Stopping...").min_size(vec2(158.0, 38.0)));
+                        ui.separator();
+                        if ui.button(tr(lang, "import_obs")).clicked() {
+                            app.import_obs_scenes_dialog();
+                            ui.close_menu();
                         }
-                    }
-                    if cta_button(
-                        ui,
-                        if app.global_panic_active { "ALL CLEAR" } else { "PANIC" },
-                        LIVE_RED,
-                        Color32::WHITE,
-                        vec2(92.0, 36.0),
-                    )
-                    .on_hover_text("Emergency Privacy Shield (Mute all + Black Screen + Hide Map)")
-                    .clicked()
-                    {
-                        if app.global_panic_active {
-                            app.resume_from_panic();
-                        } else {
-                            app.trigger_global_panic();
+                        if ui.button(tr(lang, "import_soxpack")).clicked() {
+                            app.prompt_import_soxpack_dialog();
+                            ui.close_menu();
                         }
-                    }
-                    if app.recorder.is_recording() {
-                        let lbl = format!("Stop Rec {}", fmt_uptime(app.recorder.elapsed_secs()));
-                        if cta_button(ui, &lbl, LIVE_RED, Color32::WHITE, vec2(126.0, 34.0)).clicked() {
-                            app.toggle_recording();
+                    });
+
+                    // 7. Nástroje / Tools
+                    ui.menu_button(RichText::new(tr(lang, "menu_tools")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(210.0);
+                        if ui.button(tr(lang, "system_self_test")).clicked() {
+                            app.open_diagnostics();
+                            ui.close_menu();
                         }
-                    }
+                        ui.separator();
+                        if ui.button(tr(lang, "irl_mode")).clicked() {
+                            app.irl_modal_open = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "mobile_remote")).clicked() {
+                            app.remote_modal_open = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "ghost_hud")).clicked() {
+                            app.config.ghost_hud_enabled = !app.config.ghost_hud_enabled;
+                            app.save_config_quiet();
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "soundboard")).clicked() {
+                            app.config.soundboard_open = !app.config.soundboard_open;
+                            app.save_config_quiet();
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "panic_shield")).clicked() {
+                            if app.global_panic_active {
+                                app.resume_from_panic();
+                            } else {
+                                app.trigger_global_panic();
+                            }
+                            ui.close_menu();
+                        }
+                    });
+
+                    // 8. Pomoc / Help
+                    ui.menu_button(RichText::new(tr(lang, "menu_help")).size(12.0).color(p.text_primary), |ui| {
+                        ui.set_min_width(220.0);
+                        ui.label(RichText::new(concat!("StreamOx v", env!("CARGO_PKG_VERSION"))).size(11.5).color(p.text_muted));
+                        ui.separator();
+                        if ui.button(tr(lang, "check_for_updates")).clicked() {
+                            app.check_for_updates_interactive(true);
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "system_self_test")).clicked() {
+                            app.open_diagnostics();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Logs").clicked() {
+                            app.logs_open = !app.logs_open;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "settings")).clicked() {
+                            app.open_settings();
+                            ui.close_menu();
+                        }
+                    });
                 },
             );
 
             let y = full.bottom() - 0.5;
-            ui.painter().hline((full.left() - 16.0)..=(full.right() + 16.0), y, Stroke::new(p.border_w, p.border));
+            ui.painter().hline((full.left() - 6.0)..=(full.right() + 6.0), y, Stroke::new(1.0_f32, divider));
         });
 }
 
@@ -470,11 +584,11 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
 
     egui::TopBottomPanel::top("top_bar")
         .exact_height(38.0)
-        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(12, 0)))
+        .frame(egui::Frame::new().fill(bar_bg(&p)).inner_margin(Margin::symmetric(12, 0)))
         .show_separator_line(false)
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            let right_reserve = 286.0_f32.min(full.width() * 0.48);
+            let right_reserve = 374.0_f32.min(full.width() * 0.52);
             let left_rect = Rect::from_min_max(
                 full.min,
                 pos2((full.right() - right_reserve).max(full.left() + 80.0), full.bottom()),

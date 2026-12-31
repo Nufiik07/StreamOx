@@ -64,6 +64,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Storage_Xps", "Win32_System_Threading"] }
 
 [profile.release]
+opt-level = 3
 lto = "thin"
-codegen-units = 4
-strip = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

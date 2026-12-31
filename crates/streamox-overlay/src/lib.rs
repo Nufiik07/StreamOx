@@ -25,11 +25,12 @@ pub use renderer::{
 };
 pub use scene::{
     days_since_date_str, ease_out_cubic, ensure_readable_on_dark, evaluate_layer_animation,
-    fallback_user_color, format_timer_secs, parse_hex_color, win_rate_pct, AnimFrameTransform,
-    CountdownMode, CounterMode, DrawLayer, DrawStroke, DrawStrokeKind, DrawTool, EntranceAnim,
-    IdleAnim, LayerAnimation, LayerBlendMode, LayerStyle, OverlayPetSpecies, OverlayPetStyle,
-    OverlayScene, OverlayTheme, OverlayWidget, PetAccessory, PrivacyMaskMode, PrivacyPreset,
-    SceneCollection, SceneSourceBinding, SourceFilter, SourceFilterKind, StatusBadgeMode,
-    WebcamLut, WebcamShape, WidgetKind, DEFAULT_DRAW_FADE_SECS,
+    fallback_user_color, format_alert_template, format_timer_secs, parse_hex_color, win_rate_pct,
+    AlertEntranceAnim, AlertVisualStyle, AnimFrameTransform, CountdownMode, CounterMode, DrawLayer,
+    DrawStroke, DrawStrokeKind, DrawTool, EntranceAnim, IdleAnim, LayerAnimation, LayerBlendMode,
+    LayerStyle, OverlayPetSpecies, OverlayPetStyle, OverlayScene, OverlayTheme, OverlayWidget,
+    PetAccessory, PrivacyMaskMode, PrivacyPreset, SceneCollection, SceneSourceBinding,
+    SourceFilter, SourceFilterKind, StatusBadgeMode, WebcamLut, WebcamShape, WidgetKind,
+    DEFAULT_DRAW_FADE_SECS,
 };
 pub use soxpack::{export_soxpack, import_soxpack, ExportSummary, ImportMode, ImportSummary};

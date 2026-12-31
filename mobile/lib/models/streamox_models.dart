@@ -1,40 +1,8 @@
 // Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
 // SPDX-License-Identifier: AGPL-3.0-only
 
-enum AppLang { en, sk, cz }
-
-extension AppLangExt on AppLang {
-  String get code => name.toUpperCase();
-  String get label => switch (this) {
-        AppLang.en => 'English',
-        AppLang.sk => 'Slovenčina',
-        AppLang.cz => 'Čeština',
-      };
-}
-
-String trMob(AppLang lang, String key) {
-  const dict = <String, List<String>>{
-    'home': ['Home', 'Domov', 'Domů'],
-    'deck': ['Deck', 'Pult', 'Pult'],
-    'irl': ['IRL', 'IRL', 'IRL'],
-    'chat': ['Chat', 'Chat', 'Chat'],
-    'settings': ['Settings', 'Nastavenia', 'Nastavení'],
-    'hold_go_live': [
-      'HOLD 2s TO GO LIVE',
-      'PODRŽ 2s PRE SPUSTENIE',
-      'PODRŽ 2s PRO SPUŠTĚNÍ',
-    ],
-    'hold_end_live': [
-      'HOLD 2s TO END STREAM',
-      'PODRŽ 2s PRE UKONČENIE',
-      'PODRŽ 2s PRO UKONČENÍ',
-    ],
-    'panic_shield': ['PANIC SHIELD', 'PANIC ŠTÍT', 'PANIC ŠTÍT'],
-    'no_day_off': ['No Day Off Streak', 'Séria No Day Off', 'Série No Day Off'],
-  };
-  final idx = switch (lang) { AppLang.en => 0, AppLang.sk => 1, AppLang.cz => 2 };
-  return dict[key]?[idx] ?? key;
-}
+export '../l10n/app_localizations.dart'
+    show AppLang, AppLangExt, detectSystemLanguage, parseLocaleTag, trMob, trMobFmt;
 
 class PcConnectionProfile {
   final String host;

@@ -304,8 +304,31 @@ impl AutoModEngine {
 
     fn localized_warning(lang: AppLanguage, user: &str, reason: &str, strike: u8) -> String {
         match lang {
+            AppLanguage::De => format!("@{user} Nachricht entfernt ({reason}) · Warnung #{strike}."),
+            AppLanguage::Fr => format!("@{user} Message supprimé ({reason}) · Avertissement #{strike}."),
+            AppLanguage::Es => format!("@{user} Mensaje eliminado ({reason}) · Aviso #{strike}."),
+            AppLanguage::It => format!("@{user} Messaggio rimosso ({reason}) · Avviso #{strike}."),
+            AppLanguage::Pt => format!("@{user} Mensagem removida ({reason}) · Aviso #{strike}."),
+            AppLanguage::Nl => format!("@{user} Bericht verwijderd ({reason}) · Waarschuwing #{strike}."),
             AppLanguage::Sk => format!("@{user} Správa zmazaná ({reason}) · Upozornenie #{strike}."),
-            AppLanguage::Cz => format!("@{user} Zpráva smazána ({reason}) · Varování #{strike}."),
+            AppLanguage::Cs => format!("@{user} Zpráva smazána ({reason}) · Varování #{strike}."),
+            AppLanguage::Pl => format!("@{user} Wiadomość usunięta ({reason}) · Ostrzeżenie #{strike}."),
+            AppLanguage::Hu => format!("@{user} Üzenet törölve ({reason}) · Figyelmeztetés #{strike}."),
+            AppLanguage::Sl => format!("@{user} Sporočilo izbrisano ({reason}) · Opozorilo #{strike}."),
+            AppLanguage::Hr => format!("@{user} Poruka uklonjena ({reason}) · Upozorenje #{strike}."),
+            AppLanguage::Sv => format!("@{user} Meddelande borttaget ({reason}) · Varning #{strike}."),
+            AppLanguage::Nb => format!("@{user} Melding fjernet ({reason}) · Advarsel #{strike}."),
+            AppLanguage::Da => format!("@{user} Besked fjernet ({reason}) · Advarsel #{strike}."),
+            AppLanguage::Fi => format!("@{user} Viesti poistettu ({reason}) · Varoitus #{strike}."),
+            AppLanguage::Et => format!("@{user} Sõnum eemaldatud ({reason}) · Hoiatus #{strike}."),
+            AppLanguage::Lv => format!("@{user} Ziņojums dzēsts ({reason}) · Brīdinājums #{strike}."),
+            AppLanguage::Lt => format!("@{user} Žinutė pašalinta ({reason}) · Įspėjimas #{strike}."),
+            AppLanguage::Ro => format!("@{user} Mesaj șters ({reason}) · Avertisment #{strike}."),
+            AppLanguage::Bg => format!("@{user} Съобщението е изтрито ({reason}) · Предупреждение #{strike}."),
+            AppLanguage::Uk => format!("@{user} Повідомлення видалено ({reason}) · Попередження #{strike}."),
+            AppLanguage::Sr => format!("@{user} Poruka obrisana ({reason}) · Upozorenje #{strike}."),
+            AppLanguage::El => format!("@{user} Το μήνυμα αφαιρέθηκε ({reason}) · Προειδοποίηση #{strike}."),
+            AppLanguage::Tr => format!("@{user} Mesaj silindi ({reason}) · Uyarı #{strike}."),
             AppLanguage::En => format!("@{user} Message removed ({reason}) · Warning #{strike}."),
         }
     }

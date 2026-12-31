@@ -42,7 +42,7 @@ fn rail_workspace_btn(
     } else {
         p.text_muted
     };
-    let icon_rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
+    let icon_rect = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
     icons::paint_icon(painter, icon_rect, icon, fg);
     resp.on_hover_text(tooltip)
 }
@@ -70,7 +70,7 @@ fn rail_utility_btn(
     } else {
         p.text_muted
     };
-    let icon_rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
+    let icon_rect = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
     icons::paint_icon(painter, icon_rect, icon, fg);
 
     if let Some(dot_col) = running_dot {
@@ -98,15 +98,16 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
             let full = ui.max_rect();
             let rail_left_x = full.left();
 
-            // Top group: Workspaces
+            // Top group: Workspaces (localized across all 26 languages)
+            let lang = app.config.language;
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let modes: [(WorkspaceMode, Icon, &str); 5] = [
-                    (WorkspaceMode::Studio, Icon::Studio, "Studio — Scenes, Stage & Overlay Editor"),
-                    (WorkspaceMode::Dashboard, Icon::Dashboard, "Dashboard — Telemetry, Stream Info & Quick Actions"),
-                    (WorkspaceMode::Marketplace, Icon::Marketplace, "Marketplace — Free Overlay Packs"),
-                    (WorkspaceMode::Monitor, Icon::Monitor, "Monitor — Clean Live Preview & Chat"),
-                    (WorkspaceMode::ChatOnly, Icon::ChatBubble, "Chat Only — Minimal Chat Window"),
+                    (WorkspaceMode::Studio, Icon::Studio, crate::i18n::t(lang, crate::i18n::TextKey::Studio)),
+                    (WorkspaceMode::Dashboard, Icon::Dashboard, crate::i18n::t(lang, crate::i18n::TextKey::Dashboard)),
+                    (WorkspaceMode::Marketplace, Icon::Marketplace, crate::i18n::t(lang, crate::i18n::TextKey::Marketplace)),
+                    (WorkspaceMode::Monitor, Icon::Monitor, crate::i18n::t(lang, crate::i18n::TextKey::Monitor)),
+                    (WorkspaceMode::ChatOnly, Icon::ChatBubble, crate::i18n::t(lang, crate::i18n::TextKey::ChatOnly)),
                 ];
                 for (mode, icon, tip) in modes {
                     let active = app.config.workspace_mode == mode;
@@ -215,6 +216,21 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 .clicked()
                 {
                     app.irl_modal_open = !app.irl_modal_open;
+                }
+
+                // 0b. Pro Chat Bot & AutoMod shortcut
+                let bot_dot = app.bot_config.enabled.then_some(EMERALD);
+                if rail_utility_btn(
+                    ui,
+                    Icon::Bot,
+                    app.bot_panel_open && app.config.workspace_mode == WorkspaceMode::Dashboard,
+                    bot_dot,
+                    "Pro Chat Bot & AutoMod — Commands, Timers, Anti-Raid Shield",
+                )
+                .clicked()
+                {
+                    app.bot_panel_open = true;
+                    app.set_workspace_mode(WorkspaceMode::Dashboard);
                 }
 
                 // 0. AI Director (Ctrl+K) & MCP Status

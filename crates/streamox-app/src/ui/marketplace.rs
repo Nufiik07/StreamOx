@@ -2,6 +2,7 @@
 //! Desktop app stays focused strictly on free community overlays & packs.
 
 use crate::app::StreamOxApp;
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::*;
 use egui::{
@@ -200,20 +201,44 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 });
             });
 
-            // Search + Category Filter Strip
+            // Search + Category Filter Strip + 1-Click Pack Color Sync
+            let lang = app.config.language;
             card_frame().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut app.marketplace_search)
-                            .hint_text("Search free overlays (YouTube, Kick, Pixel, Pet, Valorant...)")
-                            .desired_width(260.0),
+                            .hint_text("Search free overlays (Broadcast Pro, Kick, Pixel, Pet, Valorant...)")
+                            .desired_width(240.0),
                     );
                     for cat in PackCategory::all_filters() {
                         if tool_button(ui, cat.label(), app.marketplace_category == cat).clicked() {
                             app.marketplace_category = cat;
                         }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                    ui.label(bold(tr(lang, "pack_accent_color"), 11.5, p.text_muted));
+                    let mut c = parse_hex(&app.marketplace_pack_accent, p.accent);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        app.marketplace_pack_accent = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+                        app.marketplace_sync_accent = true;
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut app.marketplace_pack_accent).desired_width(78.0));
+                    if tool_button(ui, tr(lang, "sync_ui_accent"), false).clicked() {
+                        app.marketplace_pack_accent = format!("#{:02X}{:02X}{:02X}", p.accent.r(), p.accent.g(), p.accent.b());
+                        app.marketplace_sync_accent = true;
+                    }
+                    ui.checkbox(&mut app.marketplace_sync_accent, "Apply on install");
+                    if !app.scenes.is_empty() && tool_button(ui, "Recolor Current Scenes", false).clicked() {
+                        let acc = app.marketplace_pack_accent.clone();
+                        app.scenes.apply_accent_color(&acc);
+                        app.program_scene = app.scenes.active_scene().cloned();
+                        app.save_scenes_quiet();
+                        app.bus.hud_notice(format!("Synced all scenes -> {acc}"));
                     }
                 });
             });
@@ -397,6 +422,20 @@ pub fn show_modals(app: &mut StreamOxApp, ctx: &egui::Context) {
                 });
                 ui.add_space(4.0);
                 ui.label(RichText::new(&pack.widget_summary).size(12.0).color(p.text_muted));
+                ui.add_space(8.0);
+                let lang = app.config.language;
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut app.marketplace_sync_accent, tr(lang, "pack_accent_color"));
+                    let mut c = parse_hex(&app.marketplace_pack_accent, p.accent);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        app.marketplace_pack_accent = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+                        app.marketplace_sync_accent = true;
+                    }
+                    if tool_button(ui, tr(lang, "sync_ui_accent"), false).clicked() {
+                        app.marketplace_pack_accent = format!("#{:02X}{:02X}{:02X}", p.accent.r(), p.accent.g(), p.accent.b());
+                        app.marketplace_sync_accent = true;
+                    }
+                });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if cta_button(ui, "Add to Scenes", ACCENT, ACCENT_TEXT, vec2(124.0, 30.0))
@@ -418,7 +457,13 @@ pub fn show_modals(app: &mut StreamOxApp, ctx: &egui::Context) {
         if modal.should_close() || cancel {
             app.marketplace_install_pending = None;
         } else if let Some(replace) = choice {
-            if let Some(n) = app.scenes.install_marketplace_pack(&pack.id, replace) {
+            let accent_ov = if app.marketplace_sync_accent {
+                Some(app.marketplace_pack_accent.as_str())
+            } else {
+                None
+            };
+            if let Some(n) = app.scenes.install_marketplace_pack_with_accent(&pack.id, replace, accent_ov) {
+                app.program_scene = app.scenes.active_scene().cloned();
                 app.editor.selected_widget_id = None;
                 app.editor.edit_mode = true;
                 app.scene_transition_at = Some(std::time::Instant::now());

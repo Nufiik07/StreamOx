@@ -23,6 +23,12 @@ pub struct OptimizeReport {
     pub pings: Vec<IngestPing>,
 }
 
+/// Fast synchronous hardware encoder auto-detection (`NVENC` -> `AMF` -> `QSV` -> `x264` fallback)
+/// using the active OS GPU adapter string so gaming FPS stays untouched out of the box.
+pub fn detect_best_hardware_encoder() -> EncoderKind {
+    encoder_from_gpu_name(&detect_gpu_name())
+}
+
 /// Maps a GPU adapter string to the best hardware H.264 encoder.
 pub fn encoder_from_gpu_name(gpu: &str) -> EncoderKind {
     let lower = gpu.to_lowercase();
@@ -46,16 +52,12 @@ pub async fn run_auto_optimize() -> OptimizeReport {
     let recommended_resolution = if monitor_width >= 1920 && monitor_height >= 1080 {
         Resolution::P1080
     } else if monitor_width >= 1600 {
-        Resolution::P900
+        Resolution::P936
     } else {
         Resolution::P720
     };
     let recommended_fps = if monitor_hz >= 60 { 60 } else { 30 };
-    let recommended_bitrate_kbps = match recommended_resolution {
-        Resolution::P1080 => 6000,
-        Resolution::P900 => 5500,
-        Resolution::P720 => 4500,
-    };
+    let recommended_bitrate_kbps = recommended_resolution.recommended_bitrate_kbps(recommended_fps, false);
 
     let targets = [
         IngestServer::Frankfurt,

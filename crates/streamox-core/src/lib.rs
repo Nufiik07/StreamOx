@@ -15,20 +15,22 @@ pub mod streak;
 
 pub use backend::StreamBackend;
 pub use config::{
-    default_audio_channels, default_macros, default_panic_shield_apps, default_profiles,
-    default_title_presets, filter_categories, haversine_distance_meters, is_inside_home_zone,
-    is_newer_version, resolve_data_dir_with_exe, resolve_runtime_data_dir, AiProvider, AppConfig,
-    AppThemePreset, AudioChannelConfig, BrandIdentity, CaptureBackend, CategoryGroupTab,
+    appdata_data_dir, default_audio_channels, default_macros, default_panic_shield_apps,
+    default_profiles, default_title_presets, filter_categories, haversine_distance_meters,
+    is_dir_writable, is_inside_home_zone, is_newer_version, resolve_data_dir_with_exe,
+    resolve_runtime_data_dir, write_string_resilient, AiProvider, AppConfig,
+    AppThemePreset, AudioChannelConfig, BorderContrast, BrandIdentity, CaptureBackend, CategoryGroupTab,
     ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatReadabilityConfig, CustomThemeConfig,
     EncoderKind, GhostHudAccent, GhostHudCorner,
     GhostHudLayout, HeartRateConfig, HeartRateSource, IngestServer, IrlConfig, LayoutPreset,
     MacroStep, PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget, Resolution,
     SceneTransitionKind, SidebarPosition, StreamDestination, StreamProfile, StudioLayoutKind,
-    StudioMacro, TitlePreset, ToolbarPosition, UiDensity, WorkspaceLayoutConfig, WorkspaceMode,
+    StudioMacro, TitlePreset, ToolbarPosition, UiDensity, VideoCodec, WorkspaceLayoutConfig,
+    WorkspaceMode,
     CATEGORY_CREATIVE_TECH, CATEGORY_IRL_LIFESTYLE, CATEGORY_TOP_GAMES, DEFAULT_KICK_STREAM_URL,
     DEFAULT_YOUTUBE_RTMP_URL, STREAM_CATEGORY_PRESETS,
 };
-pub use i18n::{tr, AppLanguage};
+pub use i18n::{detect_os_language, tr, AppLanguage};
 pub use events::{
     AlertKind, BridgeEvent, ChatBadge, ChatPlatform, EventBus, ModAction, RemoteCommand,
     StreamEvent, StreamState, StreamStats, TwitchConnectionState,

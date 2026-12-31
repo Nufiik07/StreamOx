@@ -7,6 +7,7 @@ mod app;
 mod audio;
 mod chat_pacing;
 mod emotes;
+mod i18n;
 mod icons;
 mod logo;
 mod map_tiles;
@@ -14,6 +15,7 @@ mod mcp_dispatch;
 mod sys_stats;
 mod theme;
 mod ui;
+mod updater;
 mod win_hud;
 
 use std::sync::Arc;
@@ -34,16 +36,21 @@ fn main() -> anyhow::Result<()> {
     );
 
     let (data_dir, portable_mode) = streamox_core::resolve_runtime_data_dir();
-    if portable_mode {
-        let _ = std::env::set_current_dir(&data_dir);
-    }
+    let _ = std::env::set_current_dir(&data_dir);
     let config_path = data_dir.join("config.toml");
+    let is_fresh_config = !config_path.exists()
+        && !streamox_core::appdata_data_dir().join("config.toml").exists();
     let mut config = AppConfig::load_or_default(&config_path);
+    if is_fresh_config {
+        config.encoder = streamox_engine::detect_best_hardware_encoder();
+    }
     config.workspace_mode = config.startup_mode;
     let scenes = SceneCollection::load_or_default(&config.scene_path);
     let bus = EventBus::default();
     if portable_mode {
         bus.log(format!("Portable Mode active (portable.txt detected) -> {}", data_dir.display()));
+    } else {
+        bus.log(format!("Config path: {}", config_path.display()));
     }
     let audio_engine = RealAudioEngine::start(&config);
     let backend = FfmpegBackend::with_audio_engine(bus.clone(), audio_engine.clone());

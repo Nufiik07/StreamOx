@@ -8,8 +8,9 @@ use egui::{
     Stroke, TextFormat, TextWrapMode, UiBuilder,
 };
 use std::time::Instant;
+use crate::i18n::tr;
 use streamox_core::{
-    tr, ChatBadge, ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatPlatform, ModAction,
+    ChatBadge, ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatPlatform, ModAction,
     StreamEvent, StreamState, TwitchConnectionState, WorkspaceMode,
 };
 use streamox_emotes::{tokenize_message, EmoteSpan};
@@ -101,9 +102,106 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         return;
     }
     let p = palette();
+    let is_obs_classic = app.config.theme_preset == streamox_core::AppThemePreset::Old;
+    let lang = app.config.language;
+
+    if is_obs_classic {
+        let outer_margin = match pos {
+            ChatDockPosition::Right => Margin { left: 0, right: 4, top: 4, bottom: 4 },
+            ChatDockPosition::Left => Margin { left: 4, right: 0, top: 4, bottom: 4 },
+            ChatDockPosition::Bottom => Margin { left: 4, right: 4, top: 0, bottom: 4 },
+            _ => Margin::same(4),
+        };
+        let obs_outer = egui::Frame::new().fill(YAMI_CANVAS).inner_margin(outer_margin);
+        let mut undock = false;
+        let mut close = false;
+        match pos {
+            ChatDockPosition::Right => {
+                let resp = egui::SidePanel::right("chat_dock_right")
+                    .default_width(app.config.layout.chat_width.clamp(240.0, 560.0))
+                    .min_width(240.0)
+                    .max_width(560.0)
+                    .frame(obs_outer)
+                    .show_separator_line(false)
+                    .show(ctx, |ui| {
+                        let avail = ui.available_size();
+                        let (u, c) = obs32_dock_chrome(ui, tr(lang, "streamox_chat"), avail.x, avail.y, |ui, bw, bh| {
+                            egui::Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                                ui.set_min_size(vec2((bw - 16.0).max(100.0), (bh - 12.0).max(80.0)));
+                                ui.set_max_size(vec2((bw - 16.0).max(100.0), (bh - 12.0).max(80.0)));
+                                render_chat_panel(app, ui, "dock", false, false, true);
+                            });
+                        });
+                        undock = u;
+                        close = c;
+                    });
+                let w = resp.response.rect.width();
+                if (w - app.config.layout.chat_width).abs() > 4.0 && w >= 240.0 {
+                    app.config.layout.chat_width = w;
+                }
+            }
+            ChatDockPosition::Left => {
+                let resp = egui::SidePanel::left("chat_dock_left")
+                    .default_width(app.config.layout.chat_width.clamp(240.0, 560.0))
+                    .min_width(240.0)
+                    .max_width(560.0)
+                    .frame(obs_outer)
+                    .show_separator_line(false)
+                    .show(ctx, |ui| {
+                        let avail = ui.available_size();
+                        let (u, c) = obs32_dock_chrome(ui, tr(lang, "streamox_chat"), avail.x, avail.y, |ui, bw, bh| {
+                            egui::Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                                ui.set_min_size(vec2((bw - 16.0).max(100.0), (bh - 12.0).max(80.0)));
+                                ui.set_max_size(vec2((bw - 16.0).max(100.0), (bh - 12.0).max(80.0)));
+                                render_chat_panel(app, ui, "dock", false, false, true);
+                            });
+                        });
+                        undock = u;
+                        close = c;
+                    });
+                let w = resp.response.rect.width();
+                if (w - app.config.layout.chat_width).abs() > 4.0 && w >= 240.0 {
+                    app.config.layout.chat_width = w;
+                }
+            }
+            ChatDockPosition::Bottom => {
+                let resp = egui::TopBottomPanel::bottom("chat_dock_bottom")
+                    .resizable(true)
+                    .default_height(app.config.layout.chat_height.clamp(140.0, 380.0))
+                    .min_height(140.0)
+                    .max_height(380.0)
+                    .frame(obs_outer)
+                    .show_separator_line(false)
+                    .show(ctx, |ui| {
+                        let avail = ui.available_size();
+                        let (u, c) = obs32_dock_chrome(ui, tr(lang, "streamox_chat"), avail.x, avail.y, |ui, bw, bh| {
+                            egui::Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                                ui.set_min_size(vec2((bw - 16.0).max(100.0), (bh - 12.0).max(80.0)));
+                                ui.set_max_size(vec2((bw - 16.0).max(100.0), (bh - 12.0).max(80.0)));
+                                render_chat_panel(app, ui, "dock", false, false, true);
+                            });
+                        });
+                        undock = u;
+                        close = c;
+                    });
+                let h = resp.response.rect.height();
+                if (h - app.config.layout.chat_height).abs() > 4.0 && h >= 140.0 {
+                    app.config.layout.chat_height = h;
+                }
+            }
+            ChatDockPosition::Hidden | ChatDockPosition::Floating => {}
+        }
+        if undock {
+            app.open_chat_popout();
+        } else if close {
+            app.toggle_chat_dock();
+        }
+        return;
+    }
+
     let frame = egui::Frame::new()
         .fill(p.bg_elevated)
-        .inner_margin(Margin::symmetric(12, 10));
+        .inner_margin(Margin::symmetric(10, 8));
 
     match pos {
         ChatDockPosition::Right => {
@@ -112,7 +210,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 .min_width(240.0)
                 .max_width(560.0)
                 .frame(frame)
+                .show_separator_line(false)
                 .show(ctx, |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().vline(
+                        r.left() - 9.5,
+                        (r.top() - 8.0)..=(r.bottom() + 8.0),
+                        Stroke::new(1.0_f32, hairline_border(&p)),
+                    );
                     render_chat_panel(app, ui, "dock", false, false, true);
                 });
             let w = resp.response.rect.width();
@@ -126,7 +231,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 .min_width(240.0)
                 .max_width(560.0)
                 .frame(frame)
+                .show_separator_line(false)
                 .show(ctx, |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().vline(
+                        r.right() + 9.5,
+                        (r.top() - 8.0)..=(r.bottom() + 8.0),
+                        Stroke::new(1.0_f32, hairline_border(&p)),
+                    );
                     render_chat_panel(app, ui, "dock", false, false, true);
                 });
             let w = resp.response.rect.width();
@@ -141,7 +253,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 .min_height(140.0)
                 .max_height(380.0)
                 .frame(frame)
+                .show_separator_line(false)
                 .show(ctx, |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().hline(
+                        (r.left() - 10.0)..=(r.right() + 10.0),
+                        r.top() - 7.5,
+                        Stroke::new(1.0_f32, hairline_border(&p)),
+                    );
                     render_chat_panel(app, ui, "dock", false, false, true);
                 });
             let h = resp.response.rect.height();
@@ -371,7 +490,7 @@ pub fn render_chat_panel(
                     names.push("YouTube".to_string());
                 }
                 let title = if names.is_empty() {
-                    "No channel".to_string()
+                    tr(lang, "no_channel").to_string()
                 } else {
                     names.join(" / ")
                 };
@@ -404,7 +523,7 @@ pub fn render_chat_panel(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (f, lbl) in [
-                    (ChatPlatformFilter::All, "All"),
+                    (ChatPlatformFilter::All, tr(lang, "all_platforms")),
                     (ChatPlatformFilter::Twitch, "Twitch"),
                     (ChatPlatformFilter::Kick, "Kick"),
                     (ChatPlatformFilter::YouTube, "YT"),
@@ -416,30 +535,35 @@ pub fn render_chat_panel(
             });
         }
 
-        // Pinned-to-Reply collapsible banner (stays pinned until dismissed `×`)
+        // Pinned-to-Reply subtle matte banner with crisp 2px left accent bar (no bright outline)
         if let Some(pinned) = app.chat_pacer.pinned.clone() {
             ui.add_space(4.0);
-            egui::Frame::new()
-                .fill(p.accent_tint)
-                .stroke(Stroke::new(1.0_f32, p.accent))
+            let resp = egui::Frame::new()
+                .fill(active_neutral_bg(&p))
                 .corner_radius(p.ctrl_radius)
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(bold(tr(lang, "chat_pinned"), 10.0, p.accent_hover));
+                        ui.label(bold(tr(lang, "chat_pinned"), 10.0, p.text_muted));
                         ui.label(bold(&pinned.item.user, 11.5, p.text_primary));
                         ui.add(
                             egui::Label::new(RichText::new(&pinned.item.text).size(11.5).color(p.text_primary))
                                 .wrap_mode(TextWrapMode::Truncate),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ghost_button(ui, "×", false).on_hover_text("Dismiss pinned message").clicked() {
+                            if icons::icon_button_tinted(ui, Icon::CloseX, 18.0, p.text_muted, p.text_primary, "Dismiss pinned message").clicked() {
                                 dismiss_pin = true;
                             }
                         });
                     });
                 });
+            let r = resp.response.rect;
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(r.left(), r.top() + 3.0), vec2(2.0, (r.height() - 6.0).max(6.0))),
+                CornerRadius::ZERO,
+                p.accent,
+            );
         }
 
         // Subtle Hover-to-Pause top indicator
@@ -486,11 +610,7 @@ pub fn render_chat_panel(
                                     .hint_text("Send a message")
                                     .desired_width(w),
                             );
-                            let send_lbl = if app.config.theme_preset == streamox_core::AppThemePreset::Twitch {
-                                "Chat"
-                            } else {
-                                "Send"
-                            };
+                            let send_lbl = tr(lang, "chat_send");
                             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let clicked = cta_button(ui, send_lbl, ACCENT, ACCENT_TEXT, vec2(send_w, 26.0)).clicked();
                             if (enter || clicked) && !app.chat_input.trim().is_empty() {
@@ -508,9 +628,9 @@ pub fn render_chat_panel(
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Read-only chat").size(12.5).color(p.text_muted));
+                            ui.label(RichText::new(tr(lang, "chat_readonly")).size(12.5).color(p.text_muted));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ghost_button(ui, "Connect OAuth", false).clicked() {
+                                if ghost_button(ui, tr(lang, "connect_oauth"), false).clicked() {
                                     do_settings = true;
                                 }
                             });
@@ -542,7 +662,7 @@ pub fn render_chat_panel(
                 if total == 0 {
                     ui.add_space(28.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("Waiting for messages...").color(TEXT_DIM));
+                        ui.label(RichText::new(tr(lang, "chat_waiting")).color(TEXT_DIM));
                     });
                 }
                 let w = ui.available_width();

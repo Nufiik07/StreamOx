@@ -217,9 +217,31 @@ impl ReplayBuffer {
             ]);
         }
 
+        match config.encoder {
+            streamox_core::EncoderKind::Nvenc => args.extend([
+                "-c:v".into(), "h264_nvenc".into(),
+                "-preset".into(), "p4".into(),
+                "-tune".into(), "ll".into(),
+                "-rc-lookahead".into(), "0".into(),
+                "-bf".into(), "0".into(),
+            ]),
+            streamox_core::EncoderKind::Amf => args.extend([
+                "-c:v".into(), "h264_amf".into(),
+                "-usage".into(), "lowlatency".into(),
+                "-quality".into(), "speed".into(),
+            ]),
+            streamox_core::EncoderKind::Qsv => args.extend([
+                "-c:v".into(), "h264_qsv".into(),
+                "-preset".into(), "veryfast".into(),
+                "-look_ahead".into(), "0".into(),
+            ]),
+            streamox_core::EncoderKind::X264 => args.extend([
+                "-c:v".into(), "libx264".into(),
+                "-preset".into(), "veryfast".into(),
+                "-tune".into(), "zerolatency".into(),
+            ]),
+        }
         args.extend([
-            "-c:v".into(),
-            config.encoder.ffmpeg_codec().into(),
             "-b:v".into(),
             format!("{}k", config.bitrate_kbps.clamp(2500, 8000)),
             "-g".into(),
@@ -264,9 +286,12 @@ impl ReplayBuffer {
                     if let Some(si) = stdin.as_mut() {
                         let _ = si.write_all(b"q\n").await;
                         let _ = si.flush().await;
+                        let _ = si.shutdown().await;
                     }
-                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                    let _ = child.kill().await;
+                    if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
                 }
             }
             inner.pid.store(0, Ordering::SeqCst);
@@ -296,6 +321,17 @@ impl ReplayBuffer {
         }
         self.inner.running.store(false, Ordering::SeqCst);
     }
+}
+
+impl Drop for ReplayBuffer {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.inner) == 1 {
+            self.force_stop_sync();
+        }
+    }
+}
+
+impl ReplayBuffer {
 
     /// Concatenates the current rolling `.ts` segments (lossless `-c copy`) into `clips/StreamOx_{tag}_YYYY-MM-DD_HH-MM-SS.mp4`.
     pub async fn save_clip(&self, tag: &str) -> anyhow::Result<PathBuf> {

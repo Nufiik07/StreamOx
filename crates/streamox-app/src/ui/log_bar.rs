@@ -49,11 +49,87 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let is_live = matches!(app.state, StreamState::Live { .. });
     let rec_on = app.recorder.is_recording();
 
+    let is_obs_classic = app.config.theme_preset == streamox_core::AppThemePreset::Old;
+    let bar_h = if is_obs_classic { 22.0 } else { 24.0 };
+
     egui::TopBottomPanel::bottom("log_bar")
-        .exact_height(24.0)
+        .exact_height(bar_h)
         .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(10, 0)))
         .show_separator_line(false)
         .show(ctx, |ui| {
+            if is_obs_classic {
+                // Exact OBS 32 22px Bottom Status Bar: flat #1E2028 with right-aligned OBS telemetry:
+                // [green signal bars] LIVE 00:00:00  REC 00:00:00  CPU: X.X%  60.00 / 60.00 FPS  RAM: XX MB
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(last) = app.logs.back() {
+                        let color = if last.contains("ERROR") {
+                            LIVE_RED
+                        } else if last.contains("WARNING") {
+                            AMBER
+                        } else {
+                            p.text_dim
+                        };
+                        ui.add(egui::Label::new(RichText::new(last).size(10.5).color(color)).truncate());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.label(
+                            RichText::new(format!("RAM: {:.0} MB", app.sys_stats.ram_mb))
+                                .monospace()
+                                .size(10.5)
+                                .color(p.text_muted),
+                        );
+                        let cur_fps = if is_live && app.stats.fps > 0.1 {
+                            app.stats.fps
+                        } else {
+                            app.config.fps as f32
+                        };
+                        ui.label(
+                            RichText::new(format!("{cur_fps:.2} / {:.2} FPS", app.config.fps as f32))
+                                .monospace()
+                                .size(10.5)
+                                .color(p.text_muted),
+                        );
+                        ui.label(
+                            RichText::new(format!("CPU: {:.1}%", app.sys_stats.cpu_pct))
+                                .monospace()
+                                .size(10.5)
+                                .color(if app.sys_stats.cpu_pct > 55.0 { AMBER } else { p.text_muted }),
+                        );
+                        ui.label(
+                            RichText::new(format!("REC {}", fmt_uptime(if rec_on { app.recorder.elapsed_secs() } else { 0 })))
+                                .monospace()
+                                .size(10.5)
+                                .color(if rec_on { LIVE_RED } else { p.text_muted }),
+                        );
+                        let (rdr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                        ui.painter().circle_filled(rdr.center(), 2.8, if rec_on { LIVE_RED } else { p.text_dim });
+                        ui.label(
+                            RichText::new(format!("LIVE {}", fmt_uptime(if is_live { app.stats.uptime_secs } else { 0 })))
+                                .monospace()
+                                .size(10.5)
+                                .color(if is_live { LIVE_RED } else { p.text_muted }),
+                        );
+                        let (ldr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                        ui.painter().circle_filled(ldr.center(), 2.8, if is_live { LIVE_RED } else { p.text_dim });
+                        let sig_q = if is_live {
+                            if app.stats.dropped_frames == 0 { 95 } else if app.stats.dropped_frames < 20 { 65 } else { 30 }
+                        } else {
+                            90
+                        };
+                        let (srect, _) = ui.allocate_exact_size(vec2(16.0, 11.0), Sense::hover());
+                        paint_signal_bars(ui.painter(), srect, sig_q, true);
+                    });
+                });
+                let r = ui.max_rect();
+                ui.painter().hline(
+                    (r.left() - 10.0)..=(r.right() + 10.0),
+                    r.top() + 0.5,
+                    Stroke::new(1.0_f32, YAMI_BORDER),
+                );
+                return;
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
@@ -89,17 +165,25 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                         .color(p.text_muted),
                 );
 
-                // Live CPU %, RAM MB & FPS (strictly tabular monospace!)
+                // Live CPU %, RAM MB, Bitrate kbps, FPS & Dropped % (strictly tabular monospace)
                 footer_sep(ui);
                 ui.label(
-                    RichText::new(format!("CPU: {:.1}%", app.sys_stats.cpu_pct))
+                    RichText::new(format!("CPU {:.1}%", app.sys_stats.cpu_pct))
                         .monospace()
                         .size(10.5)
-                        .color(if app.sys_stats.cpu_pct > 45.0 { AMBER } else { p.text_muted }),
+                        .color(if app.sys_stats.cpu_pct > 55.0 { AMBER } else { p.text_muted }),
                 );
                 footer_sep(ui);
                 ui.label(
-                    RichText::new(format!("RAM: {:.0} MB", app.sys_stats.ram_mb))
+                    RichText::new(format!("RAM {:.0} MB", app.sys_stats.ram_mb))
+                        .monospace()
+                        .size(10.5)
+                        .color(p.text_muted),
+                );
+                footer_sep(ui);
+                let kbps = if is_live { app.stats.bitrate_kbps } else { app.config.bitrate_kbps as f32 };
+                ui.label(
+                    RichText::new(format!("{kbps:.0} kbps"))
                         .monospace()
                         .size(10.5)
                         .color(p.text_muted),
@@ -111,26 +195,43 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                     app.config.fps as f32
                 };
                 ui.label(
-                    RichText::new(format!("{cur_fps:.1} / {:.1} FPS", app.config.fps as f32))
+                    RichText::new(format!("{cur_fps:.1} FPS"))
                         .monospace()
                         .size(10.5)
                         .color(p.text_muted),
                 );
-
-                // Stream & Recording Timers
                 footer_sep(ui);
+                let drop_pct = if is_live && app.stats.uptime_secs > 0 {
+                    let total_f = (app.stats.uptime_secs as f32 * app.config.fps.max(1) as f32).max(1.0);
+                    ((app.stats.dropped_frames as f32 / total_f) * 100.0).min(100.0)
+                } else {
+                    0.0
+                };
+                ui.label(
+                    RichText::new(format!("{drop_pct:.1}% Dropped"))
+                        .monospace()
+                        .size(10.5)
+                        .color(if drop_pct > 1.0 { LIVE_RED } else { p.text_muted }),
+                );
+
+                // Stream & Recording Timers with tiny status dots
+                footer_sep(ui);
+                let (ldr, _) = ui.allocate_exact_size(vec2(5.5, 5.5), Sense::hover());
+                ui.painter().circle_filled(ldr.center(), 2.5, if is_live { LIVE_RED } else { p.text_dim });
                 ui.label(
                     RichText::new(format!("LIVE {}", fmt_uptime(if is_live { app.stats.uptime_secs } else { 0 })))
                         .monospace()
                         .size(10.5)
-                        .color(if is_live { LIVE_RED } else { p.text_dim }),
+                        .color(if is_live { p.text_primary } else { p.text_dim }),
                 );
                 footer_sep(ui);
+                let (rdr, _) = ui.allocate_exact_size(vec2(5.5, 5.5), Sense::hover());
+                ui.painter().circle_filled(rdr.center(), 2.5, if rec_on { LIVE_RED } else { p.text_dim });
                 ui.label(
                     RichText::new(format!("REC {}", fmt_uptime(if rec_on { app.recorder.elapsed_secs() } else { 0 })))
                         .monospace()
                         .size(10.5)
-                        .color(if rec_on { LIVE_RED } else { p.text_dim }),
+                        .color(if rec_on { p.text_primary } else { p.text_dim }),
                 );
 
                 if app.virtual_cam_active {

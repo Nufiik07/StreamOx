@@ -104,7 +104,7 @@ pub fn export_soxpack(
         for w in &mut scene.widgets {
             match &mut w.kind {
                 WidgetKind::ImageWidget { path, .. } => register_asset(path),
-                WidgetKind::AlertBox { custom_image_path, custom_sound_path } => {
+                WidgetKind::AlertBox { custom_image_path, custom_sound_path, .. } => {
                     register_asset(custom_image_path);
                     register_asset(custom_sound_path);
                 }
@@ -230,7 +230,7 @@ pub fn import_soxpack(
         for w in &mut scene.widgets {
             match &mut w.kind {
                 WidgetKind::ImageWidget { path, .. } => remap(path),
-                WidgetKind::AlertBox { custom_image_path, custom_sound_path } => {
+                WidgetKind::AlertBox { custom_image_path, custom_sound_path, .. } => {
                     remap(custom_image_path);
                     remap(custom_sound_path);
                 }

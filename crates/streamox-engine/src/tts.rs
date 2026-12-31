@@ -3,7 +3,7 @@
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
 
 #[cfg(windows)]
@@ -41,7 +41,7 @@ pub fn filter_profanity_words(input: &str) -> String {
 
 #[derive(Clone)]
 pub struct TtsEngine {
-    tx: Sender<TtsRequest>,
+    tx: SyncSender<TtsRequest>,
     speaking: Arc<AtomicBool>,
     active_pid: Arc<AtomicU32>,
 }
@@ -54,7 +54,7 @@ impl Default for TtsEngine {
 
 impl TtsEngine {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel::<TtsRequest>();
+        let (tx, rx) = mpsc::sync_channel::<TtsRequest>(16);
         let speaking = Arc::new(AtomicBool::new(false));
         let active_pid = Arc::new(AtomicU32::new(0));
         let sp = speaking.clone();
@@ -110,7 +110,7 @@ impl TtsEngine {
     }
 
     pub fn speak(&self, req: TtsRequest) {
-        let _ = self.tx.send(req);
+        let _ = self.tx.try_send(req);
     }
 
     pub fn is_speaking(&self) -> bool {

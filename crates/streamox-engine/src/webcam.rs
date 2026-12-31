@@ -1,7 +1,7 @@
 //! Lightweight background webcam capture (`dshow`) + RGBA flip/zoom/brightness/contrast/Chroma Key pipeline.
 
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncReadExt;
 
@@ -125,20 +125,28 @@ fn rgb_to_cb_cr(r: u8, g: u8, b: u8) -> (f32, f32) {
     (cb, cr)
 }
 
-/// Applies horizontal mirror, center zoom/crop, brightness/contrast, and smooth Chroma Key masking in RGBA.
-pub fn process_webcam_frame(
+/// Applies horizontal mirror, center zoom/crop, brightness/contrast, and smooth Chroma Key masking
+/// into caller-owned reusable `out` and `blur_scratch` buffers (ZERO per-frame heap allocations).
+pub fn process_webcam_frame_into(
     width: u32,
     height: u32,
     src_rgba: &[u8],
     params: WebcamEffectParams,
-) -> Vec<u8> {
+    out: &mut Vec<u8>,
+    blur_scratch: &mut Vec<u8>,
+) {
     let w = width as usize;
     let h = height as usize;
-    if src_rgba.len() < w * h * 4 || w == 0 || h == 0 {
-        return src_rgba.to_vec();
+    let needed = w * h * 4;
+    if src_rgba.len() < needed || w == 0 || h == 0 {
+        out.clear();
+        out.extend_from_slice(src_rgba);
+        return;
     }
 
-    let mut out = vec![0u8; w * h * 4];
+    if out.len() != needed {
+        out.resize(needed, 0);
+    }
     let zoom = params.zoom.clamp(1.0, 3.0);
     let bright = params.brightness.clamp(-0.5, 0.5) * 255.0;
     let contrast = params.contrast.clamp(0.5, 2.0);
@@ -197,7 +205,11 @@ pub fn process_webcam_frame(
     if params.edge_blur_enabled && w >= 4 && h >= 4 {
         let focus_r = params.edge_blur_radius.clamp(0.20, 0.90);
         let strength = params.edge_blur_strength.clamp(0.10, 1.0);
-        let blurred = out.clone();
+        if blur_scratch.len() != out.len() {
+            blur_scratch.resize(out.len(), 0);
+        }
+        blur_scratch.copy_from_slice(out);
+        let blurred = blur_scratch.as_slice();
         let rad: isize = 3;
         for y in 0..h {
             let ny = (y as f32 - half_h) / half_h.max(1.0);
@@ -234,16 +246,30 @@ pub fn process_webcam_frame(
             }
         }
     }
+}
 
+/// Applies horizontal mirror, center zoom/crop, brightness/contrast, and smooth Chroma Key masking in RGBA.
+pub fn process_webcam_frame(
+    width: u32,
+    height: u32,
+    src_rgba: &[u8],
+    params: WebcamEffectParams,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut blur = Vec::new();
+    process_webcam_frame_into(width, height, src_rgba, params, &mut out, &mut blur);
     out
 }
 
-/// Manages a background FFmpeg `dshow` webcam frame grabber feeding a single-slot RGBA buffer.
+/// Manages a background FFmpeg `dshow` webcam frame grabber feeding a zero-allocation
+/// double-buffered RGBA pool. Automatically cleans up any child FFmpeg process on drop.
 #[derive(Clone)]
 pub struct WebcamCapture {
     active_device: Arc<Mutex<String>>,
     running: Arc<AtomicBool>,
+    pid: Arc<AtomicU32>,
     latest: Arc<Mutex<Option<WebcamFrame>>>,
+    recycle: Arc<Mutex<Option<Vec<u8>>>>,
     seq: Arc<AtomicU64>,
 }
 
@@ -252,7 +278,9 @@ impl WebcamCapture {
         Self {
             active_device: Arc::new(Mutex::new(String::new())),
             running: Arc::new(AtomicBool::new(false)),
+            pid: Arc::new(AtomicU32::new(0)),
             latest: Arc::new(Mutex::new(None)),
+            recycle: Arc::new(Mutex::new(None)),
             seq: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -265,10 +293,26 @@ impl WebcamCapture {
         self.latest.lock().unwrap().clone()
     }
 
+    /// Takes ownership of the latest frame with ZERO cloning (return its `rgba` via `recycle_buffer`).
+    pub fn take_latest_frame(&self) -> Option<WebcamFrame> {
+        self.latest.lock().unwrap().take()
+    }
+
+    pub fn recycle_buffer(&self, buf: Vec<u8>) {
+        if self.running.load(Ordering::Relaxed) && buf.capacity() >= (WEBCAM_W * WEBCAM_H * 4) as usize {
+            *self.recycle.lock().unwrap() = Some(buf);
+        }
+    }
+
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
         self.active_device.lock().unwrap().clear();
         *self.latest.lock().unwrap() = None;
+        *self.recycle.lock().unwrap() = None;
+        let pid = self.pid.swap(0, Ordering::SeqCst);
+        if pid != 0 {
+            kill_child_pid(pid);
+        }
     }
 
     /// Ensures the capture thread is running for `device_name` (stops if empty).
@@ -292,7 +336,9 @@ impl WebcamCapture {
 
         let running = self.running.clone();
         let active_dev = self.active_device.clone();
+        let pid_slot = self.pid.clone();
         let latest = self.latest.clone();
+        let recycle = self.recycle.clone();
         let seq = self.seq.clone();
 
         tokio::spawn(async move {
@@ -326,28 +372,64 @@ impl WebcamCapture {
                 running.store(false, Ordering::SeqCst);
                 return;
             };
+            pid_slot.store(child.id().unwrap_or(0), Ordering::SeqCst);
             let Some(mut stdout) = child.stdout.take() else {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                pid_slot.store(0, Ordering::SeqCst);
                 running.store(false, Ordering::SeqCst);
                 return;
             };
-            let mut buf = vec![0u8; FRAME_BYTES];
             while running.load(Ordering::SeqCst) && *active_dev.lock().unwrap() == trimmed {
+                let mut buf = recycle.lock().unwrap().take().unwrap_or_else(|| vec![0u8; FRAME_BYTES]);
+                if buf.len() != FRAME_BYTES {
+                    buf.resize(FRAME_BYTES, 0);
+                }
                 match stdout.read_exact(&mut buf).await {
                     Ok(_) => {
                         let s = seq.fetch_add(1, Ordering::SeqCst) + 1;
-                        *latest.lock().unwrap() = Some(WebcamFrame {
+                        let old = latest.lock().unwrap().replace(WebcamFrame {
                             width: WEBCAM_W,
                             height: WEBCAM_H,
-                            rgba: buf.clone(),
+                            rgba: buf,
                             seq: s,
                         });
+                        if let Some(prev) = old {
+                            *recycle.lock().unwrap() = Some(prev.rgba);
+                        }
                     }
                     Err(_) => break,
                 }
             }
             let _ = child.kill().await;
             let _ = child.wait().await;
+            pid_slot.store(0, Ordering::SeqCst);
         });
+    }
+}
+
+impl Drop for WebcamCapture {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.running) == 1 {
+            self.stop();
+        }
+    }
+}
+
+fn kill_child_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
     }
 }
 

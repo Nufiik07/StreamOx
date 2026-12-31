@@ -1,4 +1,5 @@
 use crate::app::{alert_kind_color, ActivityCategory, ActivityFilter, StreamOxApp};
+use crate::i18n::tr;
 use crate::theme::*;
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
 use streamox_core::{
@@ -29,16 +30,15 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 crate::ui::soundboard::show_card(app, ui);
             }
 
-            // 2. Main 2-column area (stacks vertically when narrow)
+            // 2. Main 2-column area (strict 50% / 50% split with max_width clamp so nothing clips off the right edge!)
             let avail_w = ui.available_width();
-            if avail_w >= 680.0 {
+            if avail_w >= 720.0 {
                 let gap = 12.0;
-                let left_w = ((avail_w - gap) * 0.56).max(340.0);
-                let right_w = (avail_w - gap - left_w).max(260.0);
+                let col_w = ((avail_w - gap) * 0.5).floor().max(320.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
-                    ui.vertical(|ui| {
-                        ui.set_width(left_w);
+                    ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_max_width(col_w);
                         ui.spacing_mut().item_spacing.y = 12.0;
                         streak_and_replay_card(app, ui);
                         stream_info_card(app, ui);
@@ -51,8 +51,8 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                             crate::ui::bot_panel::show_bot_card(app, ui);
                         }
                     });
-                    ui.vertical(|ui| {
-                        ui.set_width(right_w);
+                    ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_max_width(col_w);
                         ui.spacing_mut().item_spacing.y = 12.0;
                         irl_sensors_and_youtube_card(app, ui);
                         stream_pet_card(app, ui);
@@ -86,38 +86,44 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
 fn streak_and_replay_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
+    let lang = app.config.language;
     let mut dirty_streak = false;
     let mut trigger_replay: Option<f32> = None;
 
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Row 1: Title + Streak pill (clean wrap, zero overlap at any width!)
         ui.horizontal_wrapped(|ui| {
-            ui.label(bold("NO DAY OFF STREAK & INSTANT REPLAY", 11.5, p.text_muted));
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            ui.label(bold(tr(lang, "streak_and_replay"), 11.0, p.text_muted));
             let s_col = if app.streak.completed_today { EMERALD } else { AMBER };
             status_chip(
                 ui,
                 s_col,
                 &format!(
-                    "{} day streak (best {})",
+                    "{}d (best {})",
                     app.streak.current_streak_days, app.streak.longest_streak_days
                 ),
                 p.text_primary,
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if cta_button(ui, "Replay 0.5x (F9)", p.accent, p.accent_text, vec2(126.0, 26.0))
-                    .on_hover_text("Play last 10–20s live on stream in ReplayWidget at 0.5x slow-mo")
-                    .clicked()
-                {
-                    trigger_replay = Some(0.5);
-                }
-                if tool_button(ui, "0.75x", false).clicked() {
-                    trigger_replay = Some(0.75);
-                }
-                if tool_button(ui, "1.0x", false).clicked() {
-                    trigger_replay = Some(1.0);
-                }
-            });
+        });
+
+        // Row 2: Dedicated Instant Replay controls row (never collides with header!)
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            if cta_button(ui, &format!("{} 0.5x (F9)", tr(lang, "instant_replay")), p.accent, p.accent_text, vec2(0.0, 26.0))
+                .on_hover_text("Play last 10–20s live on stream in ReplayWidget at 0.5x slow-mo")
+                .clicked()
+            {
+                trigger_replay = Some(0.5);
+            }
+            if tool_button(ui, "0.75x", false).clicked() {
+                trigger_replay = Some(0.75);
+            }
+            if tool_button(ui, "1.0x", false).clicked() {
+                trigger_replay = Some(1.0);
+            }
         });
 
         ui.add_space(6.0);
@@ -175,6 +181,7 @@ fn streak_and_replay_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
 fn minigames_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
+    let lang = app.config.language;
     let active = app.minigames.active_kind;
     let mut start_kind: Option<streamox_bot::MiniGameKind> = None;
     let mut stop_now = false;
@@ -182,7 +189,7 @@ fn minigames_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(bold("CROSS-PLATFORM CHAT MINI-GAMES", 11.5, p.text_muted));
+            ui.label(bold(tr(lang, "cross_platform_minigames"), 11.0, p.text_muted));
             status_chip(
                 ui,
                 if active == streamox_bot::MiniGameKind::None { p.text_dim } else { EMERALD },
@@ -247,12 +254,13 @@ fn quick_scenes_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let mut create_first = false;
 
     // Row 1 Card: Quick Scenes (clean horizontal wrap, never collides with tools)
-    card_frame().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+    let lang = app.config.language;
+    card_frame().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(bold("QUICK SCENES", 11.0, TEXT_DIM));
+            ui.label(bold(tr(lang, "quick_scenes"), 10.5, TEXT_MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("Hotkeys: F1-F6").size(11.0).color(TEXT_DIM));
+                ui.label(RichText::new("F1-F6").monospace().size(10.5).color(TEXT_DIM));
             });
         });
         ui.add_space(6.0);
@@ -260,8 +268,8 @@ fn quick_scenes_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let p = palette();
             if list.is_empty() {
-                ui.label(RichText::new("No scenes yet.").size(12.0).color(p.text_muted));
-                if cta_button(ui, "+ Create First Scene", ACCENT, ACCENT_TEXT, vec2(146.0, 26.0)).clicked() {
+                ui.label(RichText::new(tr(lang, "no_scenes")).size(12.0).color(p.text_muted));
+                if cta_button(ui, tr(lang, "create_first_scene"), ACCENT, ACCENT_TEXT, vec2(0.0, 26.0)).clicked() {
                     create_first = true;
                 }
             } else {
@@ -290,9 +298,9 @@ fn quick_scenes_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     });
 
     // Row 2 Card: Studio Tools (strictly separated, wraps cleanly at every window width)
-    card_frame().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+    card_frame().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(bold("STUDIO TOOLS", 11.0, TEXT_DIM));
+        ui.label(bold(tr(lang, "studio_tools"), 10.5, TEXT_MUTED));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -416,49 +424,53 @@ fn quick_scenes_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     }
 }
 
-fn stat_card(ui: &mut egui::Ui, width: f32, title: &str, value: &str, value_col: Color32, sub: &str) {
+fn stat_cell(ui: &mut egui::Ui, width: f32, dot: Option<Color32>, title: &str, value: &str, sub: &str) {
     let p = palette();
-    egui::Frame::new()
-        .fill(p.bg_base)
-        .stroke(Stroke::new(p.border_w, p.border))
-        .corner_radius(p.card_radius)
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width((width - 26.0).max(80.0));
-            ui.label(bold(title, 10.5, p.text_dim));
-            ui.add_space(3.0);
-            ui.add(egui::Label::new(bold(value, 18.0, value_col)).truncate());
-            ui.add(egui::Label::new(RichText::new(sub).size(11.5).color(p.text_muted)).truncate());
+    ui.allocate_ui(vec2(width.max(96.0), 54.0), |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if let Some(dc) = dot {
+                    let (r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.0, dc);
+                }
+                ui.label(bold(title, 10.0, p.text_muted));
+            });
+            ui.add(egui::Label::new(bold(value, 16.0, p.text_primary)).truncate());
+            ui.add(egui::Label::new(RichText::new(sub).monospace().size(10.5).color(p.text_dim)).truncate());
         });
+    });
 }
 
 fn telemetry_section(app: &StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let lang = app.config.language;
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(bold("STREAM HEALTH & TELEMETRY", 11.5, TEXT_MUTED));
+            ui.label(bold(tr(lang, "broadcast_overview"), 10.5, p.text_muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let target = format!(
-                    "{} | Target {} kbps",
+                    "{} · Target {} kbps",
                     app.config.active_destination_label(),
                     app.config.bitrate_kbps
                 );
-                ui.label(RichText::new(target).size(11.5).color(TEXT_DIM));
+                ui.label(RichText::new(target).monospace().size(10.5).color(p.text_dim));
             });
         });
         ui.add_space(8.0);
 
-        // 4 Stat Cards (single-line values, clean subtitle — zero awkward wrapping!)
-        let gap = 10.0;
-        let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(110.0);
-        let (status_val, status_col, status_sub) = match &app.state {
+        // Flat 4-column metric strip separated ONLY by crisp 1px vertical hairlines (zero nested cards, zero neon text soup)
+        let col_w = ((ui.available_width() - 36.0) / 4.0).max(104.0);
+        let (status_val, status_dot, status_sub) = match &app.state {
             StreamState::Live { test_mode: false } => ("LIVE".to_string(), LIVE_RED, fmt_uptime(app.stats.uptime_secs)),
             StreamState::Live { test_mode: true } => ("TEST".to_string(), AMBER, fmt_uptime(app.stats.uptime_secs)),
-            StreamState::Reconnecting { attempt, .. } => ("RECONNECT".to_string(), AMBER, format!("Attempt #{attempt}...")),
+            StreamState::Reconnecting { attempt, .. } => ("RECONNECT".to_string(), AMBER, format!("Attempt #{attempt}")),
             StreamState::Starting => ("STARTING".to_string(), AMBER, "Connecting...".into()),
             StreamState::Stopping => ("STOPPING".to_string(), AMBER, "Closing...".into()),
             StreamState::Error(_) => ("ERROR".to_string(), LIVE_RED, "Check logs".into()),
-            StreamState::Offline => ("OFFLINE".to_string(), TEXT_MUTED, "Ready to stream".into()),
+            StreamState::Offline => ("OFFLINE".to_string(), p.text_dim, "Ready to broadcast".into()),
         };
 
         let live = matches!(app.state, StreamState::Live { .. });
@@ -468,9 +480,9 @@ fn telemetry_section(app: &StreamOxApp, ui: &mut egui::Ui) {
             "0 kbps".to_string()
         };
         let fps_val = if live {
-            format!("{:.0} fps", app.stats.fps)
+            format!("{:.1} FPS", app.stats.fps)
         } else {
-            format!("{} fps", app.config.fps)
+            format!("{}.0 FPS", app.config.fps)
         };
         let ft = if live {
             app.frame_time_ms
@@ -478,27 +490,27 @@ fn telemetry_section(app: &StreamOxApp, ui: &mut egui::Ui) {
             1000.0 / app.config.fps.max(1) as f32
         };
         let enc_sub = if live && !app.stats.encoder_used.is_empty() {
-            format!("{ft:.1} ms | {} | {} drop", app.stats.encoder_used, app.stats.dropped_frames)
+            format!("{ft:.1} ms · {} · {} drop", app.stats.encoder_used, app.stats.dropped_frames)
         } else {
-            format!("{ft:.1} ms | {}", app.config.encoder.short_label())
+            format!("{ft:.1} ms · {}", app.config.encoder.short_label())
         };
         let twitch_live = matches!(app.twitch_state, TwitchConnectionState::Connected { .. });
         let kick_live = matches!(app.kick_state, TwitchConnectionState::Connected { .. });
         let yt_live = matches!(app.youtube_state, TwitchConnectionState::Connected { .. });
         let live_cnt = usize::from(twitch_live) + usize::from(kick_live) + usize::from(yt_live);
-        let (feed_val, feed_col, feed_sub) = if live_cnt >= 2 {
+        let (feed_val, feed_dot, feed_sub) = if live_cnt >= 2 {
             ("Multi Live", EMERALD, "Unified Chat Active")
         } else if yt_live {
-            ("YT Live", YOUTUBE_RED, "YouTube Live Chat")
+            ("YouTube", EMERALD, "Live Chat Connected")
         } else if kick_live {
-            ("Kick Live", KICK_GREEN, "Kick Pusher Chat")
+            ("Kick", EMERALD, "Pusher Chat Connected")
         } else {
             match &app.twitch_state {
                 TwitchConnectionState::Connected { authenticated: true, .. } => {
                     ("Connected", EMERALD, "Twitch Auth Chat")
                 }
                 TwitchConnectionState::Connected { authenticated: false, .. } => {
-                    ("Read-Only", ACCENT_HOVER, "Twitch Anonymous")
+                    ("Read-Only", p.accent, "Twitch Anonymous")
                 }
                 TwitchConnectionState::Connecting | TwitchConnectionState::Reconnecting { .. } => {
                     ("Connecting", AMBER, "Twitch IRC")
@@ -507,30 +519,33 @@ fn telemetry_section(app: &StreamOxApp, ui: &mut egui::Ui) {
                     TwitchConnectionState::Connecting | TwitchConnectionState::Reconnecting { .. } => {
                         ("Connecting", AMBER, "Kick Chat")
                     }
-                    _ => ("Offline", TEXT_MUTED, "Set channel"),
+                    _ => ("Offline", p.text_dim, "Configure channel"),
                 },
             }
         };
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            stat_card(ui, card_w, "STATUS / UPTIME", &status_val, status_col, &status_sub);
-            stat_card(
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            stat_cell(ui, col_w, Some(status_dot), tr(lang, "status"), &status_val, &status_sub);
+            toolbar_divider(ui, 48.0);
+            stat_cell(
                 ui,
-                card_w,
-                "BITRATE",
+                col_w,
+                None,
+                tr(lang, "bitrate"),
                 &bitrate_val,
-                if live { ACCENT_HOVER } else { TEXT_PRIMARY },
-                &format!("Target {} kbps", app.config.bitrate_kbps),
+                &format!("{} kbps", app.config.bitrate_kbps),
             );
-            stat_card(ui, card_w, "FPS / ENCODER", &fps_val, TEXT_PRIMARY, &enc_sub);
-            stat_card(ui, card_w, "LIVE FEED", feed_val, feed_col, feed_sub);
+            toolbar_divider(ui, 48.0);
+            stat_cell(ui, col_w, None, tr(lang, "frame_rate"), &fps_val, &enc_sub);
+            toolbar_divider(ui, 48.0);
+            stat_cell(ui, col_w, Some(feed_dot), tr(lang, "chat_feed"), feed_val, feed_sub);
         });
 
         ui.add_space(10.0);
 
-        // Live Bitrate Sparkline Chart
-        let spark_h = 74.0;
+        // Clean Bitrate Sparkline Chart
+        let spark_h = 64.0;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), spark_h), Sense::hover());
         paint_sparkline(ui.painter(), rect, &app.bitrate_history, app.config.bitrate_kbps as f32);
     });
@@ -612,10 +627,11 @@ fn paint_sparkline(
 }
 
 fn stream_info_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let lang = app.config.language;
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(bold("STREAM INFO MANAGER", 11.5, TEXT_MUTED));
+            ui.label(bold(tr(lang, "stream_info_manager"), 11.0, TEXT_MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let badge = if app.config.has_helix_credentials() {
                     ("Helix Ready", EMERALD)
@@ -741,21 +757,21 @@ fn live_poll_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(bold("CROSS-PLATFORM LIVE POLL", 11.5, p.text_muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let status = if app.live_poll.active {
-                    format!("LIVE · {}s left · {} votes", app.live_poll.remaining_secs(), app.live_poll.total_votes())
-                } else if app.live_poll.completed {
-                    format!(
-                        "Winner: {}",
-                        app.live_poll.winner_label.as_deref().unwrap_or("Tie")
-                    )
-                } else {
-                    "Twitch + Kick + YT (!1 .. !5)".to_string()
-                };
-                ui.label(RichText::new(status).size(11.0).color(if app.live_poll.active { EMERALD } else { p.text_dim }));
-            });
+        let lang = app.config.language;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            ui.label(bold(tr(lang, "cross_platform_poll"), 11.0, p.text_muted));
+            let status = if app.live_poll.active {
+                format!("LIVE · {}s · {} votes", app.live_poll.remaining_secs(), app.live_poll.total_votes())
+            } else if app.live_poll.completed {
+                format!(
+                    "Winner: {}",
+                    app.live_poll.winner_label.as_deref().unwrap_or("Tie")
+                )
+            } else {
+                "Twitch + Kick + YT (!1 .. !5)".to_string()
+            };
+            ui.label(RichText::new(status).size(10.5).color(if app.live_poll.active { EMERALD } else { p.text_dim }));
         });
         ui.add_space(6.0);
 
@@ -779,7 +795,7 @@ fn live_poll_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 });
             }
             ui.add_space(6.0);
-            if cta_button(ui, "End Poll Now", LIVE_RED, Color32::WHITE, vec2(118.0, 26.0)).clicked() {
+            if cta_button(ui, tr(lang, "end_poll"), LIVE_RED, Color32::WHITE, vec2(0.0, 26.0)).clicked() {
                 if let Some((win, total_v)) = app.live_poll.finish() {
                     let bot = app.bot_config.resolved_bot_name();
                     let q = app.live_poll.question.clone();
@@ -806,8 +822,8 @@ fn live_poll_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut app.poll_duration_secs).range(15..=600).prefix("Duration ").suffix("s"));
-                if cta_button(ui, "Start Poll", ACCENT, ACCENT_TEXT, vec2(96.0, 26.0)).clicked() {
+                ui.add(egui::DragValue::new(&mut app.poll_duration_secs).range(15..=600).prefix("Dur ").suffix("s"));
+                if cta_button(ui, tr(lang, "start_poll"), ACCENT, ACCENT_TEXT, vec2(0.0, 26.0)).clicked() {
                     let opts: Vec<String> = app
                         .poll_opt_bufs
                         .iter()
@@ -828,31 +844,31 @@ fn live_poll_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
 fn irl_sensors_and_youtube_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
+    let lang = app.config.language;
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(bold("IRL MAP, HEART RATE & YOUTUBE", 11.5, p.text_muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let bpm_txt = if app.hr_bpm > 0 {
-                    format!("{} BPM", app.hr_bpm)
-                } else {
-                    "BPM --".to_string()
-                };
-                let bpm_col = if app.hr_bpm >= app.config.heart_rate.high_bpm_alert_threshold {
-                    LIVE_RED
-                } else if app.hr_bpm > 0 {
-                    EMERALD
-                } else {
-                    p.text_dim
-                };
-                ui.label(bold(bpm_txt, 12.0, bpm_col));
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            ui.label(bold(tr(lang, "irl_hr_youtube"), 11.0, p.text_muted));
+            let bpm_txt = if app.hr_bpm > 0 {
+                format!("{} BPM", app.hr_bpm)
+            } else {
+                "BPM --".to_string()
+            };
+            let bpm_col = if app.hr_bpm >= app.config.heart_rate.high_bpm_alert_threshold {
+                LIVE_RED
+            } else if app.hr_bpm > 0 {
+                EMERALD
+            } else {
+                p.text_dim
+            };
+            ui.label(RichText::new(bpm_txt).monospace().size(11.0).color(bpm_col));
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if tool_button(
                 ui,
-                if app.config.irl.map_hidden { "Show IRL Map" } else { "Hide IRL Map" },
+                if app.config.irl.map_hidden { tr(lang, "show_irl_map") } else { tr(lang, "hide_irl_map") },
                 app.config.irl.map_hidden,
             )
             .clicked()
@@ -907,23 +923,23 @@ fn irl_sensors_and_youtube_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
 fn tts_and_points_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
+    let lang = app.config.language;
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(bold("NATIVE TTS & CHANNEL POINTS", 11.5, p.text_muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if app.tts.is_speaking() {
-                    if cta_button(ui, "Skip TTS", AMBER, Color32::from_rgb(18, 12, 0), vec2(74.0, 22.0)).clicked() {
-                        app.tts.skip_current();
-                    }
-                } else {
-                    ui.label(
-                        RichText::new(if app.config.tts_enabled { "TTS Ready" } else { "TTS Off" })
-                            .size(11.0)
-                            .color(if app.config.tts_enabled { EMERALD } else { p.text_dim }),
-                    );
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            ui.label(bold(tr(lang, "native_tts_points"), 11.0, p.text_muted));
+            if app.tts.is_speaking() {
+                if cta_button(ui, tr(lang, "skip_tts"), AMBER, Color32::from_rgb(18, 12, 0), vec2(0.0, 22.0)).clicked() {
+                    app.tts.skip_current();
                 }
-            });
+            } else {
+                ui.label(
+                    RichText::new(if app.config.tts_enabled { "TTS Ready" } else { "TTS Off" })
+                        .size(10.5)
+                        .color(if app.config.tts_enabled { EMERALD } else { p.text_dim }),
+                );
+            }
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -1011,9 +1027,10 @@ fn action_tile(
 }
 
 fn quick_actions_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let lang = app.config.language;
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(bold("QUICK ACTIONS", 11.5, TEXT_MUTED));
+        ui.label(bold(tr(lang, "quick_actions"), 11.0, TEXT_MUTED));
         ui.add_space(8.0);
 
         let gap = 8.0;
@@ -1116,24 +1133,23 @@ fn quick_actions_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
 fn stream_pet_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
+    let lang = app.config.language;
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(bold("STREAM PET COMPANION", 11.5, p.text_muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    bold(
-                        format!(
-                            "Lv.{} ({}/{})",
-                            app.pet_state.level,
-                            app.pet_state.xp,
-                            app.pet_state.xp_for_next_level()
-                        ),
-                        11.0,
-                        p.accent_hover,
-                    ),
-                );
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            ui.label(bold(tr(lang, "stream_pet_companion"), 11.0, p.text_muted));
+            ui.label(
+                RichText::new(format!(
+                    "Lv.{} ({}/{})",
+                    app.pet_state.level,
+                    app.pet_state.xp,
+                    app.pet_state.xp_for_next_level()
+                ))
+                .monospace()
+                .size(10.5)
+                .color(p.text_primary),
+            );
         });
         ui.add_space(6.0);
 
@@ -1194,32 +1210,38 @@ fn stream_pet_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
         });
 
         ui.add_space(6.0);
-        // Hunger & Happiness bars
+        // Hunger & Happiness bars (strict width budgeting so right % NEVER clips!)
         for (lbl, val, col) in [
-            ("Hunger", app.pet_state.hunger, EMERALD),
-            ("Mood", app.pet_state.happiness, p.accent_hover),
+            (tr(lang, "hunger"), app.pet_state.hunger, EMERALD),
+            (tr(lang, "mood"), app.pet_state.happiness, p.accent),
         ] {
+            let row_w = ui.available_width();
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{lbl:<6}")).monospace().size(11.0).color(p.text_muted));
-                let bar_w = (ui.available_width() - 42.0).max(60.0);
-                let (r, _) = ui.allocate_exact_size(vec2(bar_w, 8.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(3), p.bg_surface);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.allocate_ui(vec2(58.0, 16.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(lbl).size(11.0).color(p.text_muted)).truncate());
+                });
+                let bar_w = (row_w - 58.0 - 40.0 - 16.0).max(48.0);
+                let (r, _) = ui.allocate_exact_size(vec2(bar_w, 7.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::same(2), p.bg_surface);
                 let fw = r.width() * (val / 100.0).clamp(0.0, 1.0);
-                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(fw, 8.0)), CornerRadius::same(3), col);
-                ui.label(RichText::new(format!("{val:.0}%")).monospace().size(10.5).color(p.text_dim));
+                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(fw, 7.0)), CornerRadius::same(2), col);
+                ui.allocate_ui(vec2(36.0, 16.0), |ui| {
+                    ui.label(RichText::new(format!("{val:.0}%")).monospace().size(10.5).color(p.text_muted));
+                });
             });
         }
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            if cta_button(ui, "Feed", ACCENT, ACCENT_TEXT, vec2(54.0, 26.0)).clicked() {
+            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+            if cta_button(ui, tr(lang, "feed_pet"), ACCENT, ACCENT_TEXT, vec2(0.0, 26.0)).clicked() {
                 app.trigger_pet_action(PetAction::Feed, None);
             }
-            if tool_button(ui, "Pet", false).clicked() {
+            if tool_button(ui, tr(lang, "pet_pet"), false).clicked() {
                 app.trigger_pet_action(PetAction::Pet, None);
             }
-            if tool_button(ui, "Play", false).clicked() {
+            if tool_button(ui, tr(lang, "play_pet"), false).clicked() {
                 app.trigger_pet_action(PetAction::Play, None);
             }
             if tool_button(ui, if app.pet_state.sleeping { "Wake" } else { "Sleep" }, app.pet_state.sleeping).clicked() {

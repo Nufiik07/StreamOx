@@ -6,7 +6,8 @@ use std::sync::Arc;
 use streamox_core::EventBus;
 use streamox_emotes::{EmoteCatalog, EmoteDef, EmoteProvider, EmoteProviderFlags};
 
-const MAX_CACHED_TEXTURES: usize = 256;
+const MAX_CACHED_TEXTURES: usize = 64;
+const MAX_EMOTE_DIM: u32 = 32;
 
 enum EmoteMsg {
     CatalogLoaded(EmoteCatalog, Vec<String>),
@@ -19,13 +20,13 @@ pub struct EmoteManager {
     lru: VecDeque<String>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
-    tx: mpsc::Sender<EmoteMsg>,
+    tx: mpsc::SyncSender<EmoteMsg>,
     rx: mpsc::Receiver<EmoteMsg>,
 }
 
 impl Default for EmoteManager {
     fn default() -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         Self {
             catalog: EmoteCatalog::new(),
             textures: HashMap::new(),
@@ -54,7 +55,7 @@ impl EmoteManager {
                 flags,
             )
             .await;
-            let _ = tx.send(EmoteMsg::CatalogLoaded(cat, logs));
+            let _ = tx.try_send(EmoteMsg::CatalogLoaded(cat, logs));
         });
     }
 
@@ -127,7 +128,7 @@ impl EmoteManager {
         let u = url.to_string();
         rt.spawn(async move {
             let decoded = fetch_and_decode_emote(&u).await;
-            let _ = tx.send(EmoteMsg::ImageReady(u, decoded));
+            let _ = tx.try_send(EmoteMsg::ImageReady(u, decoded));
         });
         None
     }
@@ -168,15 +169,22 @@ impl EmoteManager {
 async fn fetch_and_decode_emote(url: &str) -> Option<egui::ColorImage> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
-        .user_agent("StreamOx/0.7")
+        .user_agent("StreamOx/1.5")
         .build()
         .ok()?;
     let bytes = client.get(url).send().await.ok()?.bytes().await.ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 || w > 512 || h > 512 {
+    let (ow, oh) = (img.width(), img.height());
+    if ow == 0 || oh == 0 || ow > 512 || oh > 512 {
         return None;
     }
+    // Downscale strictly to max 32×32 (<= 4 KB RGBA per texture) to keep idle/chat RAM ultra-low
+    let resized = if ow > MAX_EMOTE_DIM || oh > MAX_EMOTE_DIM {
+        img.resize(MAX_EMOTE_DIM, MAX_EMOTE_DIM, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = resized.to_rgba8();
+    let (w, h) = rgba.dimensions();
     Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw()))
 }

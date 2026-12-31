@@ -35,9 +35,15 @@ pub use ffmpeg::{
     build_ffmpeg_args, build_ffmpeg_args_with_overlay, build_ffmpeg_args_with_pipes,
     redact_ffmpeg_args, FfmpegBackend,
 };
-pub use optimizer::{encoder_from_gpu_name, run_auto_optimize, IngestPing, OptimizeReport};
-pub use preview::{PreviewCapture, PreviewFrame, PreviewTarget, PREVIEW_HEIGHT, PREVIEW_WIDTH};
-pub use recorder::{build_recorder_args, LocalRecorder};
+pub use optimizer::{
+    detect_best_hardware_encoder, encoder_from_gpu_name, run_auto_optimize, IngestPing,
+    OptimizeReport,
+};
+pub use preview::{
+    downscale_rgba_if_needed, BoundedFrameQueue, PreviewCapture, PreviewFrame, PreviewTarget,
+    FRAME_QUEUE_CAP, MAX_PREVIEW_TEX_H, MAX_PREVIEW_TEX_W, PREVIEW_HEIGHT, PREVIEW_WIDTH,
+};
+pub use recorder::{build_recorder_args, recordings_output_dir, LocalRecorder};
 pub use replay::{HypeConfig, HypeDetector, ReplayBuffer};
 pub use tts::{filter_profanity_words, list_windows_tts_voices, TtsEngine, TtsRequest};
 pub use video_source::{
@@ -49,7 +55,7 @@ pub use wasapi_audio::{
     AudioMeterSnapshot, AudioPipeFeederHandle, ChannelMeterState, RealAudioEngine,
 };
 pub use webcam::{
-    apply_lut_pixel, process_webcam_frame, WebcamCapture, WebcamEffectParams, WebcamFrame,
-    WebcamLutPreset, WEBCAM_H, WEBCAM_W,
+    apply_lut_pixel, process_webcam_frame, process_webcam_frame_into, WebcamCapture,
+    WebcamEffectParams, WebcamFrame, WebcamLutPreset, WEBCAM_H, WEBCAM_W,
 };
 pub use windows_enum::{get_foreground_exe, list_visible_windows, matches_process_list, WindowInfo};

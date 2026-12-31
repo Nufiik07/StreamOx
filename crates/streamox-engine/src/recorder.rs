@@ -16,6 +16,30 @@ use tokio::sync::Notify;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Resolves the default user recordings folder (`%USERPROFILE%\Videos\StreamOx` on Windows,
+/// falling back cleanly to `%APPDATA%\StreamOx\recordings` if `USERPROFILE` is unavailable).
+pub fn recordings_output_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Videos").join("StreamOx");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Videos").join("StreamOx");
+            }
+        }
+    }
+    streamox_core::appdata_data_dir().join("recordings")
+}
+
 /// Builds the FFmpeg recording argument list with optional real WASAPI Named Pipe audio
 /// (Live Track 1 + optional VOD Track 2) and optional scene overlay compositing.
 pub fn build_recorder_args(
@@ -25,9 +49,13 @@ pub fn build_recorder_args(
     live_audio_pipe: Option<&str>,
     vod_audio_pipe: Option<&str>,
 ) -> Vec<String> {
-    let (w, h) = config.resolution.dimensions();
-    let fps = config.fps.clamp(24, 60);
-    let bitrate = (config.bitrate_kbps.max(4000) as f32 * 1.4) as u32;
+    let (raw_w, raw_h) = config.resolution.dimensions();
+    // Strictly enforce even dimensions >= 320x240 so H.264/HEVC/AV1 yuv420p never rejects 0x0 or odd sizes
+    let w = (raw_w & !1).max(320);
+    let h = (raw_h & !1).max(240);
+    let fps = config.fps.clamp(24, 120);
+    let rec_min_br = config.resolution.recommended_bitrate_kbps(fps, true);
+    let bitrate = ((config.bitrate_kbps as f32 * 1.4) as u32).max(rec_min_br).clamp(1_000, 120_000);
 
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
@@ -56,17 +84,15 @@ pub fn build_recorder_args(
         CaptureBackend::DdaGrab => None,
     };
 
-    // Audio Track 1 (Live Mix via real WASAPI Named Pipe when available)
-    let mut audio_out_rate = "44100";
+    // Audio Track 1 (Live Mix via real WASAPI Named Pipe — NO `-thread_queue_size`, which FFmpeg 9+ rejects with Invalid argument!)
+    let mut audio_out_rate = "48000";
     if let Some(pipe) = live_audio_pipe.filter(|s| !s.trim().is_empty()) {
         args.extend([
-            "-thread_queue_size".into(), "1024".into(),
             "-f".into(), "s16le".into(),
             "-ar".into(), "48000".into(),
             "-ac".into(), "2".into(),
             "-i".into(), pipe.to_string(),
         ]);
-        audio_out_rate = "48000";
     } else {
         let active_audio = if config.mic_muted {
             None
@@ -74,24 +100,25 @@ pub fn build_recorder_args(
             config.audio_device.as_deref().map(str::trim).filter(|d| !d.is_empty())
         };
         match active_audio {
-            Some(dev) => args.extend([
-                "-thread_queue_size".into(), "512".into(),
-                "-f".into(), "dshow".into(),
-                "-i".into(), format!("audio={dev}"),
-            ]),
+            Some(dev) => {
+                args.extend([
+                    "-f".into(), "dshow".into(),
+                    "-i".into(), format!("audio={dev}"),
+                ]);
+                audio_out_rate = "44100";
+            }
             None => args.extend([
                 "-f".into(), "lavfi".into(),
-                "-i".into(), "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
+                "-i".into(), "anullsrc=channel_layout=stereo:sample_rate=48000".into(),
             ]),
         }
     }
     let live_audio_idx = next_idx;
     next_idx += 1;
 
-    // Optional Audio Track 2 (VOD-Safe Mix excluding non-VOD channels like Spotify)
+    // Optional Audio Track 2 (VOD-Safe Mix excluding non-VOD channels)
     let vod_audio_idx = if let Some(vpipe) = vod_audio_pipe.filter(|s| !s.trim().is_empty()) {
         args.extend([
-            "-thread_queue_size".into(), "1024".into(),
             "-f".into(), "s16le".into(),
             "-ar".into(), "48000".into(),
             "-ac".into(), "2".into(),
@@ -126,7 +153,7 @@ pub fn build_recorder_args(
             args.extend([
                 "-filter_complex".into(),
                 format!(
-                    "[{vi}:v]scale={w}:{h}:flags=fast_bilinear[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
+                    "[{vi}:v]scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
                 ),
                 "-map".into(), "[vout]".into(),
                 "-map".into(), format!("{live_audio_idx}:a:0"),
@@ -136,7 +163,7 @@ pub fn build_recorder_args(
             args.extend([
                 "-filter_complex".into(),
                 format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map".into(), "[vout]".into(),
@@ -148,14 +175,14 @@ pub fn build_recorder_args(
             args.extend([
                 "-map".into(), format!("{vi}:v:0"),
                 "-map".into(), format!("{live_audio_idx}:a:0"),
-                "-vf".into(), format!("scale={w}:{h}:flags=fast_bilinear,format=yuv420p"),
+                "-vf".into(), format!("scale={w}:{h}:flags=lanczos,format=yuv420p"),
             ]);
         }
         (CaptureBackend::DdaGrab, None) => {
             args.extend([
                 "-filter_complex".into(),
                 format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map".into(), "[vout]".into(),
@@ -172,8 +199,46 @@ pub fn build_recorder_args(
         ]);
     }
 
+    // Hardware-encoder-first low-latency presets supporting H.264, HEVC (4K/8K), and AV1
+    let effective_codec = if config.resolution == streamox_core::Resolution::P4320
+        && config.video_codec == streamox_core::VideoCodec::H264
+    {
+        // H.264 max spec is 4096×2304; auto-upgrade 8K recording to HEVC cleanly
+        streamox_core::VideoCodec::Hevc
+    } else {
+        config.video_codec
+    };
+    let codec_name = effective_codec.ffmpeg_codec_for(config.encoder);
+    match config.encoder {
+        streamox_core::EncoderKind::Nvenc => args.extend([
+            "-c:v".into(), codec_name.into(),
+            "-preset".into(), "p4".into(),
+            "-tune".into(), "ll".into(),
+            "-rc-lookahead".into(), "0".into(),
+            "-bf".into(), "0".into(),
+        ]),
+        streamox_core::EncoderKind::Amf => args.extend([
+            "-c:v".into(), codec_name.into(),
+            "-usage".into(), "lowlatency".into(),
+            "-quality".into(), "speed".into(),
+        ]),
+        streamox_core::EncoderKind::Qsv => args.extend([
+            "-c:v".into(), codec_name.into(),
+            "-preset".into(), "veryfast".into(),
+            "-look_ahead".into(), "0".into(),
+        ]),
+        streamox_core::EncoderKind::X264 => {
+            args.extend(["-c:v".into(), codec_name.into()]);
+            if effective_codec == streamox_core::VideoCodec::H264 {
+                args.extend(["-preset".into(), "veryfast".into(), "-tune".into(), "zerolatency".into()]);
+            } else if effective_codec == streamox_core::VideoCodec::Hevc {
+                args.extend(["-preset".into(), "ultrafast".into()]);
+            } else {
+                args.extend(["-preset".into(), "8".into()]);
+            }
+        }
+    }
     args.extend([
-        "-c:v".into(), config.encoder.ffmpeg_codec().into(),
         "-b:v".into(), format!("{bitrate}k"),
         "-g".into(), (fps * 2).to_string(),
         "-c:a".into(), "aac".into(),
@@ -193,6 +258,7 @@ struct RecorderInner {
     stop_notify: Notify,
     started_at: Mutex<Option<Instant>>,
     current_path: Mutex<Option<PathBuf>>,
+    last_error: Mutex<Option<String>>,
     bus: EventBus,
     audio_engine: Option<RealAudioEngine>,
 }
@@ -220,6 +286,7 @@ impl LocalRecorder {
                 stop_notify: Notify::new(),
                 started_at: Mutex::new(None),
                 current_path: Mutex::new(None),
+                last_error: Mutex::new(None),
                 bus,
                 audio_engine,
             }),
@@ -228,6 +295,14 @@ impl LocalRecorder {
 
     pub fn is_recording(&self) -> bool {
         self.inner.running.load(Ordering::SeqCst)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.inner.last_error.lock().unwrap().clone()
+    }
+
+    pub fn current_path(&self) -> Option<PathBuf> {
+        self.inner.current_path.lock().unwrap().clone()
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -240,12 +315,22 @@ impl LocalRecorder {
     }
 
     pub fn start(&self, config: &AppConfig) -> anyhow::Result<PathBuf> {
+        self.start_in_dir(config, recordings_output_dir())
+    }
+
+    /// Starts recording into a specific output directory (auto-creating it if missing).
+    pub fn start_in_dir(&self, config: &AppConfig, rec_dir: PathBuf) -> anyhow::Result<PathBuf> {
         let i = &self.inner;
         if i.running.swap(true, Ordering::SeqCst) {
             anyhow::bail!("Recording is already active");
         }
-        let rec_dir = PathBuf::from("recordings");
-        std::fs::create_dir_all(&rec_dir)?;
+        *i.last_error.lock().unwrap() = None;
+        if let Err(e) = std::fs::create_dir_all(&rec_dir) {
+            i.running.store(false, Ordering::SeqCst);
+            let msg = format!("Could not create recordings folder '{}': {e}", rec_dir.display());
+            *i.last_error.lock().unwrap() = Some(msg.clone());
+            anyhow::bail!(msg);
+        }
         let ts = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
         let mkv_path = rec_dir.join(format!("StreamOx_{ts}.mkv"));
         *i.started_at.lock().unwrap() = Some(Instant::now());
@@ -257,94 +342,170 @@ impl LocalRecorder {
         let out_mkv = mkv_path.clone();
 
         tokio::spawn(async move {
-            // Spawn real WASAPI Named Pipe audio feeders (Live Track 1 + optional VOD Track 2)
-            let mut _live_feeder: Option<AudioPipeFeederHandle> = None;
-            let mut _vod_feeder: Option<AudioPipeFeederHandle> = None;
-            if let Some(eng) = &inner.audio_engine {
-                match spawn_named_pipe_audio_feeder(eng, "rec_live", false) {
-                    Ok(h) => _live_feeder = Some(h),
-                    Err(e) => inner.bus.log(format!("Audio pipe warning (rec live): {e}")),
-                }
-                if cfg_owned.vod_track_enabled {
-                    match spawn_named_pipe_audio_feeder(eng, "rec_vod", true) {
-                        Ok(h) => _vod_feeder = Some(h),
-                        Err(e) => inner.bus.log(format!("Audio pipe warning (rec vod): {e}")),
+            let mut active_cfg = cfg_owned;
+            let mut tried_x264_fallback = false;
+            let mut user_stopped = false;
+            let mut succeeded = false;
+            let mut fail_reason = String::new();
+
+            loop {
+                let attempt_started = Instant::now();
+                // Spawn real WASAPI Named Pipe audio feeders (Live Track 1 + optional VOD Track 2)
+                let mut _live_feeder: Option<AudioPipeFeederHandle> = None;
+                let mut _vod_feeder: Option<AudioPipeFeederHandle> = None;
+                if let Some(eng) = &inner.audio_engine {
+                    match spawn_named_pipe_audio_feeder(eng, "rec_live", false) {
+                        Ok(h) => _live_feeder = Some(h),
+                        Err(e) => inner.bus.log(format!("Audio pipe warning (rec live): {e}")),
                     }
-                }
-            }
-
-            let default_ov = PathBuf::from("overlay_compositor.png");
-            let ov_ref = if cfg_owned.composite_overlays_into_stream && default_ov.exists() {
-                Some(default_ov.as_path())
-            } else {
-                None
-            };
-            let args = build_recorder_args(
-                &cfg_owned,
-                &out_mkv,
-                ov_ref,
-                _live_feeder.as_ref().map(|h| h.pipe_path.as_str()),
-                _vod_feeder.as_ref().map(|h| h.pipe_path.as_str()),
-            );
-
-            inner.bus.log(format!(
-                "Recording FFmpeg cmd: {}",
-                crate::ffmpeg::redact_ffmpeg_args(&args, &cfg_owned)
-            ));
-
-            let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.args(&args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    inner.bus.log(format!("ERROR: Local recording failed to start: {e}"));
-                    inner.running.store(false, Ordering::SeqCst);
-                    *inner.started_at.lock().unwrap() = None;
-                    return;
-                }
-            };
-            inner.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
-            inner.bus.log(format!("Recording started -> {}", out_mkv.display()));
-            inner.bus.hud_notice("Recording ON");
-            let mut stdin = child.stdin.take();
-
-            // Stream FFmpeg recording stderr into EventBus logs so audio/video issues are immediately visible
-            if let Some(stderr) = child.stderr.take() {
-                let bus_err = inner.bus.clone();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        let l = line.trim();
-                        if !l.is_empty() {
-                            bus_err.log(format!("rec-ffmpeg: {l}"));
+                    if active_cfg.vod_track_enabled {
+                        match spawn_named_pipe_audio_feeder(eng, "rec_vod", true) {
+                            Ok(h) => _vod_feeder = Some(h),
+                            Err(e) => inner.bus.log(format!("Audio pipe warning (rec vod): {e}")),
                         }
                     }
-                });
+                }
+
+                let default_ov = PathBuf::from("overlay_compositor.png");
+                let ov_ref = if active_cfg.composite_overlays_into_stream && default_ov.exists() {
+                    Some(default_ov.as_path())
+                } else {
+                    None
+                };
+                let args = build_recorder_args(
+                    &active_cfg,
+                    &out_mkv,
+                    ov_ref,
+                    _live_feeder.as_ref().map(|h| h.pipe_path.as_str()),
+                    _vod_feeder.as_ref().map(|h| h.pipe_path.as_str()),
+                );
+
+                inner.bus.log(format!(
+                    "Recording FFmpeg cmd: {}",
+                    crate::ffmpeg::redact_ffmpeg_args(&args, &active_cfg)
+                ));
+
+                let mut cmd = tokio::process::Command::new("ffmpeg");
+                cmd.args(&args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        fail_reason = format!("FFmpeg failed to spawn ({e}). Install FFmpeg via: winget install Gyan.FFmpeg");
+                        break;
+                    }
+                };
+                inner.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
+                if !tried_x264_fallback {
+                    inner.bus.log(format!("Recording started -> {}", out_mkv.display()));
+                    inner.bus.hud_notice("Recording ON");
+                }
+                let mut stdin = child.stdin.take();
+
+                // Stream FFmpeg stderr into logs + keep last error lines for user-visible toast diagnostics
+                let stderr_tail: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+                if let Some(stderr) = child.stderr.take() {
+                    let bus_err = inner.bus.clone();
+                    let tail = stderr_tail.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stderr).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let l = line.trim();
+                            if !l.is_empty() {
+                                bus_err.log(format!("rec-ffmpeg: {l}"));
+                                if let Ok(mut g) = tail.lock() {
+                                    g.push(l.to_string());
+                                    if g.len() > 8 {
+                                        g.remove(0);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+
+                let exit_status = tokio::select! {
+                    st = child.wait() => st.ok(),
+                    _ = inner.stop_notify.notified() => {
+                        user_stopped = true;
+                        if let Some(si) = stdin.as_mut() {
+                            let _ = si.write_all(b"q\n").await;
+                            let _ = si.flush().await;
+                            let _ = si.shutdown().await;
+                        }
+                        // Drop audio feeders after sending 'q' so FFmpeg gets EOF on pipes and flushes trailer cleanly
+                        drop(_live_feeder);
+                        drop(_vod_feeder);
+                        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+                            Ok(st) => st.ok(),
+                            Err(_) => {
+                                let _ = child.kill().await;
+                                child.wait().await.ok()
+                            }
+                        }
+                    }
+                };
+                inner.pid.store(0, Ordering::SeqCst);
+
+                let ok_exit = exit_status.map(|s| s.success()).unwrap_or(false);
+                if user_stopped || ok_exit {
+                    succeeded = true;
+                    break;
+                }
+
+                // Automatic fallback to H.264 -> libx264 if hardware or HEVC/AV1 encoder failed immediately (< 3s)
+                if !tried_x264_fallback
+                    && attempt_started.elapsed() < Duration::from_secs(3)
+                    && (active_cfg.encoder != streamox_core::EncoderKind::X264
+                        || active_cfg.video_codec != streamox_core::VideoCodec::H264)
+                {
+                    tried_x264_fallback = true;
+                    inner.bus.log(format!(
+                        "WARNING: Encoder '{}' failed during recording — automatically falling back to safe CPU software encoder",
+                        active_cfg.video_codec.ffmpeg_codec_for(active_cfg.encoder)
+                    ));
+                    active_cfg.encoder = streamox_core::EncoderKind::X264;
+                    if active_cfg.resolution != streamox_core::Resolution::P4320 {
+                        active_cfg.video_codec = streamox_core::VideoCodec::H264;
+                    }
+                    continue;
+                }
+
+                let last_line = stderr_tail
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.last().cloned())
+                    .unwrap_or_else(|| "FFmpeg exited unexpectedly".into());
+                fail_reason = last_line;
+                break;
             }
 
-            tokio::select! {
-                _ = child.wait() => {}
-                _ = inner.stop_notify.notified() => {
-                    if let Some(si) = stdin.as_mut() {
-                        let _ = si.write_all(b"q\n").await;
-                        let _ = si.flush().await;
-                    }
-                    let _ = tokio::time::timeout(Duration::from_secs(4), child.wait()).await;
-                    let _ = child.kill().await;
-                }
-            }
-            drop(_live_feeder);
-            drop(_vod_feeder);
             inner.pid.store(0, Ordering::SeqCst);
             inner.running.store(false, Ordering::SeqCst);
             *inner.started_at.lock().unwrap() = None;
+
+            // Remove any 0-byte corrupt file left behind on failure
+            let file_size = std::fs::metadata(&out_mkv).map(|m| m.len()).unwrap_or(0);
+            if !succeeded || file_size == 0 {
+                if out_mkv.is_file() && file_size == 0 {
+                    let _ = std::fs::remove_file(&out_mkv);
+                }
+                let err_msg = if fail_reason.is_empty() {
+                    "Recording produced an empty file".to_string()
+                } else {
+                    fail_reason
+                };
+                *inner.last_error.lock().unwrap() = Some(err_msg.clone());
+                inner.bus.log(format!("ERROR: Local recording failed: {err_msg}"));
+                inner.bus.hud_notice(format!("ERROR: Recording failed — {err_msg}"));
+                return;
+            }
 
             if auto_remux && out_mkv.is_file() {
                 let mp4_path = out_mkv.with_extension("mp4");
@@ -367,7 +528,7 @@ impl LocalRecorder {
                     if out.status.success() {
                         inner.bus.log(format!("Auto-remuxed recording -> {}", mp4_path.display()));
                         inner.bus.system(format!("Recording saved & remuxed: {}", mp4_path.display()));
-                        inner.bus.hud_notice("Recording saved (.mp4)");
+                        inner.bus.hud_notice(format!("Recording saved: {}", mp4_path.file_name().unwrap_or_default().to_string_lossy()));
                         return;
                     } else {
                         let err = String::from_utf8_lossy(&out.stderr);
@@ -378,7 +539,7 @@ impl LocalRecorder {
                 }
             }
             inner.bus.system(format!("Recording saved: {}", out_mkv.display()));
-            inner.bus.hud_notice("Recording saved (.mkv)");
+            inner.bus.hud_notice(format!("Recording saved: {}", out_mkv.file_name().unwrap_or_default().to_string_lossy()));
         });
 
         Ok(mkv_path)
@@ -407,6 +568,14 @@ impl LocalRecorder {
     }
 }
 
+impl Drop for LocalRecorder {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.inner) == 1 {
+            self.force_stop_sync();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,11 +591,44 @@ mod tests {
             Some(r"\\.\pipe\streamox_audio_rec_vod_2"),
         );
         let joined = args.join(" ");
+        assert!(
+            !joined.contains("-thread_queue_size"),
+            "FFmpeg 9+ rejects -thread_queue_size on named pipe inputs with Invalid argument"
+        );
         assert!(joined.contains(r"-f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_rec_live_1"));
         assert!(joined.contains(r"-f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_rec_vod_2"));
+        assert!(joined.contains("flags=lanczos"));
         assert!(joined.contains("-map 1:a:0"));
         assert!(joined.contains("-map 2:a:0"));
         assert!(joined.contains("title=LiveMix"));
         assert!(joined.contains("title=VodSafeMix"));
+
+        // Verify all 8 resolution presets produce strictly even non-zero dimensions
+        for res in streamox_core::Resolution::all() {
+            let (w, h) = res.dimensions();
+            assert!(w >= 640 && h >= 360 && w % 2 == 0 && h % 2 == 0);
+        }
+    }
+
+    #[test]
+    fn recording_state_machine_and_error_reporting() {
+        let dir = recordings_output_dir();
+        assert!(dir.ends_with("StreamOx") || dir.ends_with("recordings"));
+
+        let bus = EventBus::default();
+        let rec = LocalRecorder::new(bus);
+        assert!(!rec.is_recording());
+        assert!(rec.last_error().is_none());
+
+        // Attempting to create a directory inside a path with invalid Windows filename chars must fail cleanly
+        let bad_dir = PathBuf::from(r"Z:\__streamox_nonexistent_drive_999__\bad<>path");
+        let cfg = AppConfig::default();
+        let err = rec.start_in_dir(&cfg, bad_dir);
+        assert!(err.is_err());
+        assert!(!rec.is_recording(), "Failed start must leave recorder strictly Idle");
+        assert!(
+            rec.last_error().is_some(),
+            "Failed start must record clear error diagnostics"
+        );
     }
 }

@@ -26,10 +26,10 @@ const KICK_GREEN: Color32 = Color32::from_rgb(0x53, 0xFC, 0x18);
 const TWITCH_PURPLE: Color32 = Color32::from_rgb(0x91, 0x46, 0xFF);
 const AMBER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
 const PURPLE: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xF6);
-const STAGE_BG: Color32 = Color32::from_rgb(0x06, 0x07, 0x0A);
-const BORDER: Color32 = Color32::from_rgb(0x1B, 0x20, 0x2C);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xE8, 0xEC, 0xF4);
-const TEXT_MUTED: Color32 = Color32::from_rgb(0x7C, 0x86, 0x9E);
+const STAGE_BG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0B);
+const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x32);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF6);
+const TEXT_MUTED: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x98);
 
 const GRID_SNAP: f32 = 20.0;
 const CENTER_SNAP_THRESHOLD: f32 = 14.0;
@@ -392,6 +392,8 @@ pub struct OverlayChatMessage {
     /// Optional short platform badge (`"T"` for Twitch, `"K"` for Kick) shown in multi-platform mode.
     pub platform: Option<String>,
     pub text: String,
+    /// Optional timestamp when received (used by ChatBox `fade_after_secs` timer).
+    pub received_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -642,6 +644,8 @@ pub struct StageVisualState {
     pub replay: StageReplayPreview,
     /// Live Cross-Platform Chat Mini-Game state (`MiniGameWidget`).
     pub minigame: StageMiniGamePreview,
+    /// When `true` (OBS 32 Classic Yami mode), selected sources use OBS red (`#EF4444`) bounding box & handles.
+    pub obs_red_handles: bool,
 }
 
 fn scale_of(scene: &OverlayScene, rect: Rect) -> f32 {
@@ -669,6 +673,7 @@ fn placeholder_messages(bot_name: &str) -> Vec<OverlayChatMessage> {
             badges: vec!["MOD".into()],
             platform: None,
             text: "Welcome to the broadcast — zero Chromium, pure Rust!".into(),
+            received_at: None,
         },
         OverlayChatMessage {
             user: "NightOwl".into(),
@@ -676,6 +681,7 @@ fn placeholder_messages(bot_name: &str) -> Vec<OverlayChatMessage> {
             badges: vec!["VIP".into()],
             platform: None,
             text: "1080p60 looking razor sharp today".into(),
+            received_at: None,
         },
         OverlayChatMessage {
             user: "PixelDrift".into(),
@@ -683,6 +689,7 @@ fn placeholder_messages(bot_name: &str) -> Vec<OverlayChatMessage> {
             badges: vec!["SUB".into()],
             platform: None,
             text: "Let's gooo! Queue it up".into(),
+            received_at: None,
         },
     ]
 }
@@ -959,6 +966,208 @@ fn spring_back_out(t: f32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_alert_card_styled(
+    ctx: &egui::Context,
+    painter: &Painter,
+    target_rect: Rect,
+    s: f32,
+    kind_label: &str,
+    headline: &str,
+    detail: &str,
+    accent: Color32,
+    text_color: Color32,
+    font_size: f32,
+    visual_style: crate::scene::AlertVisualStyle,
+    progress: f32,
+    alpha: f32,
+    slide_y: f32,
+    pop_scale: f32,
+    image_path: &str,
+    donation_eur: Option<f32>,
+    animate: bool,
+    spec: ThemeSpec,
+    media: &mut OverlayMediaCache,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let don_tier = match donation_eur {
+        Some(v) if v >= 20.0 => 2u8,
+        Some(v) if v >= 5.0 => 1u8,
+        _ => 0u8,
+    };
+    let eff_accent = match don_tier {
+        2 => GOLD_BRIGHT,
+        1 => brighten_col(accent, 18),
+        _ => accent,
+    };
+    let time = ctx.input(|i| i.time);
+    let base_tr = target_rect.translate(vec2(0.0, slide_y));
+    let tr = Rect::from_center_size(base_tr.center(), base_tr.size() * pop_scale.clamp(0.65, 1.15));
+
+    // Particle burst for active alerts
+    if animate && progress < 0.55 {
+        let burst_p = (progress / 0.55).clamp(0.0, 1.0);
+        let p_alpha = ((1.0 - burst_p) * a * 220.0) as u8;
+        let count: usize = match don_tier {
+            2 => 18,
+            1 => 10,
+            _ => 6,
+        };
+        for i in 0..count {
+            let ang = (i as f32 / count as f32) * 2.0 * PI + 0.3;
+            let dist = (16.0 + burst_p * if don_tier == 2 { 64.0 } else { 38.0 }) * s;
+            let ox = tr.center().x + ang.cos() * (tr.width() * 0.42 + dist * 0.65);
+            let oy = tr.center().y + ang.sin() * (tr.height() * 0.45 + dist * 0.55);
+            let pr = ((if don_tier == 2 { 4.0 } else { 2.8 }) * (1.0 - burst_p * 0.55) * s).max(1.5);
+            let pcol = if i % 3 == 0 {
+                Color32::from_rgba_unmultiplied(spec.secondary.r(), spec.secondary.g(), spec.secondary.b(), p_alpha)
+            } else {
+                Color32::from_rgba_unmultiplied(eff_accent.r(), eff_accent.g(), eff_accent.b(), p_alpha)
+            };
+            if visual_style == crate::scene::AlertVisualStyle::RetroPixel {
+                painter.rect_filled(Rect::from_center_size(pos2(ox, oy), vec2(pr * 2.0, pr * 2.0)), CornerRadius::ZERO, pcol);
+            } else {
+                painter.circle_filled(pos2(ox, oy), pr, pcol);
+            }
+        }
+    }
+
+    let accent_a = Color32::from_rgba_unmultiplied(eff_accent.r(), eff_accent.g(), eff_accent.b(), (255.0 * a) as u8);
+    let text_a = Color32::from_rgba_unmultiplied(text_color.r(), text_color.g(), text_color.b(), (255.0 * a) as u8);
+    let muted_a = Color32::from_rgba_unmultiplied(TEXT_MUTED.r(), TEXT_MUTED.g(), TEXT_MUTED.b(), (235.0 * a) as u8);
+    let is_pixel = visual_style == crate::scene::AlertVisualStyle::RetroPixel || spec.pixel_bevel;
+    let cr = match visual_style {
+        crate::scene::AlertVisualStyle::BroadcastPro => radius(8.0 * s),
+        crate::scene::AlertVisualStyle::MinimalPill => radius(tr.height() * 0.5),
+        crate::scene::AlertVisualStyle::ObsidianGlass => radius(14.0 * s),
+        crate::scene::AlertVisualStyle::RetroPixel => CornerRadius::ZERO,
+    };
+
+    // Card surface per built-in AlertVisualStyle
+    match visual_style {
+        crate::scene::AlertVisualStyle::BroadcastPro => {
+            painter.rect_filled(tr, cr, Color32::from_rgba_unmultiplied(16, 19, 27, (242.0 * a) as u8));
+            painter.rect_stroke(
+                tr,
+                cr,
+                Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(eff_accent.r(), eff_accent.g(), eff_accent.b(), (170.0 * a) as u8)),
+                StrokeKind::Inside,
+            );
+            let strip = Rect::from_min_max(
+                pos2(tr.left() + 1.0, tr.top() + 8.0 * s),
+                pos2(tr.left() + 1.0 + (4.5 * s).max(2.5), tr.bottom() - 8.0 * s),
+            );
+            painter.rect_filled(strip, CornerRadius::same(2), accent_a);
+        }
+        crate::scene::AlertVisualStyle::MinimalPill => {
+            painter.rect_filled(tr, cr, Color32::from_rgba_unmultiplied(12, 14, 20, (232.0 * a) as u8));
+            painter.rect_stroke(tr, cr, Stroke::new(1.5_f32, accent_a), StrokeKind::Inside);
+        }
+        crate::scene::AlertVisualStyle::ObsidianGlass => {
+            painter.rect_filled(tr, cr, Color32::from_rgba_unmultiplied(10, 13, 22, (192.0 * a) as u8));
+            // Thin glass top sheen highlight
+            painter.hline(
+                (tr.left() + 16.0 * s)..=(tr.right() - 16.0 * s),
+                tr.top() + 1.5,
+                Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * a) as u8)),
+            );
+            painter.rect_stroke(
+                tr,
+                cr,
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (42.0 * a) as u8)),
+                StrokeKind::Inside,
+            );
+        }
+        crate::scene::AlertVisualStyle::RetroPixel => {
+            let shadow = tr.translate(vec2((4.0 * s).max(2.0), (4.0 * s).max(2.0)));
+            painter.rect_filled(shadow, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, (185.0 * a) as u8));
+            painter.rect_filled(tr, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(13, 15, 28, (248.0 * a) as u8));
+            painter.rect_stroke(tr, CornerRadius::ZERO, Stroke::new((2.5 * s).max(2.0), accent_a), StrokeKind::Inside);
+        }
+    }
+
+    // Left emblem or custom image/GIF
+    let mut text_left = tr.left() + if visual_style == crate::scene::AlertVisualStyle::MinimalPill { 28.0 * s } else { 20.0 * s };
+    let emblem_size = (tr.height() - 28.0 * s).clamp(24.0, 68.0 * s);
+    if let Some((tex_id, _)) = media.get_or_load(ctx, image_path, time) {
+        let img_r = Rect::from_min_size(
+            pos2(text_left, tr.center().y - emblem_size * 0.5),
+            vec2(emblem_size, emblem_size),
+        );
+        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * a) as u8);
+        painter.image(tex_id, img_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        text_left = img_r.right() + 14.0 * s;
+    } else {
+        let em_r = emblem_size * 0.42;
+        let em_c = pos2(text_left + em_r + 2.0 * s, tr.center().y - 1.0 * s);
+        paint_alert_emblem(painter, em_c, em_r, eff_accent, a);
+        text_left = em_c.x + em_r + 16.0 * s;
+    }
+
+    let font_fn = |sz: f32| {
+        if is_pixel {
+            FontId::monospace(sz)
+        } else {
+            FontId::proportional(sz)
+        }
+    };
+    let header_tag = match don_tier {
+        2 => format!("EPIC {kind_label}"),
+        1 => format!("HIGHLIGHT {kind_label}"),
+        _ => kind_label.to_string(),
+    };
+    painter.text(
+        pos2(text_left, tr.top() + 13.0 * s),
+        Align2::LEFT_TOP,
+        header_tag,
+        font_fn((font_size * 0.54 * s).max(8.0)),
+        accent_a,
+    );
+
+    if let Some(amt) = donation_eur {
+        let badge_txt = format!("€{amt:.2}");
+        let bw = (18.0 + badge_txt.len() as f32 * 9.5) * s;
+        let bh = (24.0 * s).max(14.0);
+        let br = Rect::from_min_size(pos2(tr.right() - bw - 16.0 * s, tr.top() + 11.0 * s), vec2(bw, bh));
+        painter.rect_filled(br, if is_pixel { CornerRadius::ZERO } else { radius(5.0 * s) }, accent_a);
+        let dark_txt = if don_tier >= 1 { Color32::from_rgb(12, 10, 4) } else { Color32::WHITE };
+        painter.text(br.center(), Align2::CENTER_CENTER, badge_txt, FontId::monospace((13.5 * s).max(8.0)), dark_txt);
+    }
+
+    painter.text(
+        pos2(text_left, tr.top() + 31.0 * s),
+        Align2::LEFT_TOP,
+        headline,
+        font_fn((font_size * s).max(11.0)),
+        text_a,
+    );
+    if !detail.is_empty() {
+        painter.text(
+            pos2(text_left, tr.top() + (34.0 + font_size * 1.18) * s),
+            Align2::LEFT_TOP,
+            detail,
+            font_fn((font_size * 0.64 * s).max(8.5)),
+            if don_tier >= 1 { text_a } else { muted_a },
+        );
+    }
+
+    // Bottom countdown drain bar
+    if visual_style != crate::scene::AlertVisualStyle::MinimalPill {
+        let bar_h = (3.5 * s).max(2.0);
+        let rem = (1.0 - progress.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let track = Rect::from_min_size(
+            pos2(tr.left() + 14.0 * s, tr.bottom() - bar_h - 5.0 * s),
+            vec2((tr.width() - 28.0 * s).max(6.0), bar_h),
+        );
+        painter.rect_filled(track, CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, (18.0 * a) as u8));
+        let prog = Rect::from_min_size(track.min, vec2(track.width() * rem, bar_h));
+        painter.rect_filled(prog, CornerRadius::same(2), accent_a);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_alert_card(
     ctx: &egui::Context,
     painter: &Painter,
@@ -977,160 +1186,28 @@ fn render_alert_card(
     spec: ThemeSpec,
     media: &mut OverlayMediaCache,
 ) {
-    let a = alpha.clamp(0.0, 1.0);
-    if a <= 0.01 {
-        return;
-    }
-    // Determine donation tier: 0 = standard, 1 = Highlight (>= 5 EUR), 2 = Epic (>= 20 EUR)
-    let don_tier = match donation_eur {
-        Some(v) if v >= 20.0 => 2u8,
-        Some(v) if v >= 5.0 => 1u8,
-        _ => 0u8,
-    };
-    let eff_accent = match don_tier {
-        2 => GOLD_BRIGHT,
-        1 => brighten_col(accent, 18),
-        _ => accent,
-    };
-
-    let time = ctx.input(|i| i.time);
-    let tr = target_rect.translate(vec2(0.0, slide_y));
-
-    // Particle burst radiating out during the opening 45% of the alert (scaled by donation tier!)
-    if animate && progress < 0.55 {
-        let burst_p = (progress / 0.55).clamp(0.0, 1.0);
-        let p_alpha = ((1.0 - burst_p) * a * 230.0) as u8;
-        let count: usize = match don_tier {
-            2 => 20,
-            1 => 12,
-            _ => 6,
-        };
-        for i in 0..count {
-            let ang = (i as f32 / count as f32) * 2.0 * PI + 0.3;
-            let dist = (18.0 + burst_p * if don_tier == 2 { 68.0 } else { 42.0 }) * s;
-            let ox = tr.center().x + ang.cos() * (tr.width() * 0.42 + dist * 0.65);
-            let oy = tr.center().y + ang.sin() * (tr.height() * 0.45 + dist * 0.55);
-            let pr = ((if don_tier == 2 { 4.2 } else { 3.0 }) * (1.0 - burst_p * 0.55) * s).max(1.5);
-            let pcol = if don_tier == 2 && i % 2 == 0 {
-                Color32::from_rgba_unmultiplied(GOLD_BRIGHT.r(), GOLD_BRIGHT.g(), GOLD_BRIGHT.b(), p_alpha)
-            } else if i % 3 == 0 {
-                Color32::from_rgba_unmultiplied(spec.secondary.r(), spec.secondary.g(), spec.secondary.b(), p_alpha)
-            } else {
-                Color32::from_rgba_unmultiplied(eff_accent.r(), eff_accent.g(), eff_accent.b(), p_alpha)
-            };
-            painter.circle_filled(pos2(ox, oy), pr, pcol);
-        }
-    }
-
-    // Epic tier outer golden halo
-    if don_tier == 2 {
-        let pulse = if animate { 0.65 + 0.35 * ((time as f32) * 5.0).sin().abs() } else { 0.85 };
-        painter.rect_stroke(
-            tr.expand(2.5 * s),
-            radius((spec.corner_base + 2.0) * s),
-            Stroke::new(
-                (2.5 * s).max(1.5),
-                Color32::from_rgba_unmultiplied(GOLD.r(), GOLD.g(), GOLD.b(), (140.0 * pulse * a) as u8),
-            ),
-            StrokeKind::Outside,
-        );
-    }
-
-    paint_glass_card_animated(painter, tr, s, 0.94 * a, spec, time, animate);
-
-    let accent_a = Color32::from_rgba_unmultiplied(eff_accent.r(), eff_accent.g(), eff_accent.b(), (255.0 * a) as u8);
-    let border_a = Color32::from_rgba_unmultiplied(
-        eff_accent.r(),
-        eff_accent.g(),
-        eff_accent.b(),
-        (if don_tier == 2 { 235.0 } else { 155.0 } * a) as u8,
-    );
-    painter.rect_stroke(
-        tr,
-        radius(spec.corner_base * s),
-        Stroke::new(if don_tier == 2 { 1.8_f32 } else { 1.2_f32 }, border_a),
-        StrokeKind::Inside,
-    );
-
-    // Left vertical glow bar
-    let strip = Rect::from_min_max(
-        pos2(tr.left() + 1.0, tr.top() + 10.0 * s),
-        pos2(tr.left() + 1.0 + (spec.stripe_w * s).max(2.5), tr.bottom() - 10.0 * s),
-    );
-    painter.rect_filled(strip, CornerRadius::same(2), accent_a);
-
-    // Left emblem or custom image/GIF
-    let mut text_left = tr.left() + 20.0 * s;
-    let emblem_size = (tr.height() - 28.0 * s).clamp(24.0, 68.0 * s);
-    if let Some((tex_id, _)) = media.get_or_load(ctx, image_path, time) {
-        let img_r = Rect::from_min_size(
-            pos2(text_left, tr.center().y - emblem_size * 0.5),
-            vec2(emblem_size, emblem_size),
-        );
-        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * a) as u8);
-        painter.image(tex_id, img_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
-        text_left = img_r.right() + 14.0 * s;
-    } else {
-        let em_r = emblem_size * 0.44;
-        let em_c = pos2(text_left + em_r + 2.0 * s, tr.center().y - 2.0 * s);
-        paint_alert_emblem(painter, em_c, em_r, eff_accent, a);
-        text_left = em_c.x + em_r + 16.0 * s;
-    }
-
-    let text_a = Color32::from_rgba_unmultiplied(TEXT_PRIMARY.r(), TEXT_PRIMARY.g(), TEXT_PRIMARY.b(), (255.0 * a) as u8);
-    let muted_a = Color32::from_rgba_unmultiplied(TEXT_MUTED.r(), TEXT_MUTED.g(), TEXT_MUTED.b(), (235.0 * a) as u8);
-
-    let header_tag = match don_tier {
-        2 => format!("EPIC {kind_label}"),
-        1 => format!("HIGHLIGHT {kind_label}"),
-        _ => kind_label.to_string(),
-    };
-    painter.text(
-        pos2(text_left, tr.top() + 14.0 * s),
-        Align2::LEFT_TOP,
-        header_tag,
-        FontId::proportional((13.0 * s).max(8.0)),
-        accent_a,
-    );
-
-    // Tiered Donation Amount Badge (top-right pill)
-    if let Some(amt) = donation_eur {
-        let badge_txt = format!("€{amt:.2}");
-        let bw = (18.0 + badge_txt.len() as f32 * 9.5) * s;
-        let bh = (24.0 * s).max(14.0);
-        let br = Rect::from_min_size(pos2(tr.right() - bw - 14.0 * s, tr.top() + 11.0 * s), vec2(bw, bh));
-        painter.rect_filled(br, radius(5.0 * s), accent_a);
-        let dark_txt = if don_tier >= 1 { Color32::from_rgb(12, 10, 4) } else { Color32::WHITE };
-        painter.text(br.center(), Align2::CENTER_CENTER, badge_txt, FontId::monospace((13.5 * s).max(8.0)), dark_txt);
-    }
-
-    painter.text(
-        pos2(text_left, tr.top() + 33.0 * s),
-        Align2::LEFT_TOP,
+    render_alert_card_styled(
+        ctx,
+        painter,
+        target_rect,
+        s,
+        kind_label,
         headline,
-        FontId::proportional((25.0 * s).max(11.0)),
-        text_a,
+        detail,
+        accent,
+        TEXT_PRIMARY,
+        25.0,
+        crate::scene::AlertVisualStyle::BroadcastPro,
+        progress,
+        alpha,
+        slide_y,
+        1.0,
+        image_path,
+        donation_eur,
+        animate,
+        spec,
+        media,
     );
-    if !detail.is_empty() {
-        painter.text(
-            pos2(text_left, tr.top() + 65.0 * s),
-            Align2::LEFT_TOP,
-            detail,
-            FontId::proportional((15.5 * s).max(8.5)),
-            if don_tier >= 1 { text_a } else { muted_a },
-        );
-    }
-
-    // Bottom countdown drain bar
-    let bar_h = (3.5 * s).max(2.0);
-    let rem = (1.0 - progress.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    let track = Rect::from_min_size(
-        pos2(tr.left() + 14.0 * s, tr.bottom() - bar_h - 5.0 * s),
-        vec2((tr.width() - 28.0 * s).max(6.0), bar_h),
-    );
-    painter.rect_filled(track, CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, (18.0 * a) as u8));
-    let prog = Rect::from_min_size(track.min, vec2(track.width() * rem, bar_h));
-    painter.rect_filled(prog, CornerRadius::same(2), accent_a);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1243,10 +1320,19 @@ fn render_widget(
     }
 
     match &w.kind {
-        WidgetKind::ChatBox { max_messages, font_size, accent_bar } => {
-            paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+        WidgetKind::ChatBox {
+            max_messages,
+            font_size,
+            accent_bar,
+            message_pill_backdrop,
+            fade_after_secs,
+            show_platform_badges,
+        } => {
+            if !*message_pill_backdrop {
+                paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+            }
 
-            if *accent_bar && !spec.no_box {
+            if *accent_bar && !spec.no_box && !*message_pill_backdrop {
                 let inset = (spec.corner_base * s).max(6.0);
                 let strip_w = (spec.stripe_w * s).clamp(1.5, 4.0);
                 let bar = Rect::from_min_max(
@@ -1274,15 +1360,30 @@ fn render_widget(
             } else {
                 FontId::proportional((*font_size * 0.62 * s).max(4.5))
             };
-            let left_inset = if *accent_bar { 16.0 * s } else { 12.0 * s };
+            let left_inset = if *accent_bar && !*message_pill_backdrop { 16.0 * s } else { 10.0 * s };
             let inner = Rect::from_min_max(
-                pos2(wr.left() + left_inset, wr.top() + 12.0 * s),
-                pos2(wr.right() - 12.0 * s, wr.bottom() - 12.0 * s),
+                pos2(wr.left() + left_inset, wr.top() + 10.0 * s),
+                pos2(wr.right() - 10.0 * s, wr.bottom() - 10.0 * s),
             );
             let chat_painter = painter.with_clip_rect(inner);
             let start = msgs.len().saturating_sub((*max_messages).max(1));
             let mut bottom = inner.bottom();
+            let now_inst = Instant::now();
             for m in msgs[start..].iter().rev() {
+                // Optional message auto-fade timer (Never / 15s / 30s)
+                let mut msg_alpha = 1.0_f32;
+                if *fade_after_secs > 0 && !dim {
+                    if let Some(rx_at) = m.received_at {
+                        let age = now_inst.saturating_duration_since(rx_at).as_secs_f32();
+                        let limit = *fade_after_secs as f32;
+                        if age >= limit {
+                            continue;
+                        }
+                        if age > limit - 2.5 {
+                            msg_alpha = ((limit - age) / 2.5).clamp(0.0, 1.0);
+                        }
+                    }
+                }
                 let mut user_col = ensure_readable_on_dark(
                     m.color.as_deref().map(parse_hex_color).unwrap_or_else(|| fallback_user_color(&m.user)),
                 );
@@ -1291,28 +1392,33 @@ fn render_widget(
                     user_col = user_col.gamma_multiply(0.82);
                     text_col = text_col.gamma_multiply(0.82);
                 }
+                user_col = user_col.gamma_multiply(msg_alpha);
+                text_col = text_col.gamma_multiply(msg_alpha);
                 let mut job = egui::text::LayoutJob::default();
-                job.wrap.max_width = inner.width().max(12.0);
-                if let Some(plat) = &m.platform {
-                    let (bg, fg) = if plat == "K" {
-                        (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04))
-                    } else if plat == "YT" {
-                        (YOUTUBE_RED, Color32::WHITE)
-                    } else {
-                        (TWITCH_PURPLE, Color32::WHITE)
-                    };
-                    job.append(
-                        &format!(" {plat} "),
-                        0.0,
-                        egui::TextFormat {
-                            font_id: badge_font.clone(),
-                            color: fg,
-                            background: bg,
-                            valign: egui::Align::Center,
-                            ..Default::default()
-                        },
-                    );
-                    job.append(" ", 0.0, egui::TextFormat { font_id: font.clone(), ..Default::default() });
+                let pill_pad = if *message_pill_backdrop { 10.0 * s } else { 0.0 };
+                job.wrap.max_width = (inner.width() - pill_pad * 2.0).max(12.0);
+                if *show_platform_badges {
+                    if let Some(plat) = &m.platform {
+                        let (bg, fg) = if plat == "K" {
+                            (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04))
+                        } else if plat == "YT" {
+                            (YOUTUBE_RED, Color32::WHITE)
+                        } else {
+                            (TWITCH_PURPLE, Color32::WHITE)
+                        };
+                        job.append(
+                            &format!(" {plat} "),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: badge_font.clone(),
+                                color: fg.gamma_multiply(msg_alpha),
+                                background: bg.gamma_multiply(msg_alpha),
+                                valign: egui::Align::Center,
+                                ..Default::default()
+                            },
+                        );
+                        job.append(" ", 0.0, egui::TextFormat { font_id: font.clone(), ..Default::default() });
+                    }
                 }
                 for b in &m.badges {
                     let (bg, fg) = if spec.kick_invert_badge {
@@ -1325,8 +1431,8 @@ fn render_widget(
                         0.0,
                         egui::TextFormat {
                             font_id: badge_font.clone(),
-                            color: fg,
-                            background: bg,
+                            color: fg.gamma_multiply(msg_alpha),
+                            background: bg.gamma_multiply(msg_alpha),
                             valign: egui::Align::Center,
                             ..Default::default()
                         },
@@ -1343,12 +1449,24 @@ fn render_widget(
                 if !has_inline_emote {
                     job.append(&m.text, 0.0, egui::TextFormat { font_id: font.clone(), color: text_col, ..Default::default() });
                     let galley = chat_painter.layout_job(job);
-                    let top = bottom - galley.size().y;
+                    let row_pad_y = if *message_pill_backdrop { 5.0 * s } else { 0.0 };
+                    let top = bottom - galley.size().y - row_pad_y * 2.0;
                     if bottom < inner.top() {
                         break;
                     }
-                    chat_painter.galley(pos2(inner.left(), top), galley, Color32::WHITE);
-                    bottom = top - 8.0 * s;
+                    if *message_pill_backdrop {
+                        let pill_r = Rect::from_min_max(
+                            pos2(inner.left(), top),
+                            pos2((inner.left() + galley.size().x + pill_pad * 2.0).min(inner.right()), bottom),
+                        );
+                        chat_painter.rect_filled(
+                            pill_r,
+                            radius(6.0 * s),
+                            Color32::from_rgba_unmultiplied(12, 15, 22, (205.0 * op * msg_alpha) as u8),
+                        );
+                    }
+                    chat_painter.galley(pos2(inner.left() + pill_pad, top + row_pad_y), galley, Color32::WHITE);
+                    bottom = top - 7.0 * s;
                 } else {
                     // Render header (badges + username) + inline emote images & text tokens cleanly
                     let header_galley = chat_painter.layout_job(job);
@@ -1441,8 +1559,17 @@ fn render_widget(
             }
         }
 
-        WidgetKind::GoalBar { label, current, target, accent_color } => {
-            paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+        WidgetKind::GoalBar {
+            label,
+            current,
+            target,
+            accent_color,
+            corner_radius,
+            font_size,
+        } => {
+            let mut goal_spec = spec;
+            goal_spec.corner_base = (*corner_radius).clamp(0.0, 24.0);
+            paint_glass_card_animated(painter, wr, s, op, goal_spec, time, stage.animations_enabled);
             let pad_x = 16.0 * s;
             let pad_y = 13.0 * s;
             let accent = if stage.synced_accent.is_some()
@@ -1455,9 +1582,9 @@ fn render_widget(
             let pct = if *target == 0 { 0.0 } else { (*current as f32 / *target as f32).clamp(0.0, 1.0) };
             let pct_int = (pct * 100.0).round() as u32;
             let gf = if spec.monospace {
-                FontId::monospace((19.0 * s).max(9.5))
+                FontId::monospace(((*font_size).clamp(12.0, 40.0) * s).max(9.5))
             } else {
-                FontId::proportional((20.0 * s).max(10.0))
+                FontId::proportional(((*font_size).clamp(12.0, 40.0) * s).max(10.0))
             };
 
             painter.text(
@@ -1625,7 +1752,21 @@ fn render_widget(
             }
         }
 
-        WidgetKind::AlertBox { custom_image_path, .. } => {
+        WidgetKind::AlertBox {
+            custom_image_path,
+            visual_style,
+            accent_color,
+            text_color,
+            font_size,
+            entrance,
+            message_template,
+            ..
+        } => {
+            let txt_col = if text_color.trim().is_empty() {
+                TEXT_PRIMARY
+            } else {
+                parse_hex_color(text_color)
+            };
             if let Some(alert) = &stage.active_alert {
                 let p = alert.progress.clamp(0.0, 1.0);
                 let enter = (p / 0.14).clamp(0.0, 1.0);
@@ -1636,33 +1777,63 @@ fn render_widget(
                 };
                 let exit = if p > 0.82 { ((1.0 - p) / 0.18).clamp(0.0, 1.0) } else { 1.0 };
                 let alpha = enter.min(1.0) * exit * op;
-                let slide_y = (1.0 - spring) * -28.0 * s;
+                let (slide_y, pop_scale) = match entrance {
+                    crate::scene::AlertEntranceAnim::SlideUp => ((1.0 - spring) * 28.0 * s, 1.0),
+                    crate::scene::AlertEntranceAnim::Fade => (0.0, 1.0),
+                    crate::scene::AlertEntranceAnim::Pop => (0.0, 0.72 + 0.28 * spring),
+                };
                 let img = if !custom_image_path.trim().is_empty() {
                     custom_image_path.as_str()
                 } else {
                     alert.custom_image_path.as_str()
                 };
-                render_alert_card(
-                    ctx, painter, wr, s, &alert.kind_label, &alert.headline, &alert.detail,
-                    alert.accent, p, alpha, slide_y, img, alert.donation_amount_eur,
+                let eff_accent = if !accent_color.trim().is_empty() {
+                    parse_hex_color(accent_color)
+                } else {
+                    alert.accent
+                };
+                let formatted_detail = crate::scene::format_alert_template(
+                    message_template,
+                    &alert.headline,
+                    alert.donation_amount_eur,
+                    &alert.detail,
+                );
+                render_alert_card_styled(
+                    ctx, painter, wr, s, &alert.kind_label, &alert.headline, &formatted_detail,
+                    eff_accent, txt_col, (*font_size).clamp(14.0, 42.0), *visual_style,
+                    p, alpha, slide_y, pop_scale, img, alert.donation_amount_eur,
                     stage.animations_enabled, spec, media,
                 );
             } else if edit_mode {
-                // Realistic live styled broadcast preview card in Edit Mode (zero wireframe slop!)
-                render_alert_card(
+                let eff_accent = if !accent_color.trim().is_empty() {
+                    parse_hex_color(accent_color)
+                } else {
+                    spec.accent_bright
+                };
+                let preview_detail = crate::scene::format_alert_template(
+                    message_template,
+                    "PixelDrift",
+                    Some(10.0),
+                    "Welcome to the stream!",
+                );
+                render_alert_card_styled(
                     ctx,
                     painter,
                     wr,
                     s,
-                    "NEW FOLLOWER",
+                    "NEW DONATION",
                     "PixelDrift",
-                    "Welcome to the stream!",
-                    spec.accent_bright,
+                    &preview_detail,
+                    eff_accent,
+                    txt_col,
+                    (*font_size).clamp(14.0, 42.0),
+                    *visual_style,
                     0.32,
-                    0.92 * op,
+                    0.94 * op,
                     0.0,
+                    1.0,
                     custom_image_path,
-                    None,
+                    Some(10.0),
                     stage.animations_enabled,
                     spec,
                     media,
@@ -2667,6 +2838,45 @@ fn render_widget(
                 mesh.add_triangle(0, 1, 2);
                 mesh.add_triangle(0, 2, 3);
                 painter.add(egui::Shape::mesh(mesh));
+
+                // Lightweight procedural animated studio backdrop for full-canvas scenes (Starting Soon / BRB / Ending)
+                if w.width >= 1500.0 && w.height >= 850.0 {
+                    let bc = parse_hex_color(border_color);
+                    let drift = if stage.animations_enabled {
+                        ((time as f32) * 0.25).sin() * 24.0 * s
+                    } else {
+                        0.0
+                    };
+                    // Subtle architectural hairline grid
+                    let step = (96.0 * s).max(28.0);
+                    let grid_col = Color32::from_rgba_unmultiplied(bc.r(), bc.g(), bc.b(), (18.0 * op) as u8);
+                    let mut gx = wr.left() + step;
+                    while gx < wr.right() {
+                        painter.vline(gx, wr.y_range(), Stroke::new(1.0_f32, grid_col));
+                        gx += step;
+                    }
+                    let mut gy = wr.top() + step;
+                    while gy < wr.bottom() {
+                        painter.hline(wr.x_range(), gy, Stroke::new(1.0_f32, grid_col));
+                        gy += step;
+                    }
+                    // Soft diagonal geometric accent beams (low-CPU vector painter math)
+                    let beam_col = Color32::from_rgba_unmultiplied(bc.r(), bc.g(), bc.b(), (42.0 * op) as u8);
+                    painter.line_segment(
+                        [pos2(wr.left() + 60.0 * s + drift, wr.bottom()), pos2(wr.left() + 520.0 * s + drift, wr.top())],
+                        Stroke::new((3.0 * s).max(1.5), beam_col),
+                    );
+                    painter.line_segment(
+                        [pos2(wr.right() - 480.0 * s - drift, wr.bottom()), pos2(wr.right() - 40.0 * s - drift, wr.top())],
+                        Stroke::new((2.0 * s).max(1.2), beam_col),
+                    );
+                    // Crisp top accent hairline bar
+                    painter.hline(
+                        wr.x_range(),
+                        wr.top() + (2.0 * s).max(1.0),
+                        Stroke::new((3.0 * s).max(1.5), Color32::from_rgba_unmultiplied(bc.r(), bc.g(), bc.b(), (185.0 * op) as u8)),
+                    );
+                }
             } else {
                 painter.rect_filled(wr, cr, Color32::from_rgba_unmultiplied(c1.r(), c1.g(), c1.b(), a));
             }
@@ -3596,6 +3806,24 @@ fn figma_corner_handles(painter: &Painter, r: Rect, accent: Color32) {
     }
 }
 
+/// Exact OBS Studio 32 square transform handles (4 corners + 4 mid-edge square handles in `#EF4444`).
+fn obs_square_handles(painter: &Painter, r: Rect, col: Color32) {
+    let pts = [
+        r.left_top(),
+        pos2(r.center().x, r.top()),
+        r.right_top(),
+        pos2(r.right(), r.center().y),
+        r.right_bottom(),
+        pos2(r.center().x, r.bottom()),
+        r.left_bottom(),
+        pos2(r.left(), r.center().y),
+    ];
+    for p in pts {
+        let h = Rect::from_center_size(p, vec2(6.0, 6.0));
+        painter.rect_filled(h, CornerRadius::ZERO, col);
+    }
+}
+
 /// Clean floating dimension badge (`350 × 220`) shown while dragging or resizing.
 fn dimension_badge(painter: &Painter, r: Rect, w: f32, h: f32, accent: Color32) {
     let txt = format!("{} x {}", w.round() as i32, h.round() as i32);
@@ -3629,12 +3857,18 @@ pub fn render_overlay_canvas(
     let active_accent_hi = brighten_col(active_accent, 24);
     let outer = ui.painter().clone();
     let painter = ui.painter_at(rect);
-    let stage_bg = if stage.pixel_stage_accent {
+    let stage_bg = if stage.obs_red_handles {
+        Color32::BLACK
+    } else if stage.pixel_stage_accent {
         Color32::from_rgb(0x09, 0x0A, 0x12)
     } else {
         STAGE_BG
     };
-    let stage_radius = if stage.pixel_stage_accent { CornerRadius::ZERO } else { CornerRadius::same(8) };
+    let stage_radius = if stage.pixel_stage_accent || stage.obs_red_handles {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius::same(2)
+    };
     painter.rect_filled(rect, stage_radius, stage_bg);
 
     // 1. Live Screen/Window Capture Preview underneath all overlay widgets
@@ -3693,9 +3927,9 @@ pub fn render_overlay_canvas(
         draw_editor.active_stroke.as_ref(),
     );
 
-    // 4. Crisp stage border (+ double-pixel arcade frame in Pixel mode, or live/draw glow)
+    // 4. Crisp 1px broadcast stage frame (no garish neon outline)
     let (border_col, width) = if draw_editor.enabled {
-        (active_accent_hi, 2.0_f32)
+        (active_accent_hi, 1.5_f32)
     } else {
         match (stage.is_live, stage.is_test_mode) {
             (true, false) => (LIVE_RED, 1.5_f32),
@@ -3709,13 +3943,6 @@ pub fn render_overlay_canvas(
             rect.expand(2.0),
             CornerRadius::ZERO,
             Stroke::new(2.0_f32, Color32::from_rgb(0x18, 0x1D, 0x33)),
-            StrokeKind::Outside,
-        );
-    } else if stage.is_live && !stage.is_test_mode {
-        outer.rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(10),
-            Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 42)),
             StrokeKind::Outside,
         );
     }
@@ -4085,6 +4312,8 @@ pub fn render_overlay_canvas(
                 AMBER
             } else if ui.input(|inp| inp.modifiers.alt) || has_crop {
                 crop_green
+            } else if stage.obs_red_handles {
+                LIVE_RED
             } else {
                 active_accent_hi
             };
@@ -4110,7 +4339,11 @@ pub fn render_overlay_canvas(
                 painter.rect_stroke(wr, CornerRadius::ZERO, Stroke::new(1.0_f32, stroke_col), StrokeKind::Outside);
             }
             if !locked {
-                figma_corner_handles(&painter, wr, stroke_col);
+                if stage.obs_red_handles {
+                    obs_square_handles(&painter, wr, stroke_col);
+                } else {
+                    figma_corner_handles(&painter, wr, stroke_col);
+                }
             }
             if transforming {
                 dimension_badge(&painter, wr, scene.widgets[i].width, scene.widgets[i].height, active_accent);

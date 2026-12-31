@@ -76,7 +76,15 @@ impl OverlayMediaCache {
     pub fn invalidate(&mut self, path: &str) {
         self.entries.remove(path.trim());
     }
+
+    /// Shrinks internal cache storage when idle.
+    pub fn shrink_to_fit(&mut self) {
+        self.entries.shrink_to_fit();
+    }
 }
+
+const MAX_OVERLAY_TEX_W: u32 = 1280;
+const MAX_OVERLAY_TEX_H: u32 = 720;
 
 fn load_entry(ctx: &Context, path: &str) -> CacheEntry {
     let p = Path::new(path);
@@ -121,7 +129,13 @@ fn load_entry(ctx: &Context, path: &str) -> CacheEntry {
 
     match image::open(p) {
         Ok(dyn_img) => {
-            let rgba = dyn_img.to_rgba8();
+            // Cap uploaded preview texture to max 1280x720 so 4K/8K user PNGs never bloat VRAM/RAM
+            let capped = if dyn_img.width() > MAX_OVERLAY_TEX_W || dyn_img.height() > MAX_OVERLAY_TEX_H {
+                dyn_img.resize(MAX_OVERLAY_TEX_W, MAX_OVERLAY_TEX_H, image::imageops::FilterType::Triangle)
+            } else {
+                dyn_img
+            };
+            let rgba = capped.to_rgba8();
             let size = [rgba.width() as usize, rgba.height() as usize];
             let img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
             let tex = ctx.load_texture(format!("overlay_img_{path}"), img, TextureOptions::LINEAR);

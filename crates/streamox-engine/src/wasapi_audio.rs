@@ -350,27 +350,59 @@ impl RealAudioEngine {
         self.meters.lock().unwrap().clone()
     }
 
-    /// Returns the real-time meter for a given strip id (`"mic"`, `"game"`, `"desktop"`, etc.).
+    /// Creates an idle (non-capturing) engine instance for deterministic unit tests.
+    #[cfg(test)]
+    pub(crate) fn new_idle_for_test() -> Self {
+        Self {
+            control: Arc::new(Mutex::new(AudioEngineControl::default())),
+            meters: Arc::new(Mutex::new(AudioMeterSnapshot {
+                duck_gain_linear: 1.0,
+                ..Default::default()
+            })),
+            soundboard_queue: Arc::new(Mutex::new(VecDeque::new())),
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Returns the real-time meter for a given strip id (`"mic"`, `"desktop"`, or per-app strips).
+    /// Strictly returns `0.0` (`-60 dB`) whenever muted, silent, or no live WASAPI capture is active.
     pub fn strip_meter(&self, strip_id: &str, muted: bool, gain_pct: f32) -> ChannelMeterState {
         if muted || gain_pct <= 0.5 {
             return ChannelMeterState::default();
         }
         let snap = self.meters.lock().unwrap();
         if strip_id == "mic" {
+            if !snap.diagnostic.mic_stream_active || !snap.mic.has_signal {
+                return ChannelMeterState::default();
+            }
             snap.mic
         } else {
-            // Scale desktop loopback meter proportionally to the strip's relative fader
+            if !snap.diagnostic.desktop_stream_active || !snap.desktop.has_signal {
+                return ChannelMeterState::default();
+            }
+            // Scale active desktop loopback meter proportionally to the strip's relative fader
+            // without ever lifting silent channels above FLOOR_DBFS (-60 dB).
             let mut m = snap.desktop;
             let scale = (gain_pct / 100.0).clamp(0.0, 1.5);
             if scale < 0.99 || scale > 1.01 {
                 let db_shift = 20.0 * scale.max(1e-4).log10();
-                m.rms_l_db = (m.rms_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                m.rms_r_db = (m.rms_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                m.peak_l_db = (m.peak_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                m.peak_r_db = (m.peak_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                if m.rms_l_db > FLOOR_DBFS + 0.01 {
+                    m.rms_l_db = (m.rms_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                }
+                if m.rms_r_db > FLOOR_DBFS + 0.01 {
+                    m.rms_r_db = (m.rms_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                }
+                if m.peak_l_db > FLOOR_DBFS + 0.01 {
+                    m.peak_l_db = (m.peak_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                }
+                if m.peak_r_db > FLOOR_DBFS + 0.01 {
+                    m.peak_r_db = (m.peak_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                }
                 m.rms_l_norm = dbfs_to_meter(m.rms_l_db);
                 m.rms_r_norm = dbfs_to_meter(m.rms_r_db);
                 m.peak_norm = dbfs_to_meter(m.peak_l_db.max(m.peak_r_db));
+                m.has_signal = m.rms_l_norm > 0.0 || m.rms_r_norm > 0.0 || m.peak_norm > 0.0;
             }
             m
         }
@@ -414,16 +446,35 @@ impl RealAudioEngine {
 
     /// Clears queued soundboard PCM (used by "Stop All Sounds").
     pub fn clear_soundboard_queue(&self) {
-        self.soundboard_queue.lock().unwrap().clear();
+        let mut q = self.soundboard_queue.lock().unwrap();
+        q.clear();
+        q.shrink_to_fit();
     }
 
-    /// Registers a subscriber receiving continuous 48 kHz stereo `s16le` PCM frames.
+    /// Reclaims idle queue capacity after streaming/recording stops.
+    pub fn shrink_idle_buffers(&self) {
+        {
+            let mut sb = self.soundboard_queue.lock().unwrap();
+            if sb.is_empty() && sb.capacity() > 0 {
+                sb.shrink_to_fit();
+            }
+        }
+        {
+            let mut subs = self.subscribers.lock().unwrap();
+            if subs.is_empty() && subs.capacity() > 0 {
+                subs.shrink_to_fit();
+            }
+        }
+    }
+
+    /// Registers a subscriber receiving continuous 48 kHz stereo `s16le` PCM frames
+    /// over a strictly bounded queue (cap = 4 frames / 40 ms anti-OOM backpressure).
     pub fn subscribe_pcm(
         &self,
         vod_mix: bool,
     ) -> (u64, tokio::sync::mpsc::Receiver<Vec<u8>>) {
         let id = PIPE_SEQ.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = tokio::sync::mpsc::channel(48);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
         self.subscribers
             .lock()
             .unwrap()
@@ -498,7 +549,7 @@ pub fn spawn_named_pipe_audio_feeder(
     tag: &str,
     vod_mix: bool,
 ) -> anyhow::Result<AudioPipeFeederHandle> {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncWriteExt, BufWriter};
     use tokio::net::windows::named_pipe::ServerOptions;
 
     let seq = PIPE_SEQ.fetch_add(1, Ordering::SeqCst);
@@ -507,6 +558,8 @@ pub fn spawn_named_pipe_audio_feeder(
 
     let server = ServerOptions::new()
         .first_pipe_instance(true)
+        .access_inbound(false)
+        .access_outbound(true)
         .out_buffer_size(65_536)
         .create(&pipe_path)
         .map_err(|e| anyhow::anyhow!("failed to create audio named pipe {pipe_path}: {e}"))?;
@@ -531,17 +584,34 @@ pub fn spawn_named_pipe_audio_feeder(
             return;
         }
 
-        let mut pipe = server;
+        // Wrap Windows Named Pipe in a 16 KB BufWriter to minimize per-frame write syscalls
+        let mut pipe = BufWriter::with_capacity(16 * 1024, server);
+        // Write one initial 10ms stereo silence frame immediately so FFmpeg stream probe completes instantaneously
+        let init_silence = [0u8; AUDIO_FRAME_SAMPLES * 4];
+        if pipe.write_all(&init_silence).await.is_err() || pipe.flush().await.is_err() {
+            eng_bg.unsubscribe_pcm(sub_id);
+            return;
+        }
         while !cancel_bg.load(Ordering::SeqCst) {
             match rx.recv().await {
                 Some(chunk) => {
                     if pipe.write_all(&chunk).await.is_err() {
                         break;
                     }
+                    // Coalesce any immediately ready queued chunks before a single flush syscall
+                    while let Ok(next) = rx.try_recv() {
+                        if pipe.write_all(&next).await.is_err() {
+                            break;
+                        }
+                    }
+                    if pipe.flush().await.is_err() {
+                        break;
+                    }
                 }
                 None => break,
             }
         }
+        let _ = pipe.flush().await;
         eng_bg.unsubscribe_pcm(sub_id);
     });
 
@@ -697,20 +767,21 @@ fn mic_capture_loop(
         let ring_cb = mic_ring.clone();
 
         let err_fn = |_err| {};
+        let mut mono_scratch: Vec<f32> = Vec::with_capacity(2048);
         let stream_res = match sample_fmt {
             SampleFormat::F32 => device.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
                     let frames = data.len() / channels;
-                    let mut mono = Vec::with_capacity(frames);
+                    mono_scratch.clear();
                     for f in 0..frames {
                         let mut sum = 0.0_f32;
                         for c in 0..channels {
                             sum += data[f * channels + c];
                         }
-                        mono.push(sum / channels as f32);
+                        mono_scratch.push(sum / channels as f32);
                     }
-                    push_resampled_mono(&ring_cb, &mono, sample_rate);
+                    push_resampled_mono(&ring_cb, &mono_scratch, sample_rate);
                 },
                 err_fn,
                 None,
@@ -719,15 +790,15 @@ fn mic_capture_loop(
                 &config,
                 move |data: &[i16], _| {
                     let frames = data.len() / channels;
-                    let mut mono = Vec::with_capacity(frames);
+                    mono_scratch.clear();
                     for f in 0..frames {
                         let mut sum = 0.0_f32;
                         for c in 0..channels {
                             sum += data[f * channels + c] as f32 / 32768.0;
                         }
-                        mono.push(sum / channels as f32);
+                        mono_scratch.push(sum / channels as f32);
                     }
-                    push_resampled_mono(&ring_cb, &mono, sample_rate);
+                    push_resampled_mono(&ring_cb, &mono_scratch, sample_rate);
                 },
                 err_fn,
                 None,
@@ -736,15 +807,15 @@ fn mic_capture_loop(
                 &config,
                 move |data: &[u16], _| {
                     let frames = data.len() / channels;
-                    let mut mono = Vec::with_capacity(frames);
+                    mono_scratch.clear();
                     for f in 0..frames {
                         let mut sum = 0.0_f32;
                         for c in 0..channels {
                             sum += (data[f * channels + c] as f32 / 32768.0) - 1.0;
                         }
-                        mono.push(sum / channels as f32);
+                        mono_scratch.push(sum / channels as f32);
                     }
-                    push_resampled_mono(&ring_cb, &mono, sample_rate);
+                    push_resampled_mono(&ring_cb, &mono_scratch, sample_rate);
                 },
                 err_fn,
                 None,
@@ -826,18 +897,19 @@ fn desktop_loopback_loop(
         let ring_cb = desktop_ring.clone();
 
         let err_fn = |_err| {};
+        let mut st_scratch: Vec<(f32, f32)> = Vec::with_capacity(2048);
         let stream_res = match sample_fmt {
             SampleFormat::F32 => device.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
                     let frames = data.len() / channels;
-                    let mut st = Vec::with_capacity(frames);
+                    st_scratch.clear();
                     for f in 0..frames {
                         let l = data[f * channels];
                         let r = if channels >= 2 { data[f * channels + 1] } else { l };
-                        st.push((l, r));
+                        st_scratch.push((l, r));
                     }
-                    push_resampled_stereo(&ring_cb, &st, sample_rate);
+                    push_resampled_stereo(&ring_cb, &st_scratch, sample_rate);
                 },
                 err_fn,
                 None,
@@ -846,7 +918,7 @@ fn desktop_loopback_loop(
                 &config,
                 move |data: &[i16], _| {
                     let frames = data.len() / channels;
-                    let mut st = Vec::with_capacity(frames);
+                    st_scratch.clear();
                     for f in 0..frames {
                         let l = data[f * channels] as f32 / 32768.0;
                         let r = if channels >= 2 {
@@ -854,9 +926,9 @@ fn desktop_loopback_loop(
                         } else {
                             l
                         };
-                        st.push((l, r));
+                        st_scratch.push((l, r));
                     }
-                    push_resampled_stereo(&ring_cb, &st, sample_rate);
+                    push_resampled_stereo(&ring_cb, &st_scratch, sample_rate);
                 },
                 err_fn,
                 None,
@@ -865,7 +937,7 @@ fn desktop_loopback_loop(
                 &config,
                 move |data: &[u16], _| {
                     let frames = data.len() / channels;
-                    let mut st = Vec::with_capacity(frames);
+                    st_scratch.clear();
                     for f in 0..frames {
                         let l = (data[f * channels] as f32 / 32768.0) - 1.0;
                         let r = if channels >= 2 {
@@ -873,9 +945,9 @@ fn desktop_loopback_loop(
                         } else {
                             l
                         };
-                        st.push((l, r));
+                        st_scratch.push((l, r));
                     }
-                    push_resampled_stereo(&ring_cb, &st, sample_rate);
+                    push_resampled_stereo(&ring_cb, &st_scratch, sample_rate);
                 },
                 err_fn,
                 None,
@@ -994,17 +1066,51 @@ fn mic_monitor_loop(
     }
 }
 
-fn update_meter_state(prev: ChannelMeterState, l_buf: &[f32], r_buf: &[f32]) -> ChannelMeterState {
-    let rms_l_db = compute_rms_dbfs(l_buf);
-    let rms_r_db = compute_rms_dbfs(r_buf);
-    let cur_peak_l = compute_peak_dbfs(l_buf);
-    let cur_peak_r = compute_peak_dbfs(r_buf);
-    // Smooth peak-hold decay (~12 dB/sec = 0.12 dB per 10 ms frame)
+/// Silence floor threshold in dBFS below which low-level ADC hiss / digital noise
+/// is clamped cleanly to `-60 dB` (`0.0` linear) so idle meters stay completely flat.
+const SILENCE_FLOOR_DBFS: f32 = -54.0;
+
+fn remove_dc_offset(samples: &mut [f32]) {
+    if samples.is_empty() {
+        return;
+    }
+    let mean = samples.iter().copied().sum::<f32>() / samples.len() as f32;
+    if mean.abs() > 1e-6 {
+        for s in samples.iter_mut() {
+            *s -= mean;
+        }
+    }
+}
+
+fn update_meter_state(
+    prev: ChannelMeterState,
+    l_buf: &[f32],
+    r_buf: &[f32],
+    stream_active: bool,
+) -> ChannelMeterState {
+    if !stream_active {
+        return ChannelMeterState::default();
+    }
+    let raw_rms_l = compute_rms_dbfs(l_buf);
+    let raw_rms_r = compute_rms_dbfs(r_buf);
+    let raw_peak_l = compute_peak_dbfs(l_buf);
+    let raw_peak_r = compute_peak_dbfs(r_buf);
+
+    let l_silent = raw_rms_l <= SILENCE_FLOOR_DBFS && raw_peak_l <= SILENCE_FLOOR_DBFS + 4.0;
+    let r_silent = raw_rms_r <= SILENCE_FLOOR_DBFS && raw_peak_r <= SILENCE_FLOOR_DBFS + 4.0;
+
+    let rms_l_db = if l_silent { FLOOR_DBFS } else { raw_rms_l };
+    let rms_r_db = if r_silent { FLOOR_DBFS } else { raw_rms_r };
+    let cur_peak_l = if l_silent { FLOOR_DBFS } else { raw_peak_l };
+    let cur_peak_r = if r_silent { FLOOR_DBFS } else { raw_peak_r };
+
+    // Smooth peak-hold decay (~35 dB/sec = 0.35 dB per 10 ms frame) strictly down to FLOOR_DBFS (-60 dB)
     let peak_l_db = cur_peak_l.max((prev.peak_l_db - 0.35).max(FLOOR_DBFS));
     let peak_r_db = cur_peak_r.max((prev.peak_r_db - 0.35).max(FLOOR_DBFS));
     let rms_l_norm = dbfs_to_meter(rms_l_db);
     let rms_r_norm = dbfs_to_meter(rms_r_db);
     let peak_norm = dbfs_to_meter(peak_l_db.max(peak_r_db));
+    let has_signal = rms_l_norm > 0.0 || rms_r_norm > 0.0 || peak_norm > 0.0;
     ChannelMeterState {
         rms_l_db,
         rms_r_db,
@@ -1013,7 +1119,7 @@ fn update_meter_state(prev: ChannelMeterState, l_buf: &[f32], r_buf: &[f32]) -> 
         rms_l_norm,
         rms_r_norm,
         peak_norm,
-        has_signal: rms_l_db > -55.0 || rms_r_db > -55.0,
+        has_signal,
     }
 }
 
@@ -1052,39 +1158,68 @@ fn master_mixer_loop(
         // Snapshot control settings
         let ctrl = control.lock().unwrap().clone();
 
-        // 1. Pop 480 mono mic samples
+        // 1. Pop 480 mono mic samples (track whether real WASAPI audio arrived)
+        let mut mic_got_samples = false;
         {
             let mut q = mic_ring.lock().unwrap();
-            for s in &mut mic_frame {
-                *s = q.pop_front().unwrap_or(0.0);
+            if q.is_empty() {
+                mic_frame.fill(0.0);
+            } else {
+                mic_got_samples = true;
+                for s in &mut mic_frame {
+                    *s = q.pop_front().unwrap_or(0.0);
+                }
             }
+        }
+        if mic_got_samples {
+            remove_dc_offset(&mut mic_frame);
         }
 
         // 2. Pop 480 stereo desktop loopback samples
+        let mut desk_got_samples = false;
         {
             let mut q = desktop_ring.lock().unwrap();
-            for i in 0..AUDIO_FRAME_SAMPLES {
-                let (l, r) = q.pop_front().unwrap_or((0.0, 0.0));
-                desk_l[i] = l;
-                desk_r[i] = r;
+            if q.is_empty() {
+                desk_l.fill(0.0);
+                desk_r.fill(0.0);
+            } else {
+                desk_got_samples = true;
+                for i in 0..AUDIO_FRAME_SAMPLES {
+                    let (l, r) = q.pop_front().unwrap_or((0.0, 0.0));
+                    desk_l[i] = l;
+                    desk_r[i] = r;
+                }
             }
         }
 
         // 3. Pop 480 interleaved stereo soundboard/alert samples
+        let mut sb_got_samples = false;
         {
             let mut q = soundboard_queue.lock().unwrap();
-            for i in 0..AUDIO_FRAME_SAMPLES {
-                let l = q.pop_front().unwrap_or(0.0);
-                let r = q.pop_front().unwrap_or(0.0);
-                sb_interleaved[i * 2] = l;
-                sb_interleaved[i * 2 + 1] = r;
-                sb_l[i] = l;
-                sb_r[i] = r;
+            if q.is_empty() {
+                sb_interleaved.fill(0.0);
+                sb_l.fill(0.0);
+                sb_r.fill(0.0);
+            } else {
+                sb_got_samples = true;
+                for i in 0..AUDIO_FRAME_SAMPLES {
+                    let l = q.pop_front().unwrap_or(0.0);
+                    let r = q.pop_front().unwrap_or(0.0);
+                    sb_interleaved[i * 2] = l;
+                    sb_interleaved[i * 2 + 1] = r;
+                    sb_l[i] = l;
+                    sb_r[i] = r;
+                }
             }
         }
 
-        // 4. Run real Mic DSP (RNNoise AI Noise Cancel + Limiter + Auto-Ducking envelope)
-        let (_vad, duck_linear) = dsp.process_frame_480(&mut mic_frame, ctrl.dsp);
+        // 4. Run real Mic DSP only when live non-muted mic samples arrived (zero RNNoise residual on silence)
+        let (_vad, duck_linear) = if mic_got_samples && !ctrl.mic_muted {
+            dsp.process_frame_480(&mut mic_frame, ctrl.dsp)
+        } else {
+            mic_frame.fill(0.0);
+            (0.0, 1.0)
+        };
 
         // 5. Feed mic monitor output if enabled
         if ctrl.mic_monitor_enabled && !ctrl.mic_muted {
@@ -1121,42 +1256,56 @@ fn master_mixer_loop(
             desk_r_m[i] = (desk_r[i] * desk_g).clamp(-1.0, 1.0);
         }
 
-        // 7. Produce synchronized Live & VOD 48 kHz stereo s16le PCM frames
-        let mixed = mix_stereo_frame(
-            &mic_frame,
-            ctrl.mic_gain_pct,
-            ctrl.mic_muted,
-            ctrl.mic_vod,
-            &desk_l,
-            &desk_r,
-            ctrl.desktop_gain_pct,
-            ctrl.desktop_muted,
-            ctrl.desktop_vod,
-            &sb_interleaved,
-            ctrl.soundboard_gain_pct,
-            ctrl.soundboard_vod,
-            duck_linear,
-            ctrl.dsp.limiter_enabled,
-        );
+        // 7. Only allocate & serialize s16le PCM frames when FFmpeg stream/recording subscribers are active
+        let has_subs = !subscribers.lock().unwrap().is_empty();
+        let mixed = if has_subs {
+            Some(mix_stereo_frame(
+                &mic_frame,
+                ctrl.mic_gain_pct,
+                ctrl.mic_muted,
+                ctrl.mic_vod,
+                &desk_l,
+                &desk_r,
+                ctrl.desktop_gain_pct,
+                ctrl.desktop_muted,
+                ctrl.desktop_vod,
+                &sb_interleaved,
+                ctrl.soundboard_gain_pct,
+                ctrl.soundboard_vod,
+                duck_linear,
+                ctrl.dsp.limiter_enabled,
+            ))
+        } else {
+            None
+        };
 
         // 8. Update genuine real-time meters & 3-second Mic Check diagnostic
         let raw_mic_db = compute_peak_dbfs(&mic_frame);
         let raw_mic_rms = compute_rms_dbfs(&mic_frame);
         {
             let mut m = meters.lock().unwrap();
-            m.mic = update_meter_state(m.mic, &mic_metered, &mic_metered);
-            m.desktop = update_meter_state(m.desktop, &desk_l_m, &desk_r_m);
-            m.soundboard = update_meter_state(m.soundboard, &sb_l, &sb_r);
-            m.master.rms_l_db = mixed.live_rms_l_db;
-            m.master.rms_r_db = mixed.live_rms_r_db;
-            m.master.peak_l_db = mixed
-                .live_peak_db
-                .max((m.master.peak_l_db - 0.35).max(FLOOR_DBFS));
-            m.master.peak_r_db = m.master.peak_l_db;
+            let mic_live = m.diagnostic.mic_stream_active && !ctrl.mic_muted;
+            let desk_live = m.diagnostic.desktop_stream_active && !ctrl.desktop_muted;
+            m.mic = update_meter_state(m.mic, &mic_metered, &mic_metered, mic_live && mic_got_samples);
+            m.desktop = update_meter_state(m.desktop, &desk_l_m, &desk_r_m, desk_live && desk_got_samples);
+            m.soundboard = update_meter_state(m.soundboard, &sb_l, &sb_r, sb_got_samples);
+            if let Some(ref mx) = mixed {
+                m.master.rms_l_db = mx.live_rms_l_db;
+                m.master.rms_r_db = mx.live_rms_r_db;
+                m.master.peak_l_db = mx
+                    .live_peak_db
+                    .max((m.master.peak_l_db - 0.35).max(FLOOR_DBFS));
+                m.master.peak_r_db = m.master.peak_l_db;
+            } else {
+                m.master.rms_l_db = m.mic.rms_l_db.max(m.desktop.rms_l_db).max(m.soundboard.rms_l_db);
+                m.master.rms_r_db = m.mic.rms_r_db.max(m.desktop.rms_r_db).max(m.soundboard.rms_r_db);
+                m.master.peak_l_db = m.mic.peak_l_db.max(m.desktop.peak_l_db).max(m.soundboard.peak_l_db);
+                m.master.peak_r_db = m.mic.peak_r_db.max(m.desktop.peak_r_db).max(m.soundboard.peak_r_db);
+            }
             m.master.rms_l_norm = dbfs_to_meter(m.master.rms_l_db);
             m.master.rms_r_norm = dbfs_to_meter(m.master.rms_r_db);
-            m.master.peak_norm = dbfs_to_meter(m.master.peak_l_db);
-            m.master.has_signal = m.master.rms_l_db > -55.0 || m.master.rms_r_db > -55.0;
+            m.master.peak_norm = dbfs_to_meter(m.master.peak_l_db.max(m.master.peak_r_db));
+            m.master.has_signal = m.master.rms_l_norm > 0.0 || m.master.rms_r_norm > 0.0;
             m.duck_gain_linear = duck_linear;
 
             // Update diagnostic state
@@ -1198,7 +1347,7 @@ fn master_mixer_loop(
         }
 
         // 9. Broadcast synchronized PCM frames to all FFmpeg Named Pipe subscribers (non-blocking)
-        {
+        if let Some(mixed) = mixed {
             let mut subs = subscribers.lock().unwrap();
             subs.retain(|s| {
                 let data = if s.vod_mix {
@@ -1213,5 +1362,52 @@ fn master_mixer_loop(
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_and_idle_channels_report_zero_meter_level() {
+        let eng = RealAudioEngine::new_idle_for_test();
+
+        // Idle engine with no WASAPI capture active must report exact 0.0 (-60 dB) even at 150% gain
+        let mic = eng.strip_meter("mic", false, 150.0);
+        assert_eq!(mic.rms_l_norm, 0.0);
+        assert_eq!(mic.rms_r_norm, 0.0);
+        assert_eq!(mic.peak_norm, 0.0);
+        assert_eq!(mic.rms_l_db, FLOOR_DBFS);
+        assert!(!mic.has_signal);
+
+        let desk = eng.strip_meter("desktop", false, 150.0);
+        assert_eq!(desk.rms_l_norm, 0.0);
+        assert_eq!(desk.rms_r_norm, 0.0);
+        assert_eq!(desk.peak_norm, 0.0);
+        assert_eq!(desk.rms_l_db, FLOOR_DBFS);
+        assert!(!desk.has_signal);
+
+        // Even with stream_active=true, pure zero silence & sub-floor ADC hiss must stay strictly 0.0
+        let zeros = [0.0_f32; AUDIO_FRAME_SAMPLES];
+        let m_zero = update_meter_state(ChannelMeterState::default(), &zeros, &zeros, true);
+        assert_eq!(m_zero.rms_l_norm, 0.0);
+        assert_eq!(m_zero.rms_r_norm, 0.0);
+        assert_eq!(m_zero.peak_norm, 0.0);
+        assert_eq!(m_zero.rms_l_db, FLOOR_DBFS);
+        assert!(!m_zero.has_signal);
+
+        // Tiny -58 dB thermal noise must also stay flat at 0.0
+        let hiss = [0.001_f32; AUDIO_FRAME_SAMPLES];
+        let m_hiss = update_meter_state(ChannelMeterState::default(), &hiss, &hiss, true);
+        assert_eq!(m_hiss.rms_l_norm, 0.0);
+        assert_eq!(m_hiss.peak_norm, 0.0);
+        assert!(!m_hiss.has_signal);
+
+        // Real audible signal (-12 dB) must register genuinely > 0.0
+        let loud = [0.25_f32; AUDIO_FRAME_SAMPLES];
+        let m_loud = update_meter_state(ChannelMeterState::default(), &loud, &loud, true);
+        assert!(m_loud.rms_l_norm > 0.5);
+        assert!(m_loud.has_signal);
     }
 }

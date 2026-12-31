@@ -2,13 +2,15 @@
 //! Left 185px sidebar with 6 vertical tabs + cobalt indicator bar; Right strictly vertical cards.
 
 use crate::app::{SettingsTab, StreamOxApp};
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::*;
 use egui::{
     pos2, vec2, Align, Align2, Color32, Layout, Margin, Order, Rect, RichText, Sense, Stroke,
 };
 use streamox_core::{
-    AiProvider, AppThemePreset, CaptureBackend, ChatDockPosition, EncoderKind, GhostHudAccent,
+    AiProvider, AppThemePreset, BorderContrast, CaptureBackend, ChatDockPosition,
+    CustomThemeConfig, EncoderKind, GhostHudAccent,
     GhostHudCorner, GhostHudLayout, HeartRateSource, IngestServer, LayoutPreset, PanicShieldAction,
     PerformanceSleepTarget, Resolution, SceneTransitionKind, SidebarPosition, StreamDestination,
     StudioLayoutKind, ToolbarPosition, UiDensity, WorkspaceLayoutConfig, WorkspaceMode,
@@ -40,7 +42,8 @@ fn v_card(ui: &mut egui::Ui, width: f32, title: &str, body: impl FnOnce(&mut egu
     ui.add_space(10.0);
 }
 
-/// Renders a clean 2-column setting row: fixed 150px left label + full-width right control + optional helper text underneath.
+/// Renders a clean 2-column setting row: fixed 150px left label (right-aligned in OBS Yami mode)
+/// + full-width right control + optional helper text underneath.
 fn setting_row(
     ui: &mut egui::Ui,
     card_inner_w: f32,
@@ -48,16 +51,19 @@ fn setting_row(
     helper: Option<&str>,
     control: impl FnOnce(&mut egui::Ui, f32),
 ) {
+    let p = palette();
+    let is_yami = p.preset == AppThemePreset::Old;
     let ctrl_w = (card_inner_w - LABEL_W - 14.0).max(160.0);
+    let lbl_layout = if is_yami {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 24.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(RichText::new(label).size(12.5).color(TEXT_MUTED));
-            },
-        );
+        ui.allocate_ui_with_layout(vec2(LABEL_W, 24.0), lbl_layout, |ui| {
+            ui.label(RichText::new(label).size(12.5).color(p.text_muted));
+        });
         ui.allocate_ui_with_layout(
             vec2(ctrl_w, 24.0),
             Layout::top_down(Align::LEFT),
@@ -66,12 +72,28 @@ fn setting_row(
                 control(ui, ctrl_w);
                 if let Some(h) = helper {
                     ui.add_space(2.0);
-                    ui.label(RichText::new(h).size(11.0).color(TEXT_DIM));
+                    ui.label(RichText::new(h).size(11.0).color(p.text_dim));
                 }
             },
         );
     });
     ui.add_space(8.0);
+}
+
+fn settings_tab_obs_meta(t: SettingsTab, lang: streamox_core::AppLanguage) -> (Icon, &'static str) {
+    match t {
+        SettingsTab::Workspace => (Icon::SettingsGear, tr(lang, "tab_general")),
+        SettingsTab::Appearance => (Icon::ThemePalette, tr(lang, "tab_appearance")),
+        SettingsTab::Account => (Icon::IrlSignal, tr(lang, "tab_stream")),
+        SettingsTab::Performance => (Icon::Dashboard, tr(lang, "tab_output")),
+        SettingsTab::Audio => (Icon::Speaker, tr(lang, "tab_audio")),
+        SettingsTab::Video => (Icon::Monitor, tr(lang, "tab_video")),
+        SettingsTab::Overlays => (Icon::Studio, tr(lang, "tab_hotkeys")),
+        SettingsTab::GhostHud => (Icon::GhostHud, tr(lang, "tab_accessibility")),
+        SettingsTab::IrlMode => (Icon::MobileRemote, tr(lang, "irl_mode")),
+        SettingsTab::Moderators => (Icon::Bot, tr(lang, "tab_advanced")),
+        SettingsTab::AiMcp => (Icon::AiSparkle, "AI & MCP"),
+    }
 }
 
 pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
@@ -80,6 +102,7 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     }
 
     let mut save = false;
+    let mut apply_only = false;
     let mut cancel = false;
     let mut refresh_audio = false;
     let mut run_opt = false;
@@ -103,6 +126,8 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let mut import_obs = false;
     let mut trigger_sleep = false;
     let mut check_updates = false;
+    let mut open_update_modal = false;
+    let mut open_diagnostics = false;
     let mut run_mic_test = false;
     let mut copy_mcp_cfg = false;
     let mut undo_ai_change = false;
@@ -110,8 +135,7 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let emote_count = app.emotes.catalog.len();
     let tts_voices = app.tts_voices.lock().unwrap().clone();
     let portable_mode = app.portable_mode;
-    let update_status = app.update_status.lock().unwrap().clone();
-    let update_checking = app.update_checking;
+    let update_state = app.updater.snapshot();
     let scene_list: Vec<(String, String)> = app
         .scenes
         .scenes
@@ -179,18 +203,26 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         .fixed_size(vec2(modal_w, modal_h))
         .frame(win_frame)
         .show(ctx, |ui| {
+            let lang = app.draft.as_ref().map(|d| d.language).unwrap_or(app.config.language);
+            let is_yami = p.preset == AppThemePreset::Old;
+
             // ---- HEADER BAR (46px) ----
             egui::TopBottomPanel::top("set_modal_header")
-                .exact_height(46.0)
-                .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(16, 0)))
+                .exact_height(if is_yami { 38.0 } else { 46.0 })
+                .frame(egui::Frame::new().fill(if is_yami { bar_bg(&p) } else { p.bg_elevated }).inner_margin(Margin::symmetric(16, 0)))
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(bold("Settings", 15.5, p.text_primary));
+                        ui.label(bold(tr(lang, "settings"), if is_yami { 14.0 } else { 15.5 }, p.text_primary));
                         ui.add_space(6.0);
-                        ui.label(RichText::new(tab.label()).size(12.0).color(p.text_dim));
+                        let sub_lbl = if is_yami {
+                            settings_tab_obs_meta(tab, lang).1
+                        } else {
+                            tab.label()
+                        };
+                        ui.label(RichText::new(sub_lbl).size(12.0).color(p.text_dim));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icons::icon_button_tinted(ui, Icon::CloseX, 24.0, p.text_muted, p.text_primary, "Close Settings (Esc)").clicked() {
+                            if icons::icon_button_tinted(ui, Icon::CloseX, 24.0, p.text_muted, p.text_primary, tr(lang, "close")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -201,39 +233,87 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
 
             // ---- PINNED FOOTER BAR (50px) ----
             egui::TopBottomPanel::bottom("set_modal_footer")
-                .exact_height(50.0)
-                .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(16, 0)))
+                .exact_height(if is_yami { 44.0 } else { 50.0 })
+                .frame(egui::Frame::new().fill(if is_yami { bar_bg(&p) } else { p.bg_elevated }).inner_margin(Margin::symmetric(16, 0)))
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {
                     let r = ui.max_rect();
                     ui.painter().hline((r.left() - 16.0)..=(r.right() + 16.0), r.top() + 0.5, Stroke::new(p.border_w, p.border));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(RichText::new("Persisted locally to config.toml (git-ignored)").size(11.0).color(p.text_dim));
+                        if !is_yami {
+                            ui.label(RichText::new("Persisted locally to config.toml (git-ignored)").size(11.0).color(p.text_dim));
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if cta_button(ui, "Save & Apply", ACCENT, ACCENT_TEXT, vec2(116.0, 30.0)).clicked() {
-                                save = true;
-                            }
-                            if ghost_button(ui, "Cancel", false).clicked() {
-                                cancel = true;
+                            if is_yami {
+                                // Exact OBS 32 bottom-right button order: [OK] [Cancel] [Apply]
+                                if ui
+                                    .add(
+                                        egui::Button::new(bold(tr(lang, "apply"), 12.0, p.text_primary))
+                                            .fill(p.bg_surface)
+                                            .stroke(Stroke::new(1.0_f32, p.border_hover))
+                                            .corner_radius(p.ctrl_radius)
+                                            .min_size(vec2(78.0, 26.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    apply_only = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(bold(tr(lang, "settings_cancel"), 12.0, p.text_primary))
+                                            .fill(p.bg_surface)
+                                            .stroke(Stroke::new(1.0_f32, p.border_hover))
+                                            .corner_radius(p.ctrl_radius)
+                                            .min_size(vec2(78.0, 26.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    cancel = true;
+                                }
+                                if cta_button(ui, tr(lang, "ok"), ACCENT, ACCENT_TEXT, vec2(78.0, 26.0)).clicked() {
+                                    save = true;
+                                }
+                            } else {
+                                if cta_button(ui, tr(lang, "settings_save"), ACCENT, ACCENT_TEXT, vec2(116.0, 30.0)).clicked() {
+                                    save = true;
+                                }
+                                if ghost_button(ui, tr(lang, "settings_cancel"), false).clicked() {
+                                    cancel = true;
+                                }
                             }
                         });
                     });
                 });
 
-            // ---- LEFT NAVIGATION SIDEBAR (185px fixed width, subtle accent left bar) ----
+            // ---- LEFT NAVIGATION SIDEBAR (185px fixed width) ----
+            let yami_tab_order = [
+                SettingsTab::Workspace,
+                SettingsTab::Appearance,
+                SettingsTab::Account,
+                SettingsTab::Performance,
+                SettingsTab::Audio,
+                SettingsTab::Video,
+                SettingsTab::Overlays,
+                SettingsTab::GhostHud,
+                SettingsTab::Moderators,
+                SettingsTab::IrlMode,
+                SettingsTab::AiMcp,
+            ];
+            let tabs_list = if is_yami { yami_tab_order } else { SettingsTab::all() };
+
             egui::SidePanel::left("set_modal_sidebar")
                 .exact_width(SIDEBAR_W)
                 .resizable(false)
-                .frame(egui::Frame::new().fill(p.bg_base).inner_margin(Margin::symmetric(8, 12)))
+                .frame(egui::Frame::new().fill(p.bg_base).inner_margin(Margin::symmetric(8, 10)))
                 .show_separator_line(true)
                 .show_inside(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    for t in SettingsTab::all() {
+                    for t in tabs_list {
                         let active = tab == t;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                         let fill = if active {
-                            p.bg_surface
+                            if is_yami { p.accent } else { p.bg_surface }
                         } else if resp.hovered() {
                             p.bg_row_hover
                         } else {
@@ -241,20 +321,38 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                         };
                         let painter = ui.painter();
                         painter.rect_filled(rect, p.ctrl_radius, fill);
-                        if active {
+                        if active && !is_yami {
                             let bar = Rect::from_min_size(
                                 pos2(rect.left(), rect.top() + 6.0),
                                 vec2(3.0, rect.height() - 12.0),
                             );
                             painter.rect_filled(bar, p.ctrl_radius, p.accent);
                         }
-                        painter.text(
-                            pos2(rect.left() + 12.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            t.label(),
-                            bold_font(12.5),
-                            if active || resp.hovered() { p.text_primary } else { p.text_muted },
-                        );
+                        if is_yami {
+                            let (icon, lbl) = settings_tab_obs_meta(t, lang);
+                            let fg = if active { Color32::WHITE } else if resp.hovered() { p.text_primary } else { p.text_muted };
+                            icons::paint_icon(
+                                painter,
+                                Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(14.0, 14.0)),
+                                icon,
+                                fg,
+                            );
+                            painter.text(
+                                pos2(rect.left() + 28.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                lbl,
+                                bold_font(12.0),
+                                fg,
+                            );
+                        } else {
+                            painter.text(
+                                pos2(rect.left() + 12.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                t.label(),
+                                bold_font(12.5),
+                                if active || resp.hovered() { p.text_primary } else { p.text_muted },
+                            );
+                        }
                         if resp.clicked() {
                             tab = t;
                         }
@@ -358,16 +456,24 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                         );
                                     }
                                     SettingsTab::Workspace => {
+                                        let mut lang_live_changed = false;
                                         tab_workspace(
                                             ui,
                                             content_w,
                                             d,
+                                            &mut app.lang_search_query,
+                                            &mut lang_live_changed,
                                             &mut open_ext_folder,
                                             portable_mode,
-                                            update_checking,
-                                            update_status.as_ref(),
+                                            &update_state,
                                             &mut check_updates,
+                                            &mut open_update_modal,
+                                            &mut open_diagnostics,
                                         );
+                                        if lang_live_changed {
+                                            app.config.language = d.language;
+                                            app.save_config_quiet();
+                                        }
                                     }
                                 }
                             });
@@ -459,7 +565,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         app.toggle_perf_sleep();
     }
     if check_updates {
-        app.check_for_updates();
+        app.check_for_updates_interactive(true);
+    }
+    if open_update_modal {
+        app.updater.modal_open = true;
+    }
+    if open_diagnostics {
+        app.draft = None;
+        app.open_diagnostics();
     }
     if restart_eventsub {
         app.restart_eventsub();
@@ -488,8 +601,12 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         }
     }
 
-    if save {
-        let d = app.draft.take().unwrap();
+    if save || apply_only {
+        let d = if save {
+            app.draft.take().unwrap()
+        } else {
+            app.draft.clone().unwrap()
+        };
         let twitch_changed = d.twitch_channel != app.config.twitch_channel
             || d.twitch_username != app.config.twitch_username
             || d.twitch_oauth_token != app.config.twitch_oauth_token;
@@ -869,48 +986,88 @@ fn tab_video(
         }
     });
 
-    v_card(ui, w, "ENCODING & OUTPUT", |ui, iw| {
-        setting_row(ui, iw, "Resolution", None, |ui, _| {
-            ui.horizontal(|ui| {
-                for r in Resolution::all() {
-                    if tool_button(ui, r.label(), d.resolution == r).clicked() {
-                        d.resolution = r;
+    v_card(ui, w, "ENCODING & OUTPUT (8K UHD DOWN TO 360P SD)", |ui, iw| {
+        let res_hint = if d.resolution == Resolution::P4320 {
+            Some("8K UHD: Auto-selects HEVC/AV1 for Local Recording & YouTube. Twitch/Kick cap streaming at 1080p/1440p.")
+        } else if d.resolution == Resolution::P2160 {
+            Some("4K UHD: Supported on YouTube Live & Local Recording. Twitch/Kick cap streaming at 1080p/1440p.")
+        } else {
+            None
+        };
+        setting_row(ui, iw, "Output Resolution", res_hint, |ui, cw| {
+            egui::ComboBox::from_id_salt("set_res_8k")
+                .selected_text(d.resolution.label())
+                .width(cw.min(260.0))
+                .show_ui(ui, |ui| {
+                    for r in Resolution::all() {
+                        if ui.selectable_value(&mut d.resolution, r, r.label()).changed() {
+                            d.bitrate_kbps = r.recommended_bitrate_kbps(d.fps, false);
+                            if r == Resolution::P4320 && d.video_codec == streamox_core::VideoCodec::H264 {
+                                d.video_codec = streamox_core::VideoCodec::Hevc;
+                            }
+                        }
                     }
-                }
-            });
+                });
         });
-        setting_row(ui, iw, "Frame rate", None, |ui, _| {
-            ui.horizontal(|ui| {
-                for fps in [60u32, 30u32] {
-                    if tool_button(ui, &format!("{fps} FPS"), d.fps == fps).clicked() {
-                        d.fps = fps;
+        setting_row(
+            ui,
+            iw,
+            "Frame rate (FPS)",
+            Some("Local recording supports up to 120 FPS; streaming defaults to 60 FPS."),
+            |ui, _| {
+                ui.horizontal_wrapped(|ui| {
+                    for fps in [24u32, 30, 48, 60, 120] {
+                        if tool_button(ui, &format!("{fps} FPS"), d.fps == fps).clicked() {
+                            d.fps = fps;
+                            d.bitrate_kbps = d.resolution.recommended_bitrate_kbps(fps, false);
+                        }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
         setting_row(ui, iw, "Hardware encoder", Some(d.encoder.description()), |ui, cw| {
             egui::ComboBox::from_id_salt("set_enc")
                 .selected_text(d.encoder.label())
-                .width(cw.min(240.0))
+                .width(cw.min(260.0))
                 .show_ui(ui, |ui| {
                     for e in EncoderKind::all() {
                         ui.selectable_value(&mut d.encoder, e, e.label());
                     }
                 });
         });
-        let br_hint = if d.bitrate_kbps > 6000 {
-            Some("Twitch recommends 6000 kbps max for non-partners.")
+        setting_row(
+            ui,
+            iw,
+            "Video Codec",
+            Some("H.264 for Twitch/Kick; HEVC (H.265) or AV1 for 4K/8K Local Recording & YouTube."),
+            |ui, cw| {
+                egui::ComboBox::from_id_salt("set_vcodec")
+                    .selected_text(d.video_codec.label())
+                    .width(cw.min(260.0))
+                    .show_ui(ui, |ui| {
+                        for vc in streamox_core::VideoCodec::all() {
+                            ui.selectable_value(&mut d.video_codec, vc, vc.label());
+                        }
+                    });
+            },
+        );
+        let suggested_stream = d.resolution.recommended_bitrate_kbps(d.fps, false);
+        let suggested_rec = d.resolution.recommended_bitrate_kbps(d.fps, true);
+        let br_hint = if d.bitrate_kbps > 6000 && d.streams_to_twitch() {
+            Some("Twitch caps non-partners near 6000 kbps; YouTube & Local Recording support 20,000–65,000+ kbps.")
         } else {
             None
         };
         setting_row(ui, iw, "Bitrate (kbps)", br_hint, |ui, _| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut d.bitrate_kbps, 2500..=8000));
-                if tool_button(ui, "4500", d.bitrate_kbps == 4500).clicked() {
-                    d.bitrate_kbps = 4500;
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut d.bitrate_kbps, 800..=80_000).logarithmic(true));
+                if tool_button(ui, &format!("Auto ({suggested_stream})"), d.bitrate_kbps == suggested_stream).clicked() {
+                    d.bitrate_kbps = suggested_stream;
                 }
-                if tool_button(ui, "6000", d.bitrate_kbps == 6000).clicked() {
-                    d.bitrate_kbps = 6000;
+                if suggested_rec != suggested_stream
+                    && tool_button(ui, &format!("Rec ({suggested_rec})"), d.bitrate_kbps == suggested_rec).clicked()
+                {
+                    d.bitrate_kbps = suggested_rec;
                 }
             });
         });
@@ -1487,7 +1644,27 @@ fn tab_appearance_and_layout(ui: &mut egui::Ui, w: f32, d: &mut streamox_core::A
             },
         );
 
-        if d.theme_preset == AppThemePreset::Custom {
+        let lang = d.language;
+        if d.theme_preset != AppThemePreset::Custom {
+            setting_row(
+                ui,
+                iw,
+                tr(lang, "customize_ui"),
+                Some("Copy the active preset into the live Custom UI Theme Editor to customize every color, radius, border, and font scale."),
+                |ui, _| {
+                    if cta_button(ui, tr(lang, "customize_ui"), ACCENT, ACCENT_TEXT, vec2(148.0, 26.0)).clicked() {
+                        d.custom_theme = CustomThemeConfig::from_preset(d.theme_preset);
+                        d.theme_preset = AppThemePreset::Custom;
+                        theme_changed = true;
+                    }
+                },
+            );
+        }
+    });
+
+    if d.theme_preset == AppThemePreset::Custom {
+        let lang = d.language;
+        v_card(ui, w, "CUSTOM UI THEME EDITOR (LIVE PREVIEW)", |ui, iw| {
             setting_row(ui, iw, "Base studio layout", Some("Combine any theme's structural layout with your custom colors."), |ui, _| {
                 ui.horizontal_wrapped(|ui| {
                     for lk in StudioLayoutKind::all() {
@@ -1497,29 +1674,50 @@ fn tab_appearance_and_layout(ui: &mut egui::Ui, w: f32, d: &mut streamox_core::A
                     }
                 });
             });
-            setting_row(ui, iw, "Background", None, |ui, _| {
-                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.bg_base, BG_BASE);
-            });
-            setting_row(ui, iw, "Panel surface", None, |ui, _| {
-                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.bg_panel, BG_ELEVATED);
-            });
-            setting_row(ui, iw, "Primary accent", None, |ui, _| {
+            setting_row(ui, iw, "Accent Color", Some("Buttons, active selection, mixer tags & active borders."), |ui, _| {
                 theme_changed |= color_hex_picker(ui, &mut d.custom_theme.accent, ACCENT);
             });
-            setting_row(ui, iw, "Text color", None, |ui, _| {
+            setting_row(ui, iw, "Canvas Well Background", None, |ui, _| {
+                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.bg_base, BG_BASE);
+            });
+            setting_row(ui, iw, "Dock / Panel Surface", None, |ui, _| {
+                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.bg_panel, BG_ELEVATED);
+            });
+            setting_row(ui, iw, "Header & Top/Status Bar", None, |ui, _| {
+                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.bg_bar, BG_BAR);
+            });
+            setting_row(ui, iw, "Primary Text", None, |ui, _| {
                 theme_changed |= color_hex_picker(ui, &mut d.custom_theme.text_primary, TEXT_PRIMARY);
             });
-            setting_row(ui, iw, "Corner rounding", None, |ui, _| {
+            setting_row(ui, iw, "Muted Text", None, |ui, _| {
+                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.text_muted, TEXT_MUTED);
+            });
+            setting_row(ui, iw, "Border / Hairline", None, |ui, _| {
+                theme_changed |= color_hex_picker(ui, &mut d.custom_theme.border_color, BORDER);
+            });
+            setting_row(ui, iw, "Corner Radius", Some("0 px sharp -> 10 px rounded."), |ui, _| {
                 theme_changed |= ui
-                    .add(egui::Slider::new(&mut d.custom_theme.corner_radius, 0..=12).suffix(" px"))
+                    .add(egui::Slider::new(&mut d.custom_theme.corner_radius, 0..=10).suffix(" px"))
                     .changed();
             });
-            setting_row(ui, iw, "Border thickness", None, |ui, _| {
-                theme_changed |= ui
-                    .add(egui::Slider::new(&mut d.custom_theme.border_thickness, 1.0..=2.0).suffix(" px"))
-                    .changed();
+            setting_row(ui, iw, "UI Font Scale", Some("Scale typography cleanly across all docks & dialogs (85% - 125%)."), |ui, _| {
+                let mut pct = (d.custom_theme.font_scale * 100.0).round() as u32;
+                if ui.add(egui::Slider::new(&mut pct, 85..=125).suffix("%")).changed() {
+                    d.custom_theme.font_scale = (pct as f32 / 100.0).clamp(0.85, 1.25);
+                    theme_changed = true;
+                }
             });
-            setting_row(ui, iw, "UI scale / density", None, |ui, _| {
+            setting_row(ui, iw, "Border Contrast", None, |ui, _| {
+                ui.horizontal(|ui| {
+                    for bc in BorderContrast::all() {
+                        if tool_button(ui, bc.label(), d.custom_theme.border_contrast == bc).clicked() {
+                            d.custom_theme.border_contrast = bc;
+                            theme_changed = true;
+                        }
+                    }
+                });
+            });
+            setting_row(ui, iw, "UI Density", None, |ui, _| {
                 ui.horizontal(|ui| {
                     for den in UiDensity::all() {
                         if tool_button(ui, den.label(), d.custom_theme.density == den).clicked() {
@@ -1529,8 +1727,46 @@ fn tab_appearance_and_layout(ui: &mut egui::Ui, w: f32, d: &mut streamox_core::A
                     }
                 });
             });
-        }
-    });
+            setting_row(
+                ui,
+                iw,
+                "Share & Reset",
+                Some("Export/import lightweight .soxtheme JSON files or reset back to preset defaults."),
+                |ui, _| {
+                    ui.horizontal_wrapped(|ui| {
+                        if tool_button(ui, tr(lang, "export_theme"), false).clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_file_name("my_streamox_theme.soxtheme")
+                                .add_filter("StreamOx Theme", &["soxtheme", "json"])
+                                .save_file()
+                            {
+                                if let Ok(json) = d.custom_theme.to_soxtheme_json() {
+                                    let _ = std::fs::write(path, json);
+                                }
+                            }
+                        }
+                        if tool_button(ui, tr(lang, "import_theme"), false).clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("StreamOx Theme", &["soxtheme", "json"])
+                                .pick_file()
+                            {
+                                if let Ok(raw) = std::fs::read_to_string(path) {
+                                    if let Ok(loaded) = CustomThemeConfig::from_soxtheme_json(&raw) {
+                                        d.custom_theme = loaded;
+                                        theme_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if ghost_button(ui, tr(lang, "reset_theme"), false).clicked() {
+                            d.custom_theme = CustomThemeConfig::from_preset(AppThemePreset::Old);
+                            theme_changed = true;
+                        }
+                    });
+                },
+            );
+        });
+    }
 
     v_card(ui, w, "WORKSPACE LAYOUT PRESETS", |ui, iw| {
         setting_row(ui, iw, "Quick presets", Some("Instantly moves Chat, Scenes/Layers Sidebar & Stage Toolbar."), |ui, _| {
@@ -1696,12 +1932,48 @@ fn tab_performance(
     d: &mut streamox_core::AppConfig,
     trigger_sleep: &mut bool,
 ) {
+    v_card(ui, w, "UI PREVIEW & RESOURCE OPTIMIZATION", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "Performance Mode",
+            Some("Disables live canvas preview rendering while keeping Stream, Recording, Audio & Chat running at full speed."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.performance_mode);
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "UI Preview FPS Cap",
+            Some("Decouples in-app preview texture upload rate from your 60 FPS stream/recording output."),
+            |ui, _| {
+                ui.horizontal(|ui| {
+                    for fps in [15u32, 30, 60] {
+                        if tool_button(ui, &format!("{fps} FPS"), d.preview_fps == fps).clicked() {
+                            d.preview_fps = fps;
+                        }
+                    }
+                });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Auto-Pause When Minimized",
+            Some("Automatically suspends preview texture uploads & VU-meter repaints when StreamOx is minimized (~0% UI CPU/GPU while gaming)."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.auto_pause_minimized);
+            },
+        );
+    });
+
     v_card(ui, w, "PERFORMANCE SLEEP MODE (ECO / MAX GAME FPS)", |ui, iw| {
         setting_row(
             ui,
             iw,
             "Sleep companion",
-            Some("Suspends main Studio UI, 16:9 stage preview & 60 FPS animations while keeping the stream encoder running."),
+            Some("Suspends main Studio UI, 16:9 stage preview & animations while keeping the stream encoder running."),
             |ui, _| {
                 ui.vertical(|ui| {
                     for tgt in PerformanceSleepTarget::all() {
@@ -1897,11 +2169,14 @@ fn tab_workspace(
     ui: &mut egui::Ui,
     w: f32,
     d: &mut streamox_core::AppConfig,
+    lang_search: &mut String,
+    lang_live_changed: &mut bool,
     open_ext_folder: &mut bool,
     portable_mode: bool,
-    update_checking: bool,
-    update_status: Option<&(String, String)>,
+    update_state: &crate::updater::UpdateState,
     check_updates: &mut bool,
+    open_update_modal: &mut bool,
+    open_diagnostics: &mut bool,
 ) {
     v_card(ui, w, "ABOUT, OWNERSHIP & LICENSE", |ui, iw| {
         let p = palette();
@@ -1943,19 +2218,57 @@ fn tab_workspace(
         );
     });
 
-    v_card(ui, w, "LANGUAGE & LOCALIZATION (EN / SK / CZ)", |ui, iw| {
+    v_card(ui, w, "LANGUAGE & LOCALIZATION (26 LANGUAGES)", |ui, iw| {
+        let cur_lang = d.language;
         setting_row(
             ui,
             iw,
-            "Interface language",
-            Some("Instantly translates core navigation, Top Bar, Studio Mode, Add Source modal, Mixer & Easy Mode."),
-            |ui, _| {
-                ui.horizontal(|ui| {
-                    for lang in streamox_core::AppLanguage::all() {
-                        if tool_button(ui, lang.label(), d.language == lang).clicked() {
-                            d.language = lang;
-                        }
+            crate::i18n::t(cur_lang, crate::i18n::TextKey::InterfaceLanguage),
+            Some("Auto-detected from Windows on first launch. Updates the entire studio instantaneously without restarting."),
+            |ui, fw| {
+                ui.vertical(|ui| {
+                    let picker_id = ui.make_persistent_id("settings_lang_26_picker");
+                    let resp = icons::dropdown_button(ui, &d.language.display_label(), 28.0, false, false);
+                    let _ = fw;
+                    if resp.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(picker_id));
                     }
+                    egui::popup_below_widget(
+                        ui,
+                        picker_id,
+                        &resp,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_min_width(270.0);
+                            ui.add(
+                                egui::TextEdit::singleline(lang_search)
+                                    .desired_width(256.0)
+                                    .hint_text(crate::i18n::t(cur_lang, crate::i18n::TextKey::SearchLanguage)),
+                            );
+                            ui.add_space(4.0);
+                            let q = lang_search.trim().to_lowercase();
+                            egui::ScrollArea::vertical()
+                                .id_salt("lang_26_scroll")
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    for lang in streamox_core::AppLanguage::all() {
+                                        let disp = lang.display_label();
+                                        if !q.is_empty()
+                                            && !disp.to_lowercase().contains(&q)
+                                            && !lang.iso_code().contains(&q)
+                                        {
+                                            continue;
+                                        }
+                                        if ui.selectable_label(d.language == lang, &disp).clicked() {
+                                            d.language = lang;
+                                            *lang_live_changed = true;
+                                            lang_search.clear();
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                    }
+                                });
+                        },
+                    );
                 });
             },
         );
@@ -2028,20 +2341,49 @@ fn tab_workspace(
         setting_row(ui, iw, "Updates", None, |ui, _| {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut d.check_updates_on_startup, "Check on startup");
-                if update_checking {
-                    ui.label(bold("Checking...", 12.0, AMBER));
-                } else if tool_button(ui, "Check for Updates", false).clicked() {
-                    *check_updates = true;
-                }
-                if let Some((tag, url)) = update_status {
-                    if tag == "up_to_date" {
+                match update_state {
+                    crate::updater::UpdateState::Checking => {
+                        ui.label(bold("Checking...", 12.0, AMBER));
+                    }
+                    crate::updater::UpdateState::Downloading { tag, status } => {
+                        ui.label(bold(&format!("Updating {tag}: {status}"), 11.5, AMBER));
+                    }
+                    crate::updater::UpdateState::Available(info) => {
+                        if cta_button(ui, &format!("Install {}...", info.tag), ACCENT, ACCENT_TEXT, vec2(126.0, 24.0)).clicked() {
+                            *open_update_modal = true;
+                        }
+                    }
+                    crate::updater::UpdateState::UpToDate => {
+                        if tool_button(ui, "Check for Updates", false).clicked() {
+                            *check_updates = true;
+                        }
                         ui.label(RichText::new(format!("Up to date (v{})", env!("CARGO_PKG_VERSION"))).size(11.5).color(EMERALD));
-                    } else {
-                        ui.hyperlink_to(format!("New release {tag} -> Download"), url);
+                    }
+                    crate::updater::UpdateState::Error(e) => {
+                        if tool_button(ui, "Check for Updates", false).clicked() {
+                            *check_updates = true;
+                        }
+                        ui.label(RichText::new(e).size(11.0).color(LIVE_RED));
+                    }
+                    crate::updater::UpdateState::Idle | crate::updater::UpdateState::ReadyToRestart { .. } => {
+                        if tool_button(ui, "Check for Updates", false).clicked() {
+                            *check_updates = true;
+                        }
                     }
                 }
             });
         });
+        setting_row(
+            ui,
+            iw,
+            "System Self-Test",
+            Some("Check FFmpeg, GPU encoders, WASAPI audio, disk space, permissions, and run a 2s recording smoke test."),
+            |ui, _| {
+                if tool_button(ui, "Run System & Stream Self-Test...", false).clicked() {
+                    *open_diagnostics = true;
+                }
+            },
+        );
     });
 
     v_card(ui, w, "CHROME / EDGE ADDON (MANIFEST V3)", |ui, iw| {

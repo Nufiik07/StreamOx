@@ -108,6 +108,20 @@ impl MarketplaceRegistry {
             registry_name: "StreamOx Official Free Registry (Offline Built-in)".into(),
             packs: vec![
                 MarketplacePack {
+                    id: "pack-broadcast-pro".into(),
+                    name: "StreamOx Pro Broadcast Starter".into(),
+                    author: "StreamOx Studio".into(),
+                    description: "Complete 4-scene broadcast package: Starting Soon (live 05:00 countdown + socials), Be Right Back, Stream Ending, and Gameplay + Webcam Frame with 1-click Pack Color Sync.".into(),
+                    category: PackCategory::GamingFps,
+                    tags: vec!["4 Scenes".into(), "Countdown".into(), "Color Sync".into()],
+                    overlay_theme: "esports_sharp".into(),
+                    preview_colors: ["#0A0D14".into(), "#141824".into(), "#2A52BE".into(), "#60A5FA".into()],
+                    scene_count: 4,
+                    widget_summary: "Starting Soon + BRB + Stream Ending + Gameplay+Cam · Timer, Chat, Goal, Alerts".into(),
+                    free: true,
+                    download_url: String::new(),
+                },
+                MarketplacePack {
                     id: "pack-valorant-tac".into(),
                     name: "Valorant Tactical HUD".into(),
                     author: "@kestrel_ui".into(),
@@ -281,7 +295,8 @@ mod tests {
     #[test]
     fn marketplace_catalog_json_roundtrip() {
         let reg = MarketplaceRegistry::builtin_catalog();
-        assert_eq!(reg.packs.len(), 8);
+        assert_eq!(reg.packs.len(), 9);
+        assert_eq!(reg.packs[0].id, "pack-broadcast-pro");
         assert!(reg.packs.iter().all(|p| p.free));
         assert!(reg.designers.len() >= 4);
         let raw = serde_json::to_string_pretty(&reg).unwrap();

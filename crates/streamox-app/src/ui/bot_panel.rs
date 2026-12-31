@@ -10,7 +10,7 @@ use egui::{vec2, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke}
 use streamox_bot::{
     AutoModAction, CustomCommand, LoyaltyStore, RankTier, RoleLevel, SmartTimer, TemplateContext,
 };
-use streamox_core::tr;
+use crate::i18n::tr;
 
 pub fn show_giveaway_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();

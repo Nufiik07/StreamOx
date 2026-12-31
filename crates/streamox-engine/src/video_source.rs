@@ -3,7 +3,7 @@
 //! start/end trim seconds, and single-slot bounded RGBA output (zero RAM leaks!).
 
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncReadExt;
 
@@ -75,7 +75,9 @@ pub fn build_video_decode_args(spec: &VideoDecodeSpec) -> Vec<String> {
 pub struct VideoSourcePlayer {
     active_spec: Arc<Mutex<Option<VideoDecodeSpec>>>,
     running: Arc<AtomicBool>,
+    pid: Arc<AtomicU32>,
     latest: Arc<Mutex<Option<VideoLayerFrame>>>,
+    recycle: Arc<Mutex<Option<Vec<u8>>>>,
     seq: Arc<AtomicU64>,
 }
 
@@ -84,13 +86,28 @@ impl VideoSourcePlayer {
         Self {
             active_spec: Arc::new(Mutex::new(None)),
             running: Arc::new(AtomicBool::new(false)),
+            pid: Arc::new(AtomicU32::new(0)),
             latest: Arc::new(Mutex::new(None)),
+            recycle: Arc::new(Mutex::new(None)),
             seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
     pub fn latest_frame(&self) -> Option<VideoLayerFrame> {
         self.latest.lock().unwrap().clone()
+    }
+
+    /// Takes the latest decoded frame with ZERO cloning (return its `rgba` via `recycle_buffer`).
+    pub fn take_latest_frame(&self) -> Option<VideoLayerFrame> {
+        self.latest.lock().unwrap().take()
+    }
+
+    pub fn recycle_buffer(&self, buf: Vec<u8>) {
+        if self.running.load(Ordering::Relaxed)
+            && buf.capacity() >= (VIDEO_LAYER_W * VIDEO_LAYER_H * 4) as usize
+        {
+            *self.recycle.lock().unwrap() = Some(buf);
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -101,6 +118,20 @@ impl VideoSourcePlayer {
         self.running.store(false, Ordering::SeqCst);
         *self.active_spec.lock().unwrap() = None;
         *self.latest.lock().unwrap() = None;
+        *self.recycle.lock().unwrap() = None;
+        let pid = self.pid.swap(0, Ordering::SeqCst);
+        if pid != 0 {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
     }
 
     pub fn ensure_playing(&self, spec: &VideoDecodeSpec) {
@@ -123,7 +154,9 @@ impl VideoSourcePlayer {
         let target_spec = spec.clone();
         let active_spec = self.active_spec.clone();
         let running = self.running.clone();
+        let pid_slot = self.pid.clone();
         let latest = self.latest.clone();
+        let recycle = self.recycle.clone();
         let seq = self.seq.clone();
 
         tokio::spawn(async move {
@@ -141,30 +174,49 @@ impl VideoSourcePlayer {
                 running.store(false, Ordering::SeqCst);
                 return;
             };
+            pid_slot.store(child.id().unwrap_or(0), Ordering::SeqCst);
             let Some(mut stdout) = child.stdout.take() else {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                pid_slot.store(0, Ordering::SeqCst);
                 running.store(false, Ordering::SeqCst);
                 return;
             };
-            let mut buf = vec![0u8; FRAME_BYTES];
             while running.load(Ordering::SeqCst)
                 && active_spec.lock().unwrap().as_ref() == Some(&target_spec)
             {
+                let mut buf = recycle.lock().unwrap().take().unwrap_or_else(|| vec![0u8; FRAME_BYTES]);
+                if buf.len() != FRAME_BYTES {
+                    buf.resize(FRAME_BYTES, 0);
+                }
                 match stdout.read_exact(&mut buf).await {
                     Ok(_) => {
                         let s = seq.fetch_add(1, Ordering::SeqCst) + 1;
-                        *latest.lock().unwrap() = Some(VideoLayerFrame {
+                        let old = latest.lock().unwrap().replace(VideoLayerFrame {
                             width: VIDEO_LAYER_W,
                             height: VIDEO_LAYER_H,
-                            rgba: buf.clone(),
+                            rgba: buf,
                             seq: s,
                         });
+                        if let Some(prev) = old {
+                            *recycle.lock().unwrap() = Some(prev.rgba);
+                        }
                     }
                     Err(_) => break,
                 }
             }
             let _ = child.kill().await;
             let _ = child.wait().await;
+            pid_slot.store(0, Ordering::SeqCst);
         });
+    }
+}
+
+impl Drop for VideoSourcePlayer {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.running) == 1 {
+            self.stop();
+        }
     }
 }
 

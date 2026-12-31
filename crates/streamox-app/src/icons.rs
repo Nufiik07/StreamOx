@@ -43,14 +43,37 @@ pub enum Icon {
     RecordDot,
     Duplicate,
     AiSparkle,
+    // Broadcast studio & mixer precision icons (16x16, 1.5px stroke)
+    Bot,
+    VirtualCam,
+    StudioMode,
+    Filters,
+    Mic,
+    MicMuted,
+    Speaker,
+    SpeakerMuted,
+    // OBS 32 Qt dock & context bar vector icons
+    Undock,
+    MoreVertical,
+    Pointer,
 }
 
-/// Paints a crisp vector icon centered inside `rect` with stroke color `color`.
+#[inline]
+fn snap(v: f32) -> f32 {
+    v.floor() + 0.5
+}
+
+#[inline]
+fn sp(x: f32, y: f32) -> Pos2 {
+    pos2(snap(x), snap(y))
+}
+
+/// Paints a crisp pixel-aligned 16x16 vector icon centered inside `rect` with stroke width 1.5px.
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let c = rect.center();
-    let r = (rect.width().min(rect.height()) * 0.36).max(3.5);
+    let c = pos2(rect.center().x.round(), rect.center().y.round());
+    let r = (rect.width().min(rect.height()) * 0.40).clamp(4.0, 7.5);
     let st = Stroke::new(1.5_f32, color);
-    let thin = Stroke::new(1.3_f32, color);
+    let thin = Stroke::new(1.4_f32, color);
 
     match icon {
         Icon::ChevronDown => {
@@ -235,28 +258,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([c, pos2(c.x + r * 0.45, c.y + r * 0.2)], thin);
         }
         Icon::Studio => {
-            // Crisp 2x2 studio layout grid
-            let g = r * 0.16;
-            let q = r * 0.92;
-            let r1 = Rect::from_min_max(pos2(c.x - q, c.y - q), pos2(c.x - g, c.y - g));
-            let r2 = Rect::from_min_max(pos2(c.x + g, c.y - q), pos2(c.x + q, c.y - g));
-            let r3 = Rect::from_min_max(pos2(c.x - q, c.y + g), pos2(c.x - g, c.y + q));
-            let r4 = Rect::from_min_max(pos2(c.x + g, c.y + g), pos2(c.x + q, c.y + q));
-            for rr in [r1, r2, r3, r4] {
-                painter.rect_stroke(rr, CornerRadius::same(1), thin, StrokeKind::Inside);
-            }
+            // Crisp broadcast clapperboard / studio monitor
+            let frame = Rect::from_min_max(sp(c.x - r, c.y - r * 0.78), sp(c.x + r, c.y + r * 0.82));
+            painter.rect_stroke(frame, CornerRadius::same(1), st, StrokeKind::Inside);
+            let bar_y = snap(c.y - r * 0.28);
+            painter.line_segment([pos2(frame.left(), bar_y), pos2(frame.right(), bar_y)], thin);
+            painter.line_segment([sp(c.x - r * 0.36, frame.top()), sp(c.x - r * 0.10, bar_y)], thin);
+            painter.line_segment([sp(c.x + r * 0.22, frame.top()), sp(c.x + r * 0.48, bar_y)], thin);
         }
         Icon::Dashboard => {
-            // Clean gauge / telemetry arc + needle
-            let mut arc = Vec::with_capacity(14);
-            for i in 0..=12 {
-                let a = std::f32::consts::PI * (0.85 + 1.30 * (i as f32 / 12.0));
-                arc.push(pos2(c.x + r * 0.95 * a.cos(), c.y + r * 0.95 * a.sin() + r * 0.12));
+            // Crisp horizontal control sliders (3 lines with knob ticks)
+            for (dy, kx) in [(-r * 0.58, -r * 0.30), (0.0, r * 0.32), (r * 0.58, -r * 0.12)] {
+                let y = snap(c.y + dy);
+                painter.line_segment([pos2(snap(c.x - r), y), pos2(snap(c.x + r), y)], thin);
+                painter.circle_filled(pos2(snap(c.x + kx), y), 2.1, color);
             }
-            painter.add(egui::Shape::line(arc, st));
-            let pivot = pos2(c.x, c.y + r * 0.25);
-            painter.line_segment([pivot, pos2(c.x + r * 0.58, c.y - r * 0.36)], st);
-            painter.circle_filled(pivot, (r * 0.22).max(1.5), color);
         }
         Icon::Marketplace => {
             // Crisp isometric cube / package
@@ -397,8 +413,7 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.add(egui::Shape::line(inner, thin));
         }
         Icon::RecordDot => {
-            painter.circle_stroke(c, r * 0.86, thin);
-            painter.circle_filled(c, (r * 0.42).max(2.2), color);
+            painter.circle_filled(c, (r * 0.58).max(3.0), color);
         }
         Icon::Duplicate => {
             let back = Rect::from_min_max(pos2(c.x - r * 0.85, c.y - r * 0.85), pos2(c.x + r * 0.35, c.y + r * 0.35));
@@ -422,6 +437,137 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ];
             painter.add(egui::Shape::line(pts, st));
             painter.circle_filled(pos2(c.x + s * 0.72, c.y - s * 0.72), 1.4, color);
+        }
+        Icon::Bot => {
+            // Crisp terminal / bot shield box with `>_` prompt
+            let frame = Rect::from_min_max(sp(c.x - r, c.y - r * 0.82), sp(c.x + r, c.y + r * 0.82));
+            painter.rect_stroke(frame, CornerRadius::same(2), st, StrokeKind::Inside);
+            painter.add(egui::Shape::line(
+                vec![
+                    sp(c.x - r * 0.52, c.y - r * 0.32),
+                    sp(c.x - r * 0.14, c.y),
+                    sp(c.x - r * 0.52, c.y + r * 0.32),
+                ],
+                st,
+            ));
+            painter.line_segment(
+                [sp(c.x + r * 0.08, c.y + r * 0.30), sp(c.x + r * 0.56, c.y + r * 0.30)],
+                st,
+            );
+        }
+        Icon::VirtualCam => {
+            // Broadcast video camera body + angled lens cone
+            let body = Rect::from_min_max(sp(c.x - r, c.y - r * 0.56), sp(c.x + r * 0.28, c.y + r * 0.56));
+            painter.rect_stroke(body, CornerRadius::same(1), st, StrokeKind::Inside);
+            let cone = vec![
+                sp(c.x + r * 0.32, c.y - r * 0.20),
+                sp(c.x + r * 0.96, c.y - r * 0.52),
+                sp(c.x + r * 0.96, c.y + r * 0.52),
+                sp(c.x + r * 0.32, c.y + r * 0.20),
+            ];
+            painter.add(egui::Shape::line(cone, st));
+        }
+        Icon::StudioMode => {
+            // Dual split-pane preview / program frame
+            let outer = Rect::from_min_max(sp(c.x - r, c.y - r * 0.72), sp(c.x + r, c.y + r * 0.72));
+            painter.rect_stroke(outer, CornerRadius::same(1), st, StrokeKind::Inside);
+            let mid_x = snap(c.x);
+            painter.line_segment([pos2(mid_x, outer.top()), pos2(mid_x, outer.bottom())], st);
+        }
+        Icon::Filters => {
+            // Crisp 3-slider vertical equalizer / filters mark
+            for (dx, ky) in [(-r * 0.56, -r * 0.22), (0.0, r * 0.28), (r * 0.56, -r * 0.32)] {
+                let x = snap(c.x + dx);
+                painter.line_segment([pos2(x, snap(c.y - r * 0.85)), pos2(x, snap(c.y + r * 0.85))], thin);
+                painter.line_segment(
+                    [pos2(x - 2.0, snap(c.y + ky)), pos2(x + 2.0, snap(c.y + ky))],
+                    Stroke::new(2.0_f32, color),
+                );
+            }
+        }
+        Icon::Mic => {
+            // Studio condenser microphone capsule + U-cradle + stem
+            let cap = Rect::from_min_max(sp(c.x - r * 0.36, c.y - r * 0.92), sp(c.x + r * 0.36, c.y + r * 0.12));
+            painter.rect_stroke(cap, CornerRadius::same(3), st, StrokeKind::Inside);
+            let u = vec![
+                sp(c.x - r * 0.66, c.y - r * 0.10),
+                sp(c.x - r * 0.66, c.y + r * 0.34),
+                sp(c.x - r * 0.28, c.y + r * 0.56),
+                sp(c.x + r * 0.28, c.y + r * 0.56),
+                sp(c.x + r * 0.66, c.y + r * 0.34),
+                sp(c.x + r * 0.66, c.y - r * 0.10),
+            ];
+            painter.add(egui::Shape::line(u, thin));
+            painter.line_segment([sp(c.x, c.y + r * 0.56), sp(c.x, c.y + r * 0.92)], thin);
+            painter.line_segment([sp(c.x - r * 0.36, c.y + r * 0.92), sp(c.x + r * 0.36, c.y + r * 0.92)], thin);
+        }
+        Icon::MicMuted => {
+            let dim = color.gamma_multiply(0.65);
+            let cap = Rect::from_min_max(sp(c.x - r * 0.36, c.y - r * 0.92), sp(c.x + r * 0.36, c.y + r * 0.12));
+            painter.rect_stroke(cap, CornerRadius::same(3), Stroke::new(1.3_f32, dim), StrokeKind::Inside);
+            painter.line_segment([sp(c.x, c.y + r * 0.56), sp(c.x, c.y + r * 0.92)], Stroke::new(1.3_f32, dim));
+            painter.line_segment([sp(c.x - r * 0.85, c.y + r * 0.85), sp(c.x + r * 0.85, c.y - r * 0.85)], st);
+        }
+        Icon::Speaker => {
+            // Broadcast speaker cone + 2 subtle sound arcs
+            let cone = vec![
+                sp(c.x - r * 0.85, c.y - r * 0.30),
+                sp(c.x - r * 0.42, c.y - r * 0.30),
+                sp(c.x + r * 0.08, c.y - r * 0.72),
+                sp(c.x + r * 0.08, c.y + r * 0.72),
+                sp(c.x - r * 0.42, c.y + r * 0.30),
+                sp(c.x - r * 0.85, c.y + r * 0.30),
+                sp(c.x - r * 0.85, c.y - r * 0.30),
+            ];
+            painter.add(egui::Shape::line(cone, st));
+            painter.line_segment([sp(c.x + r * 0.42, c.y - r * 0.34), sp(c.x + r * 0.42, c.y + r * 0.34)], thin);
+            painter.line_segment([sp(c.x + r * 0.76, c.y - r * 0.58), sp(c.x + r * 0.76, c.y + r * 0.58)], thin);
+        }
+        Icon::SpeakerMuted => {
+            let dim = color.gamma_multiply(0.65);
+            let cone = vec![
+                sp(c.x - r * 0.85, c.y - r * 0.30),
+                sp(c.x - r * 0.42, c.y - r * 0.30),
+                sp(c.x + r * 0.08, c.y - r * 0.72),
+                sp(c.x + r * 0.08, c.y + r * 0.72),
+                sp(c.x - r * 0.42, c.y + r * 0.30),
+                sp(c.x - r * 0.85, c.y + r * 0.30),
+                sp(c.x - r * 0.85, c.y - r * 0.30),
+            ];
+            painter.add(egui::Shape::line(cone, Stroke::new(1.3_f32, dim)));
+            painter.line_segment([sp(c.x + r * 0.30, c.y - r * 0.34), sp(c.x + r * 0.86, c.y + r * 0.34)], st);
+            painter.line_segment([sp(c.x + r * 0.86, c.y - r * 0.34), sp(c.x + r * 0.30, c.y + r * 0.34)], st);
+        }
+        Icon::Undock => {
+            // Crisp Qt-style overlapping windows icon (works cleanly at 10x10px)
+            let d = r * 0.85;
+            let back = Rect::from_min_max(sp(c.x - d * 0.25, c.y - d), sp(c.x + d, c.y + d * 0.25));
+            let front = Rect::from_min_max(sp(c.x - d, c.y - d * 0.25), sp(c.x + d * 0.35, c.y + d));
+            let s1 = Stroke::new(1.15_f32, color);
+            painter.rect_stroke(back, CornerRadius::same(1), s1, StrokeKind::Inside);
+            painter.rect_stroke(front, CornerRadius::same(1), s1, StrokeKind::Inside);
+        }
+        Icon::MoreVertical => {
+            // Three crisp vertically aligned dots (⋮)
+            let rad = (r * 0.22).clamp(1.1, 1.6);
+            let dy = r * 0.65;
+            painter.circle_filled(pos2(c.x, c.y - dy), rad, color);
+            painter.circle_filled(pos2(c.x, c.y), rad, color);
+            painter.circle_filled(pos2(c.x, c.y + dy), rad, color);
+        }
+        Icon::Pointer => {
+            // Crisp cursor arrow pointer for Browser source "Interact"
+            let pts = vec![
+                sp(c.x - r * 0.55, c.y - r * 0.82),
+                sp(c.x - r * 0.55, c.y + r * 0.62),
+                sp(c.x - r * 0.10, c.y + r * 0.22),
+                sp(c.x + r * 0.22, c.y + r * 0.82),
+                sp(c.x + r * 0.52, c.y + r * 0.68),
+                sp(c.x + r * 0.20, c.y + r * 0.12),
+                sp(c.x + r * 0.70, c.y + r * 0.12),
+                sp(c.x - r * 0.55, c.y - r * 0.82),
+            ];
+            painter.add(egui::Shape::line(pts, thin));
         }
     }
 }

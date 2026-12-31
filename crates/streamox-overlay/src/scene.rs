@@ -773,6 +773,113 @@ pub fn format_timer_secs(secs: f64) -> String {
     }
 }
 
+/// Built-in visual style presets for `AlertBox` (Donates, Subs, Follows, Raids, Bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertVisualStyle {
+    #[default]
+    BroadcastPro,
+    MinimalPill,
+    ObsidianGlass,
+    RetroPixel,
+}
+
+impl AlertVisualStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            AlertVisualStyle::BroadcastPro => "Broadcast Pro",
+            AlertVisualStyle::MinimalPill => "Minimal Pill",
+            AlertVisualStyle::ObsidianGlass => "Obsidian Glass",
+            AlertVisualStyle::RetroPixel => "Retro Pixel",
+        }
+    }
+
+    pub fn all() -> [AlertVisualStyle; 4] {
+        [
+            AlertVisualStyle::BroadcastPro,
+            AlertVisualStyle::MinimalPill,
+            AlertVisualStyle::ObsidianGlass,
+            AlertVisualStyle::RetroPixel,
+        ]
+    }
+}
+
+/// Entrance animation for `AlertBox`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertEntranceAnim {
+    #[default]
+    SlideUp,
+    Fade,
+    Pop,
+}
+
+impl AlertEntranceAnim {
+    pub fn label(self) -> &'static str {
+        match self {
+            AlertEntranceAnim::SlideUp => "Slide Up",
+            AlertEntranceAnim::Fade => "Fade",
+            AlertEntranceAnim::Pop => "Pop",
+        }
+    }
+
+    pub fn all() -> [AlertEntranceAnim; 3] {
+        [
+            AlertEntranceAnim::SlideUp,
+            AlertEntranceAnim::Fade,
+            AlertEntranceAnim::Pop,
+        ]
+    }
+}
+
+/// Formats an AlertBox message template substituting `{user}`, `{amount}`, and `{detail}`.
+pub fn format_alert_template(
+    template: &str,
+    user: &str,
+    amount: Option<f32>,
+    detail: &str,
+) -> String {
+    let t = template.trim();
+    if t.is_empty() {
+        return detail.to_string();
+    }
+    let amt_str = match amount {
+        Some(v) => format!("{v:.2}"),
+        None => "0.00".into(),
+    };
+    t.replace("{user}", user)
+        .replace("{amount}", &amt_str)
+        .replace("{detail}", detail)
+}
+
+fn default_alert_text_color() -> String {
+    "#F3F6FC".into()
+}
+
+fn default_alert_font_size() -> f32 {
+    24.0
+}
+
+fn default_alert_duration_secs() -> f32 {
+    5.0
+}
+
+fn default_alert_template() -> String {
+    String::new()
+}
+
+fn default_goal_corner_radius() -> f32 {
+    8.0
+}
+
+fn default_goal_font_size() -> f32 {
+    20.0
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WidgetKind {
@@ -780,6 +887,13 @@ pub enum WidgetKind {
         max_messages: usize,
         font_size: f32,
         accent_bar: bool,
+        #[serde(default)]
+        message_pill_backdrop: bool,
+        /// Auto-fade messages after N seconds (`0` = Never, `15`, `30`).
+        #[serde(default)]
+        fade_after_secs: u32,
+        #[serde(default = "default_true_flag")]
+        show_platform_badges: bool,
     },
     TextLabel {
         text: String,
@@ -798,6 +912,10 @@ pub enum WidgetKind {
         current: u32,
         target: u32,
         accent_color: String,
+        #[serde(default = "default_goal_corner_radius")]
+        corner_radius: f32,
+        #[serde(default = "default_goal_font_size")]
+        font_size: f32,
     },
     StatusBadge {
         mode: StatusBadgeMode,
@@ -807,6 +925,20 @@ pub enum WidgetKind {
     AlertBox {
         custom_image_path: String,
         custom_sound_path: String,
+        #[serde(default)]
+        visual_style: AlertVisualStyle,
+        #[serde(default)]
+        accent_color: String,
+        #[serde(default = "default_alert_text_color")]
+        text_color: String,
+        #[serde(default = "default_alert_font_size")]
+        font_size: f32,
+        #[serde(default = "default_alert_duration_secs")]
+        duration_secs: f32,
+        #[serde(default)]
+        entrance: AlertEntranceAnim,
+        #[serde(default = "default_alert_template")]
+        message_template: String,
     },
     PrivacyMask {
         mode: PrivacyMaskMode,
@@ -1022,6 +1154,42 @@ pub enum WidgetKind {
 }
 
 impl WidgetKind {
+    pub fn default_alert_box() -> Self {
+        WidgetKind::AlertBox {
+            custom_image_path: String::new(),
+            custom_sound_path: String::new(),
+            visual_style: AlertVisualStyle::BroadcastPro,
+            accent_color: String::new(),
+            text_color: default_alert_text_color(),
+            font_size: default_alert_font_size(),
+            duration_secs: default_alert_duration_secs(),
+            entrance: AlertEntranceAnim::SlideUp,
+            message_template: String::new(),
+        }
+    }
+
+    pub fn default_goal_bar(label: impl Into<String>, current: u32, target: u32, accent_color: impl Into<String>) -> Self {
+        WidgetKind::GoalBar {
+            label: label.into(),
+            current,
+            target,
+            accent_color: accent_color.into(),
+            corner_radius: default_goal_corner_radius(),
+            font_size: default_goal_font_size(),
+        }
+    }
+
+    pub fn default_chat_box(max_messages: usize, font_size: f32, accent_bar: bool) -> Self {
+        WidgetKind::ChatBox {
+            max_messages,
+            font_size,
+            accent_bar,
+            message_pill_backdrop: false,
+            fade_after_secs: 0,
+            show_platform_badges: true,
+        }
+    }
+
     pub fn badge_name(&self) -> &'static str {
         match self {
             WidgetKind::ChatBox { .. } => "CHAT BOX",
@@ -1469,11 +1637,7 @@ impl OverlayScene {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::ChatBox {
-                        max_messages: 12,
-                        font_size: 24.0,
-                        accent_bar: true,
-                    },
+                    kind: WidgetKind::default_chat_box(12, 24.0, true),
                 },
                 OverlayWidget {
                     id: "badge-1".into(),
@@ -1507,12 +1671,7 @@ impl OverlayScene {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::GoalBar {
-                        label: "Follower Goal".into(),
-                        current: 18,
-                        target: 50,
-                        accent_color: "#2563EB".into(),
-                    },
+                    kind: WidgetKind::default_goal_bar("Follower Goal", 18, 50, "#2563EB"),
                 },
                 OverlayWidget {
                     id: "alert-1".into(),
@@ -1527,10 +1686,7 @@ impl OverlayScene {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
-                    },
+                    kind: WidgetKind::default_alert_box(),
                 },
             ],
         }
@@ -1584,11 +1740,7 @@ impl OverlayScene {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::ChatBox {
-                        max_messages: 18,
-                        font_size: 26.0,
-                        accent_bar: true,
-                    },
+                    kind: WidgetKind::default_chat_box(18, 26.0, true),
                 },
                 OverlayWidget {
                     id: "goal-jc".into(),
@@ -1603,12 +1755,7 @@ impl OverlayScene {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::GoalBar {
-                        label: "Monthly Sub Goal".into(),
-                        current: 6,
-                        target: 20,
-                        accent_color: "#2563EB".into(),
-                    },
+                    kind: WidgetKind::default_goal_bar("Monthly Sub Goal", 6, 20, "#2563EB"),
                 },
                 OverlayWidget {
                     id: "alert-jc".into(),
@@ -1623,10 +1770,7 @@ impl OverlayScene {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
-                    },
+                    kind: WidgetKind::default_alert_box(),
                 },
             ],
         }
@@ -1636,7 +1780,7 @@ impl OverlayScene {
         Self {
             id: "scene-starting".into(),
             name: "Starting Soon".into(),
-            hotkey: Some("F3".into()),
+            hotkey: Some("F1".into()),
             source_binding: SceneSourceBinding::default(),
             stream_category: Some("Just Chatting".into()),
             stream_title_override: None,
@@ -1647,83 +1791,144 @@ impl OverlayScene {
             draw_layer: DrawLayer::default(),
             widgets: vec![
                 OverlayWidget {
+                    id: "start-bg".into(),
+                    name: "Studio Gradient Backdrop".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: true,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::ShapeWidget {
+                        fill_color: "#090C14".into(),
+                        gradient_end_color: "#141D33".into(),
+                        use_gradient: true,
+                        corner_radius: 0.0,
+                        border_color: "#2A52BE".into(),
+                        border_width: 0.0,
+                    },
+                },
+                OverlayWidget {
                     id: "start-title".into(),
                     name: "Starting Heading".into(),
-                    x: 540.0,
-                    y: 360.0,
-                    width: 840.0,
+                    x: 110.0,
+                    y: 250.0,
+                    width: 980.0,
                     height: 120.0,
                     opacity: 1.0,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
-                        text: "STREAM STARTING SOON".into(),
-                        font_size: 62.0,
-                        color: "#F3F6FC".into(),
-                        pill_backdrop: true,
-                        bg_opacity: 0.82,
-                    },
-                },
-                OverlayWidget {
-                    id: "start-sub".into(),
-                    name: "Starting Subtitle".into(),
-                    x: 620.0,
-                    y: 500.0,
-                    width: 680.0,
-                    height: 64.0,
-                    opacity: 1.0,
-                    visible: true,
-                    locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
-                    kind: WidgetKind::TextLabel {
-                        text: "Grab a drink — going live shortly".into(),
-                        font_size: 30.0,
-                        color: "#3B82F6".into(),
+                        text: "STARTING SOON".into(),
+                        font_size: 76.0,
+                        color: "#F5F7FA".into(),
                         pill_backdrop: false,
                         bg_opacity: 0.0,
                     },
                 },
                 OverlayWidget {
-                    id: "chat-start".into(),
-                    name: "Pre-Stream Chat".into(),
-                    x: 1380.0,
-                    y: 580.0,
-                    width: 500.0,
-                    height: 460.0,
-                    opacity: 0.78,
+                    id: "start-sub".into(),
+                    name: "Starting Subtitle".into(),
+                    x: 110.0,
+                    y: 374.0,
+                    width: 920.0,
+                    height: 58.0,
+                    opacity: 1.0,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
-                    kind: WidgetKind::ChatBox {
-                        max_messages: 10,
-                        font_size: 24.0,
-                        accent_bar: true,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::TextLabel {
+                        text: "Grab a drink, we're going live shortly".into(),
+                        font_size: 30.0,
+                        color: "#A6ACBE".into(),
+                        pill_backdrop: false,
+                        bg_opacity: 0.0,
                     },
+                },
+                OverlayWidget {
+                    id: "start-countdown".into(),
+                    name: "Starting Countdown".into(),
+                    x: 110.0,
+                    y: 470.0,
+                    width: 480.0,
+                    height: 152.0,
+                    opacity: 0.96,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::CountdownWidget {
+                        mode: CountdownMode::Countdown,
+                        label: "LIVE IN".into(),
+                        remaining_secs: 300.0,
+                        initial_secs: 300.0,
+                        running: true,
+                        end_message: "GOING LIVE!".into(),
+                        secs_per_sub: 60,
+                        secs_per_euro: 30,
+                        accent_color: "#2A52BE".into(),
+                    },
+                },
+                OverlayWidget {
+                    id: "start-socials".into(),
+                    name: "Social Handles Strip".into(),
+                    x: 110.0,
+                    y: 948.0,
+                    width: 1120.0,
+                    height: 56.0,
+                    opacity: 0.92,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::TextLabel {
+                        text: "TWITCH / KICK / YOUTUBE / X / IG   ·   @yourhandle".into(),
+                        font_size: 22.0,
+                        color: "#DCE3F2".into(),
+                        pill_backdrop: true,
+                        bg_opacity: 0.78,
+                    },
+                },
+                OverlayWidget {
+                    id: "chat-start".into(),
+                    name: "Pre-Stream Chat".into(),
+                    x: 1360.0,
+                    y: 460.0,
+                    width: 490.0,
+                    height: 544.0,
+                    opacity: 0.84,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_chat_box(12, 23.0, true),
                 },
                 OverlayWidget {
                     id: "alert-start".into(),
                     name: "Alert Box".into(),
                     x: 680.0,
-                    y: 34.0,
+                    y: 36.0,
                     width: 560.0,
-                    height: 112.0,
-                    opacity: 0.94,
+                    height: 114.0,
+                    opacity: 0.95,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
-                    kind: WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
-                    },
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_alert_box(),
                 },
             ],
         }
@@ -1733,7 +1938,7 @@ impl OverlayScene {
         Self {
             id: "scene-brb".into(),
             name: "Be Right Back".into(),
-            hotkey: Some("F4".into()),
+            hotkey: Some("F2".into()),
             source_binding: SceneSourceBinding::default(),
             stream_category: None,
             stream_title_override: None,
@@ -1744,83 +1949,353 @@ impl OverlayScene {
             draw_layer: DrawLayer::default(),
             widgets: vec![
                 OverlayWidget {
+                    id: "brb-bg".into(),
+                    name: "Studio Gradient Backdrop".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: true,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::ShapeWidget {
+                        fill_color: "#090C14".into(),
+                        gradient_end_color: "#141D33".into(),
+                        use_gradient: true,
+                        corner_radius: 0.0,
+                        border_color: "#2A52BE".into(),
+                        border_width: 0.0,
+                    },
+                },
+                OverlayWidget {
+                    id: "brb-pulse".into(),
+                    name: "Status Pulse Badge".into(),
+                    x: 110.0,
+                    y: 230.0,
+                    width: 280.0,
+                    height: 52.0,
+                    opacity: 0.94,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::StatusBadge {
+                        mode: StatusBadgeMode::CustomLabel,
+                        custom_label: "INTERMISSION".into(),
+                        accent_color: "#2A52BE".into(),
+                    },
+                },
+                OverlayWidget {
                     id: "brb-title".into(),
                     name: "BRB Heading".into(),
-                    x: 620.0,
-                    y: 380.0,
-                    width: 680.0,
+                    x: 110.0,
+                    y: 310.0,
+                    width: 960.0,
                     height: 120.0,
                     opacity: 1.0,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
                         text: "BE RIGHT BACK".into(),
-                        font_size: 68.0,
-                        color: "#F3F6FC".into(),
-                        pill_backdrop: true,
-                        bg_opacity: 0.85,
+                        font_size: 76.0,
+                        color: "#F5F7FA".into(),
+                        pill_backdrop: false,
+                        bg_opacity: 0.0,
                     },
                 },
                 OverlayWidget {
                     id: "brb-sub".into(),
                     name: "BRB Subtitle".into(),
-                    x: 640.0,
-                    y: 516.0,
-                    width: 640.0,
+                    x: 110.0,
+                    y: 434.0,
+                    width: 820.0,
                     height: 60.0,
                     opacity: 1.0,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
-                        text: "Back in a moment — keep chatting!".into(),
-                        font_size: 28.0,
-                        color: "#7C869E".into(),
+                        text: "Quick break — back in a moment, keep chatting!".into(),
+                        font_size: 29.0,
+                        color: "#A6ACBE".into(),
                         pill_backdrop: false,
                         bg_opacity: 0.0,
                     },
                 },
                 OverlayWidget {
                     id: "chat-brb".into(),
-                    name: "BRB Chat".into(),
-                    x: 40.0,
-                    y: 560.0,
-                    width: 500.0,
-                    height: 480.0,
-                    opacity: 0.78,
+                    name: "Mini Chat Slot".into(),
+                    x: 1360.0,
+                    y: 440.0,
+                    width: 490.0,
+                    height: 564.0,
+                    opacity: 0.84,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
-                    kind: WidgetKind::ChatBox {
-                        max_messages: 12,
-                        font_size: 24.0,
-                        accent_bar: true,
-                    },
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_chat_box(12, 23.0, true),
                 },
                 OverlayWidget {
                     id: "alert-brb".into(),
                     name: "Alert Box".into(),
                     x: 680.0,
-                    y: 34.0,
+                    y: 36.0,
                     width: 560.0,
-                    height: 112.0,
-                    opacity: 0.94,
+                    height: 114.0,
+                    opacity: 0.95,
                     visible: true,
                     locked: false,
-            style: LayerStyle::default(),
-            anim: LayerAnimation::default(),
-            filters: Vec::new(),
-                    kind: WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_alert_box(),
+                },
+            ],
+        }
+    }
+
+    pub fn stream_ending() -> Self {
+        Self {
+            id: "scene-ending".into(),
+            name: "Stream Ending".into(),
+            hotkey: Some("F3".into()),
+            source_binding: SceneSourceBinding::default(),
+            stream_category: None,
+            stream_title_override: None,
+            stream_tags_override: None,
+            auto_sync_category: true,
+            canvas_width: CANVAS_W,
+            canvas_height: CANVAS_H,
+            draw_layer: DrawLayer::default(),
+            widgets: vec![
+                OverlayWidget {
+                    id: "end-bg".into(),
+                    name: "Studio Gradient Backdrop".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: true,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::ShapeWidget {
+                        fill_color: "#090C14".into(),
+                        gradient_end_color: "#141D33".into(),
+                        use_gradient: true,
+                        corner_radius: 0.0,
+                        border_color: "#2A52BE".into(),
+                        border_width: 0.0,
                     },
+                },
+                OverlayWidget {
+                    id: "end-title".into(),
+                    name: "Ending Heading".into(),
+                    x: 110.0,
+                    y: 300.0,
+                    width: 1140.0,
+                    height: 120.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::TextLabel {
+                        text: "THANKS FOR WATCHING".into(),
+                        font_size: 74.0,
+                        color: "#F5F7FA".into(),
+                        pill_backdrop: false,
+                        bg_opacity: 0.0,
+                    },
+                },
+                OverlayWidget {
+                    id: "end-schedule".into(),
+                    name: "Next Stream Schedule".into(),
+                    x: 110.0,
+                    y: 432.0,
+                    width: 960.0,
+                    height: 62.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::TextLabel {
+                        text: "Next Stream: Tomorrow at 19:00 CET — See you there!".into(),
+                        font_size: 30.0,
+                        color: "#A6ACBE".into(),
+                        pill_backdrop: false,
+                        bg_opacity: 0.0,
+                    },
+                },
+                OverlayWidget {
+                    id: "end-socials".into(),
+                    name: "Social Handles Strip".into(),
+                    x: 110.0,
+                    y: 948.0,
+                    width: 1120.0,
+                    height: 56.0,
+                    opacity: 0.92,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::TextLabel {
+                        text: "FOLLOW  ·  TWITCH / KICK / YOUTUBE / X / IG   @yourhandle".into(),
+                        font_size: 22.0,
+                        color: "#DCE3F2".into(),
+                        pill_backdrop: true,
+                        bg_opacity: 0.78,
+                    },
+                },
+                OverlayWidget {
+                    id: "chat-end".into(),
+                    name: "Outro Chat".into(),
+                    x: 1360.0,
+                    y: 440.0,
+                    width: 490.0,
+                    height: 564.0,
+                    opacity: 0.84,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_chat_box(12, 23.0, true),
+                },
+            ],
+        }
+    }
+
+    pub fn gameplay_webcam_frame() -> Self {
+        Self {
+            id: "scene-gameplay-cam".into(),
+            name: "Gameplay + Webcam".into(),
+            hotkey: Some("F4".into()),
+            source_binding: SceneSourceBinding::Display { monitor_index: 0 },
+            stream_category: None,
+            stream_title_override: None,
+            stream_tags_override: None,
+            auto_sync_category: true,
+            canvas_width: CANVAS_W,
+            canvas_height: CANVAS_H,
+            draw_layer: DrawLayer::default(),
+            widgets: vec![
+                OverlayWidget {
+                    id: "gp-display".into(),
+                    name: "Display Capture (16:9)".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: true,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::DisplayCapture {
+                        monitor_index: 0,
+                        capture_cursor: true,
+                    },
+                },
+                OverlayWidget {
+                    id: "gp-webcam".into(),
+                    name: "Webcam Frame".into(),
+                    x: 1492.0,
+                    y: 716.0,
+                    width: 392.0,
+                    height: 236.0,
+                    opacity: 1.0,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle {
+                        corner_radius: Some(10.0),
+                        border_width: 2.5,
+                        border_color: "#2A52BE".into(),
+                        shadow_blur: 14.0,
+                        ..Default::default()
+                    },
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::WebcamWidget {
+                        device_name: String::new(),
+                        shape: WebcamShape::RoundedCard,
+                        flip_h: true,
+                        zoom: 1.0,
+                        brightness: 0.0,
+                        contrast: 1.0,
+                        chroma_key_enabled: false,
+                        chroma_color: "#00FF00".into(),
+                        chroma_similarity: 0.34,
+                        chroma_smoothness: 0.12,
+                        lut: WebcamLut::Natural,
+                        lut_intensity: 0.75,
+                        edge_blur_enabled: false,
+                        edge_blur_radius: 0.55,
+                        audio_reactive_border: false,
+                    },
+                },
+                OverlayWidget {
+                    id: "gp-goal".into(),
+                    name: "Sub / Follower Goal".into(),
+                    x: 1492.0,
+                    y: 970.0,
+                    width: 392.0,
+                    height: 74.0,
+                    opacity: 0.90,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_goal_bar("Follower Goal", 18, 50, "#2A52BE"),
+                },
+                OverlayWidget {
+                    id: "gp-chat".into(),
+                    name: "Live Chat".into(),
+                    x: 34.0,
+                    y: 590.0,
+                    width: 440.0,
+                    height: 454.0,
+                    opacity: 0.80,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_chat_box(10, 22.0, true),
+                },
+                OverlayWidget {
+                    id: "gp-alert".into(),
+                    name: "Alert Box".into(),
+                    x: 680.0,
+                    y: 34.0,
+                    width: 560.0,
+                    height: 114.0,
+                    opacity: 0.95,
+                    visible: true,
+                    locked: false,
+                    style: LayerStyle::default(),
+                    anim: LayerAnimation::default(),
+                    filters: Vec::new(),
+                    kind: WidgetKind::default_alert_box(),
                 },
             ],
         }
@@ -2017,7 +2492,7 @@ impl OverlayScene {
     /// Returns the first `AlertBox` custom image & sound paths in this scene, if any.
     pub fn alert_media_overrides(&self) -> Option<(&str, &str)> {
         self.widgets.iter().find_map(|w| match &w.kind {
-            WidgetKind::AlertBox { custom_image_path, custom_sound_path } => {
+            WidgetKind::AlertBox { custom_image_path, custom_sound_path, .. } => {
                 Some((custom_image_path.as_str(), custom_sound_path.as_str()))
             }
             _ => None,
@@ -2345,11 +2820,7 @@ impl SceneCollection {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                        kind: WidgetKind::ChatBox {
-                            max_messages: cb.max_messages,
-                            font_size: cb.font_size,
-                            accent_bar: cb.accent_bar,
-                        },
+                        kind: WidgetKind::default_chat_box(cb.max_messages, cb.font_size, cb.accent_bar),
                     });
                 }
                 for l in legacy.text_labels {
@@ -2388,10 +2859,7 @@ impl SceneCollection {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-                    kind: WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
-                    },
+                    kind: WidgetKind::default_alert_box(),
                 });
                 if let Some(first) = col.scenes.first_mut() {
                     first.widgets = widgets;
@@ -2532,10 +3000,7 @@ impl SceneCollection {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-            kind: WidgetKind::AlertBox {
-                custom_image_path: String::new(),
-                custom_sound_path: String::new(),
-            },
+            kind: WidgetKind::default_alert_box(),
         };
         let mk_chat = |id: &str, x: f32, y: f32, w: f32, h: f32, op: f32| OverlayWidget {
             id: id.into(),
@@ -2550,11 +3015,7 @@ impl SceneCollection {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-            kind: WidgetKind::ChatBox {
-                max_messages: 14,
-                font_size: 24.0,
-                accent_bar: true,
-            },
+            kind: WidgetKind::default_chat_box(14, 24.0, true),
         };
         let mk_goal = |id: &str, lbl: &str, accent: &str, x: f32, y: f32| OverlayWidget {
             id: id.into(),
@@ -2569,12 +3030,7 @@ impl SceneCollection {
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
             filters: Vec::new(),
-            kind: WidgetKind::GoalBar {
-                label: lbl.into(),
-                current: 18,
-                target: 50,
-                accent_color: accent.into(),
-            },
+            kind: WidgetKind::default_goal_bar(lbl, 18, 50, accent),
         };
         let mk_badge = |id: &str, accent: &str| OverlayWidget {
             id: id.into(),
@@ -2597,6 +3053,17 @@ impl SceneCollection {
         };
 
         match pack_id {
+            "pack-broadcast-pro" => {
+                Some((
+                    OverlayTheme::EsportsSharp,
+                    vec![
+                        OverlayScene::starting_soon(),
+                        OverlayScene::be_right_back(),
+                        OverlayScene::stream_ending(),
+                        OverlayScene::gameplay_webcam_frame(),
+                    ],
+                ))
+            }
             "pack-valorant-tac" => {
                 let mut main = OverlayScene::empty("val-hud", "Valorant HUD");
                 main.hotkey = Some("F1".into());
@@ -2935,9 +3402,68 @@ impl SceneCollection {
         out
     }
 
+    /// Recolors accent colors across every scene & widget in this collection (1-Click Pack Color Sync).
+    pub fn apply_accent_color(&mut self, accent_hex: &str) {
+        let hex = accent_hex.trim();
+        if hex.is_empty() {
+            return;
+        }
+        for sc in &mut self.scenes {
+            for w in &mut sc.widgets {
+                if w.style.border_width > 0.1 {
+                    w.style.border_color = hex.to_string();
+                }
+                match &mut w.kind {
+                    WidgetKind::GoalBar { accent_color, .. }
+                    | WidgetKind::StatusBadge { accent_color, .. }
+                    | WidgetKind::GiveawayWidget { accent_color, .. }
+                    | WidgetKind::CounterWidget { accent_color, .. }
+                    | WidgetKind::CountdownWidget { accent_color, .. }
+                    | WidgetKind::PollWidget { accent_color, .. }
+                    | WidgetKind::IrlMapWidget { accent_color, .. }
+                    | WidgetKind::HeartRateWidget { accent_color, .. }
+                    | WidgetKind::AudioVisualizerWidget { accent_color, .. }
+                    | WidgetKind::AlertBox { accent_color, .. } => {
+                        *accent_color = hex.to_string();
+                    }
+                    WidgetKind::ShapeWidget { border_color, use_gradient, gradient_end_color, .. } => {
+                        *border_color = hex.to_string();
+                        if *use_gradient {
+                            let c = parse_hex_color(hex);
+                            let dark_r = (c.r() as f32 * 0.16).round().clamp(10.0, 48.0) as u8;
+                            let dark_g = (c.g() as f32 * 0.16).round().clamp(12.0, 48.0) as u8;
+                            let dark_b = (c.b() as f32 * 0.22).round().clamp(16.0, 62.0) as u8;
+                            *gradient_end_color = format!("#{dark_r:02X}{dark_g:02X}{dark_b:02X}");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Installs a marketplace pack into this collection (`replace = true` replaces all scenes; `false` merges).
     pub fn install_marketplace_pack(&mut self, pack_id: &str, replace: bool) -> Option<usize> {
-        let (theme, incoming) = Self::build_marketplace_pack(pack_id)?;
+        self.install_marketplace_pack_with_accent(pack_id, replace, None)
+    }
+
+    /// Installs a marketplace pack with an optional 1-click accent color override.
+    pub fn install_marketplace_pack_with_accent(
+        &mut self,
+        pack_id: &str,
+        replace: bool,
+        accent_override: Option<&str>,
+    ) -> Option<usize> {
+        let (theme, mut incoming) = Self::build_marketplace_pack(pack_id)?;
+        if let Some(acc) = accent_override.filter(|s| !s.trim().is_empty()) {
+            let mut tmp = SceneCollection {
+                active_scene_id: String::new(),
+                theme,
+                scenes: incoming,
+            };
+            tmp.apply_accent_color(acc);
+            incoming = tmp.scenes;
+        }
         let count = incoming.len();
         self.theme = theme;
         if replace {
@@ -3126,12 +3652,7 @@ mod tests {
     #[test]
     fn widget_z_order_and_crud() {
         let mut scene = OverlayScene::gaming();
-        let w_id = scene.add_widget(WidgetKind::GoalBar {
-            label: "Test".into(),
-            current: 1,
-            target: 10,
-            accent_color: "#2563EB".into(),
-        });
+        let w_id = scene.add_widget(WidgetKind::default_goal_bar("Test", 1, 10, "#2563EB"));
         let last_idx = scene.widgets.len() - 1;
         assert_eq!(scene.widgets[last_idx].id, w_id);
         assert!(scene.move_widget_down(&w_id));
@@ -3146,6 +3667,89 @@ mod tests {
     fn hex_parsing() {
         assert_eq!(parse_hex_color("#FF8000"), Color32::from_rgb(255, 128, 0));
         assert_eq!(parse_hex_color("garbage"), Color32::WHITE);
+    }
+
+    #[test]
+    fn alert_box_template_formatting_and_style_roundtrip() {
+        let formatted = format_alert_template(
+            "{user} donated €{amount}! ({detail})",
+            "PixelDrift",
+            Some(25.0),
+            "Keep grinding!",
+        );
+        assert_eq!(formatted, "PixelDrift donated €25.00! (Keep grinding!)");
+
+        let empty_tpl = format_alert_template("", "NightOwl", None, "Welcome in!");
+        assert_eq!(empty_tpl, "Welcome in!");
+
+        let alert = WidgetKind::AlertBox {
+            custom_image_path: String::new(),
+            custom_sound_path: "ding.wav".into(),
+            visual_style: AlertVisualStyle::ObsidianGlass,
+            accent_color: "#10B981".into(),
+            text_color: "#FFFFFF".into(),
+            font_size: 28.0,
+            duration_secs: 7.5,
+            entrance: AlertEntranceAnim::Pop,
+            message_template: "{user} donated €{amount}!".into(),
+        };
+        let json = serde_json::to_string(&alert).unwrap();
+        let back: WidgetKind = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, alert);
+    }
+
+    #[test]
+    fn starting_soon_countdown_tick_pause_and_reset() {
+        let mut sc = OverlayScene::starting_soon();
+        // Starts running at 300s (05:00)
+        assert!(!sc.tick_countdowns(60.0));
+        let rem_after_tick = sc.widgets.iter().find_map(|w| match w.kind {
+            WidgetKind::CountdownWidget { remaining_secs, running, .. } => Some((remaining_secs, running)),
+            _ => None,
+        });
+        assert_eq!(rem_after_tick, Some((240.0, true)));
+
+        // Pause prevents ticking
+        assert_eq!(sc.toggle_first_timer(), Some(false));
+        assert!(!sc.tick_countdowns(120.0));
+        let rem_paused = sc.widgets.iter().find_map(|w| match w.kind {
+            WidgetKind::CountdownWidget { remaining_secs, running, .. } => Some((remaining_secs, running)),
+            _ => None,
+        });
+        assert_eq!(rem_paused, Some((240.0, false)));
+
+        // Reset restores initial 300s (05:00) cleanly
+        assert!(sc.reset_first_timer());
+        let rem_reset = sc.widgets.iter().find_map(|w| match w.kind {
+            WidgetKind::CountdownWidget { remaining_secs, .. } => Some(remaining_secs),
+            _ => None,
+        });
+        assert_eq!(rem_reset, Some(300.0));
+    }
+
+    #[test]
+    fn broadcast_pro_pack_install_and_one_click_color_sync() {
+        let mut col = SceneCollection::default();
+        let installed = col
+            .install_marketplace_pack_with_accent("pack-broadcast-pro", true, Some("#10B981"))
+            .expect("broadcast pro pack exists");
+        assert_eq!(installed, 4);
+        assert_eq!(col.scenes[0].name, "Starting Soon");
+        assert_eq!(col.scenes[1].name, "Be Right Back");
+        assert_eq!(col.scenes[2].name, "Stream Ending");
+        assert_eq!(col.scenes[3].name, "Gameplay + Webcam");
+
+        // Verify 1-click accent sync updated countdown, goal, and alert colors across scenes
+        let cd_accent = col.scenes[0].widgets.iter().find_map(|w| match &w.kind {
+            WidgetKind::CountdownWidget { accent_color, .. } => Some(accent_color.as_str()),
+            _ => None,
+        });
+        assert_eq!(cd_accent, Some("#10B981"));
+        let goal_accent = col.scenes[3].widgets.iter().find_map(|w| match &w.kind {
+            WidgetKind::GoalBar { accent_color, .. } => Some(accent_color.as_str()),
+            _ => None,
+        });
+        assert_eq!(goal_accent, Some("#10B981"));
     }
 
     #[test]

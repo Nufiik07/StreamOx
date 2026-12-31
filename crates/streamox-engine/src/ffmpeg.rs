@@ -44,8 +44,10 @@ pub fn build_ffmpeg_args_with_pipes(
     live_audio_pipe: Option<&str>,
 ) -> Vec<String> {
     let encoder = encoder_override.unwrap_or(config.encoder);
-    let (w, h) = config.resolution.dimensions();
-    let fps = config.fps.max(1);
+    let (raw_w, raw_h) = config.resolution.dimensions();
+    let w = (raw_w & !1).max(320);
+    let h = (raw_h & !1).max(240);
+    let fps = config.fps.clamp(24, 120);
     let bitrate = config.bitrate_kbps.max(500);
     let mut a: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
@@ -68,12 +70,10 @@ pub fn build_ffmpeg_args_with_pipes(
         CaptureBackend::DdaGrab => None,
     };
 
-    // Audio source: prefer real WASAPI Mixed Named Pipe PCM when available (zero dshow quoting issues!)
-    let mut audio_out_rate = "44100";
+    // Audio source: real WASAPI Mixed Named Pipe PCM (NO `-thread_queue_size` for FFmpeg 9+ compatibility)
+    let mut audio_out_rate = "48000";
     if let Some(pipe_path) = live_audio_pipe.filter(|s| !s.trim().is_empty()) {
         push(&[
-            "-thread_queue_size",
-            "1024",
             "-f",
             "s16le",
             "-ar",
@@ -83,7 +83,6 @@ pub fn build_ffmpeg_args_with_pipes(
             "-i",
             pipe_path,
         ]);
-        audio_out_rate = "48000";
     } else {
         // Legacy fallback for unit tests or headless mode without RealAudioEngine
         let active_audio = if config.mic_muted {
@@ -92,8 +91,11 @@ pub fn build_ffmpeg_args_with_pipes(
             config.audio_device.as_deref().map(str::trim).filter(|d| !d.is_empty())
         };
         match active_audio {
-            Some(dev) => push(&["-thread_queue_size", "512", "-f", "dshow", "-rtbufsize", "100M", "-i", &format!("audio={dev}")]),
-            None => push(&["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]),
+            Some(dev) => {
+                push(&["-f", "dshow", "-rtbufsize", "100M", "-i", &format!("audio={dev}")]);
+                audio_out_rate = "44100";
+            }
+            None => push(&["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]),
         }
     }
     let audio_idx = next_idx;
@@ -117,7 +119,7 @@ pub fn build_ffmpeg_args_with_pipes(
             push(&[
                 "-filter_complex",
                 &format!(
-                    "[{vi}:v]scale={w}:{h}:flags=fast_bilinear[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
+                    "[{vi}:v]scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
                 ),
                 "-map", "[vout]", "-map", &format!("{audio_idx}:a:0"),
             ]);
@@ -126,7 +128,7 @@ pub fn build_ffmpeg_args_with_pipes(
             push(&[
                 "-filter_complex",
                 &format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map", "[vout]", "-map", &format!("{audio_idx}:a:0"),
@@ -136,14 +138,14 @@ pub fn build_ffmpeg_args_with_pipes(
             let vi = gdi_video_idx.unwrap_or(0);
             push(&[
                 "-map", &format!("{vi}:v:0"), "-map", &format!("{audio_idx}:a:0"),
-                "-vf", &format!("scale={w}:{h}:flags=fast_bilinear,format=yuv420p"),
+                "-vf", &format!("scale={w}:{h}:flags=lanczos,format=yuv420p"),
             ]);
         }
         (CaptureBackend::DdaGrab, None) => {
             push(&[
                 "-filter_complex",
                 &format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map", "[vout]", "-map", &format!("{audio_idx}:a:0"),
@@ -153,7 +155,7 @@ pub fn build_ffmpeg_args_with_pipes(
 
     match encoder {
         EncoderKind::Nvenc => push(&[
-            "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr", "-profile:v", "high", "-bf", "0",
+            "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr", "-rc-lookahead", "0", "-profile:v", "high", "-bf", "0",
         ]),
         EncoderKind::Amf => push(&[
             "-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr", "-quality", "speed", "-profile:v", "high",
@@ -273,12 +275,20 @@ impl FfmpegBackend {
         }
     }
 
-    /// Synchronous hard kill of the process tree; used on app exit.
+    /// Synchronous hard kill of the process tree; used on app exit and Drop.
     pub fn force_stop_sync(&self) {
         self.inner.stop_requested.store(true, Ordering::SeqCst);
         let pid = self.inner.pid.swap(0, Ordering::SeqCst);
         if pid != 0 {
             kill_tree(pid);
+        }
+    }
+}
+
+impl Drop for FfmpegBackend {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.inner) == 1 {
+            self.force_stop_sync();
         }
     }
 }
@@ -433,6 +443,7 @@ impl Inner {
                 if let Some(si) = stdin.as_mut() {
                     let _ = si.write_all(b"q\n").await;
                     let _ = si.flush().await;
+                    let _ = si.shutdown().await;
                 }
                 match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
                     Ok(s) => s.ok(),
@@ -674,7 +685,8 @@ mod tests {
             Some(r"\\.\pipe\streamox_audio_stream_live_42"),
         );
         let j = args.join(" ");
-        assert!(j.contains(r"-thread_queue_size 1024 -f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_stream_live_42"));
+        assert!(j.contains(r"-f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_stream_live_42"));
+        assert!(!j.contains("-thread_queue_size"), "FFmpeg 9+ rejects -thread_queue_size on named pipes");
         assert!(j.contains("-ar 48000 -ac 2"));
         assert!(!j.contains("anullsrc"));
 

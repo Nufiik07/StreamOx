@@ -3,21 +3,37 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Resolution {
+    #[serde(rename = "p4320")]
+    P4320,
+    #[serde(rename = "p2160")]
+    P2160,
+    #[serde(rename = "p1440")]
+    P1440,
     #[default]
     #[serde(rename = "p1080")]
     P1080,
-    #[serde(rename = "p900")]
-    P900,
+    #[serde(rename = "p936", alias = "p900")]
+    P936,
     #[serde(rename = "p720")]
     P720,
+    #[serde(rename = "p480")]
+    P480,
+    #[serde(rename = "p360")]
+    P360,
 }
 
 impl Resolution {
+    /// Strictly even `(width, height)` dimensions safe for H.264/HEVC/AV1 `yuv420p` encoders.
     pub fn dimensions(self) -> (u32, u32) {
         match self {
+            Resolution::P4320 => (7680, 4320),
+            Resolution::P2160 => (3840, 2160),
+            Resolution::P1440 => (2560, 1440),
             Resolution::P1080 => (1920, 1080),
-            Resolution::P900 => (1600, 900),
+            Resolution::P936 => (1664, 936),
             Resolution::P720 => (1280, 720),
+            Resolution::P480 => (854, 480),
+            Resolution::P360 => (640, 360),
         }
     }
     pub fn as_ffmpeg_size(self) -> String {
@@ -26,13 +42,107 @@ impl Resolution {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Resolution::P1080 => "1920x1080",
-            Resolution::P900 => "1600x900",
-            Resolution::P720 => "1280x720",
+            Resolution::P4320 => "8K UHD (7680×4320)",
+            Resolution::P2160 => "4K UHD (3840×2160)",
+            Resolution::P1440 => "1440p QHD (2560×1440)",
+            Resolution::P1080 => "1080p Full HD (1920×1080)",
+            Resolution::P936 => "936p (1664×936)",
+            Resolution::P720 => "720p HD (1280×720)",
+            Resolution::P480 => "480p SD (854×480)",
+            Resolution::P360 => "360p Low (640×360)",
         }
     }
-    pub fn all() -> [Resolution; 3] {
-        [Resolution::P1080, Resolution::P900, Resolution::P720]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Resolution::P4320 => "8K",
+            Resolution::P2160 => "4K",
+            Resolution::P1440 => "1440p",
+            Resolution::P1080 => "1080p",
+            Resolution::P936 => "936p",
+            Resolution::P720 => "720p",
+            Resolution::P480 => "480p",
+            Resolution::P360 => "360p",
+        }
+    }
+    pub fn is_ultra_hd(self) -> bool {
+        matches!(self, Resolution::P4320 | Resolution::P2160)
+    }
+    /// Smart recommended bitrate in kbps for a given resolution & FPS.
+    pub fn recommended_bitrate_kbps(self, fps: u32, for_recording: bool) -> u32 {
+        let hi_fps = fps >= 50;
+        let base = match self {
+            Resolution::P4320 => if for_recording { 65_000 } else { 50_000 },
+            Resolution::P2160 => if for_recording { 35_000 } else if hi_fps { 20_000 } else { 15_000 },
+            Resolution::P1440 => if for_recording { 18_000 } else if hi_fps { 12_000 } else { 9_000 },
+            Resolution::P1080 => if for_recording { 10_000 } else if hi_fps { 6_000 } else { 4_500 },
+            Resolution::P936 => if hi_fps { 6_000 } else { 4_500 },
+            Resolution::P720 => if hi_fps { 4_500 } else { 3_000 },
+            Resolution::P480 => if hi_fps { 2_000 } else { 1_500 },
+            Resolution::P360 => 1_000,
+        };
+        if fps >= 100 && for_recording {
+            (base as f32 * 1.35) as u32
+        } else {
+            base
+        }
+    }
+    pub fn all() -> [Resolution; 8] {
+        [
+            Resolution::P4320,
+            Resolution::P2160,
+            Resolution::P1440,
+            Resolution::P1080,
+            Resolution::P936,
+            Resolution::P720,
+            Resolution::P480,
+            Resolution::P360,
+        ]
+    }
+}
+
+/// Video codec family (H.264 default for universal Twitch/Kick/YouTube; HEVC/AV1 for 4K/8K & high-efficiency recording).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl VideoCodec {
+    pub fn label(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "H.264 (Universal / Twitch & Kick)",
+            VideoCodec::Hevc => "HEVC / H.265 (4K / 8K & YouTube)",
+            VideoCodec::Av1 => "AV1 (Next-Gen GPU / YouTube)",
+        }
+    }
+    pub fn short_label(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "H.264",
+            VideoCodec::Hevc => "HEVC",
+            VideoCodec::Av1 => "AV1",
+        }
+    }
+    pub fn ffmpeg_codec_for(self, enc: EncoderKind) -> &'static str {
+        match (self, enc) {
+            (VideoCodec::H264, EncoderKind::Nvenc) => "h264_nvenc",
+            (VideoCodec::H264, EncoderKind::Amf) => "h264_amf",
+            (VideoCodec::H264, EncoderKind::Qsv) => "h264_qsv",
+            (VideoCodec::H264, EncoderKind::X264) => "libx264",
+            (VideoCodec::Hevc, EncoderKind::Nvenc) => "hevc_nvenc",
+            (VideoCodec::Hevc, EncoderKind::Amf) => "hevc_amf",
+            (VideoCodec::Hevc, EncoderKind::Qsv) => "hevc_qsv",
+            (VideoCodec::Hevc, EncoderKind::X264) => "libx265",
+            (VideoCodec::Av1, EncoderKind::Nvenc) => "av1_nvenc",
+            (VideoCodec::Av1, EncoderKind::Amf) => "av1_amf",
+            (VideoCodec::Av1, EncoderKind::Qsv) => "av1_qsv",
+            (VideoCodec::Av1, EncoderKind::X264) => "libsvtav1",
+        }
+    }
+    pub fn all() -> [VideoCodec; 3] {
+        [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1]
     }
 }
 
@@ -308,7 +418,7 @@ impl Default for AudioChannelConfig {
     fn default() -> Self {
         Self {
             id: "mic".into(),
-            label: "Microphone".into(),
+            label: "Mic/Aux".into(),
             exe_name: String::new(),
             gain_pct: 100.0,
             muted: false,
@@ -317,41 +427,36 @@ impl Default for AudioChannelConfig {
     }
 }
 
+/// Clean OBS-style default audio mixer: ONLY the 2 real OS global channels (`Mic/Aux`, `Desktop Audio`).
+/// Users can add per-app audio anytime via `+ Add Source -> Application Audio`.
 pub fn default_audio_channels() -> Vec<AudioChannelConfig> {
     vec![
         AudioChannelConfig {
             id: "mic".into(),
-            label: "Microphone".into(),
+            label: "Mic/Aux".into(),
             exe_name: String::new(),
             gain_pct: 100.0,
             muted: false,
             vod_track: true,
         },
         AudioChannelConfig {
-            id: "game".into(),
-            label: "Game Audio".into(),
-            exe_name: "game.exe".into(),
+            id: "desktop".into(),
+            label: "Desktop Audio".into(),
+            exe_name: String::new(),
             gain_pct: 100.0,
             muted: false,
             vod_track: true,
         },
-        AudioChannelConfig {
-            id: "discord".into(),
-            label: "Discord".into(),
-            exe_name: "Discord.exe".into(),
-            gain_pct: 90.0,
-            muted: false,
-            vod_track: true,
-        },
-        AudioChannelConfig {
-            id: "spotify".into(),
-            label: "Spotify (DMCA Safe)".into(),
-            exe_name: "Spotify.exe".into(),
-            gain_pct: 65.0,
-            muted: false,
-            vod_track: false, // Excluded from VOD by default!
-        },
     ]
+}
+
+/// Returns true if `channels` matches the unmodified legacy 4-channel default (`mic`, `game`, `discord`, `spotify`).
+pub fn is_legacy_default_audio_channels(channels: &[AudioChannelConfig]) -> bool {
+    channels.len() == 4
+        && channels[0].id == "mic"
+        && channels[1].id == "game"
+        && channels[2].id == "discord"
+        && channels[3].id == "spotify"
 }
 
 pub fn default_panic_shield_apps() -> Vec<String> {
@@ -403,12 +508,13 @@ pub fn default_title_presets() -> Vec<TitlePreset> {
 }
 
 /// Built-in App Theme presets + full Custom builder.
+/// Defaults to `Old` (OBS Studio 32 Yami Classic layout + StreamOx right-hand Chat dock) on fresh launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AppThemePreset {
-    #[default]
     Modern,
     Pixel,
+    #[default]
     Old,
     Kick,
     Twitch,
@@ -589,15 +695,66 @@ impl BrandIdentity {
     }
 }
 
+/// Border contrast style for Custom UI Themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BorderContrast {
+    #[default]
+    Subtle,
+    Crisp,
+    Borderless,
+}
+
+impl BorderContrast {
+    pub fn label(self) -> &'static str {
+        match self {
+            BorderContrast::Subtle => "Subtle",
+            BorderContrast::Crisp => "Crisp",
+            BorderContrast::Borderless => "Borderless",
+        }
+    }
+
+    pub fn all() -> [BorderContrast; 3] {
+        [BorderContrast::Subtle, BorderContrast::Crisp, BorderContrast::Borderless]
+    }
+}
+
+fn default_custom_bg_bar() -> String {
+    "#181B24".into()
+}
+
+fn default_custom_text_muted() -> String {
+    "#8E96A8".into()
+}
+
+fn default_custom_border_color() -> String {
+    "#262B38".into()
+}
+
+fn default_custom_font_scale() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomThemeConfig {
+    pub name: String,
     pub bg_base: String,
     pub bg_panel: String,
+    #[serde(default = "default_custom_bg_bar")]
+    pub bg_bar: String,
     pub accent: String,
     pub text_primary: String,
+    #[serde(default = "default_custom_text_muted")]
+    pub text_muted: String,
+    #[serde(default = "default_custom_border_color")]
+    pub border_color: String,
     pub corner_radius: u8,
     pub border_thickness: f32,
+    #[serde(default)]
+    pub border_contrast: BorderContrast,
+    #[serde(default = "default_custom_font_scale")]
+    pub font_scale: f32,
     pub density: UiDensity,
     pub base_layout: StudioLayoutKind,
 }
@@ -605,15 +762,140 @@ pub struct CustomThemeConfig {
 impl Default for CustomThemeConfig {
     fn default() -> Self {
         Self {
+            name: "Custom Studio".into(),
             bg_base: "#06070A".into(),
             bg_panel: "#0C0E14".into(),
+            bg_bar: "#16161B".into(),
             accent: "#2563EB".into(),
             text_primary: "#E8ECF4".into(),
+            text_muted: "#8E96A8".into(),
+            border_color: "#222530".into(),
             corner_radius: 6,
             border_thickness: 1.0,
+            border_contrast: BorderContrast::Subtle,
+            font_scale: 1.0,
             density: UiDensity::Normal,
             base_layout: StudioLayoutKind::Modern,
         }
+    }
+}
+
+/// Versioned `.soxtheme` shareable JSON envelope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SoxThemeFile {
+    format: String,
+    theme: CustomThemeConfig,
+}
+
+impl CustomThemeConfig {
+    /// Seeds a full Custom Theme from any built-in preset (for "Customize Current Theme" & "Reset to Preset Default").
+    pub fn from_preset(preset: AppThemePreset) -> Self {
+        match preset {
+            AppThemePreset::Old => Self {
+                name: "OBS Yami Custom".into(),
+                bg_base: "#121418".into(),
+                bg_panel: "#1E2028".into(),
+                bg_bar: "#242731".into(),
+                accent: "#2A52BE".into(),
+                text_primary: "#F5F7FA".into(),
+                text_muted: "#A6ACBE".into(),
+                border_color: "#2E323E".into(),
+                corner_radius: 4,
+                border_thickness: 1.0,
+                border_contrast: BorderContrast::Subtle,
+                font_scale: 1.0,
+                density: UiDensity::Normal,
+                base_layout: StudioLayoutKind::ClassicBottomDock,
+            },
+            AppThemePreset::Kick => Self {
+                name: "KickOx Custom".into(),
+                bg_base: "#09090B".into(),
+                bg_panel: "#111115".into(),
+                bg_bar: "#16161B".into(),
+                accent: "#53FC18".into(),
+                text_primary: "#F3F5F9".into(),
+                text_muted: "#8E94A4".into(),
+                border_color: "#222228".into(),
+                corner_radius: 4,
+                border_thickness: 1.0,
+                border_contrast: BorderContrast::Subtle,
+                font_scale: 1.0,
+                density: UiDensity::Normal,
+                base_layout: StudioLayoutKind::KickPlayerBar,
+            },
+            AppThemePreset::Twitch => Self {
+                name: "TwitchOx Custom".into(),
+                bg_base: "#09090B".into(),
+                bg_panel: "#111115".into(),
+                bg_bar: "#16161B".into(),
+                accent: "#9146FF".into(),
+                text_primary: "#F3F5F9".into(),
+                text_muted: "#8E94A4".into(),
+                border_color: "#222228".into(),
+                corner_radius: 4,
+                border_thickness: 1.0,
+                border_contrast: BorderContrast::Subtle,
+                font_scale: 1.0,
+                density: UiDensity::Normal,
+                base_layout: StudioLayoutKind::TwitchStreamManager,
+            },
+            AppThemePreset::YouTube => Self {
+                name: "YouTubeOx Custom".into(),
+                bg_base: "#09090B".into(),
+                bg_panel: "#111115".into(),
+                bg_bar: "#16161B".into(),
+                accent: "#FF0033".into(),
+                text_primary: "#F3F5F9".into(),
+                text_muted: "#8E94A4".into(),
+                border_color: "#222228".into(),
+                corner_radius: 4,
+                border_thickness: 1.0,
+                border_contrast: BorderContrast::Subtle,
+                font_scale: 1.0,
+                density: UiDensity::Normal,
+                base_layout: StudioLayoutKind::YouTubeStudio,
+            },
+            AppThemePreset::Pixel => Self {
+                name: "Pixel Arcade Custom".into(),
+                bg_base: "#0B0C14".into(),
+                bg_panel: "#11131F".into(),
+                bg_bar: "#181B2C".into(),
+                accent: "#38BDF8".into(),
+                text_primary: "#F1F5FF".into(),
+                text_muted: "#A6B3D4".into(),
+                border_color: "#262C46".into(),
+                corner_radius: 0,
+                border_thickness: 2.0,
+                border_contrast: BorderContrast::Crisp,
+                font_scale: 1.0,
+                density: UiDensity::Normal,
+                base_layout: StudioLayoutKind::PixelArcade,
+            },
+            AppThemePreset::Modern | AppThemePreset::Custom => Self::default(),
+        }
+    }
+
+    /// Exports this custom UI theme to shareable `.soxtheme` JSON.
+    pub fn to_soxtheme_json(&self) -> anyhow::Result<String> {
+        let env = SoxThemeFile {
+            format: "streamox_theme_v1".into(),
+            theme: self.clone(),
+        };
+        Ok(serde_json::to_string_pretty(&env)?)
+    }
+
+    /// Imports a `.soxtheme` JSON file (accepting both the versioned envelope and raw `CustomThemeConfig`).
+    pub fn from_soxtheme_json(raw: &str) -> anyhow::Result<Self> {
+        if let Ok(env) = serde_json::from_str::<SoxThemeFile>(raw) {
+            let mut t = env.theme;
+            t.corner_radius = t.corner_radius.min(10);
+            t.font_scale = t.font_scale.clamp(0.85, 1.25);
+            return Ok(t);
+        }
+        let mut t: CustomThemeConfig = serde_json::from_str(raw)?;
+        t.corner_radius = t.corner_radius.min(10);
+        t.font_scale = t.font_scale.clamp(0.85, 1.25);
+        Ok(t)
     }
 }
 
@@ -1342,6 +1624,123 @@ impl PanicRestoreSnapshot {
     }
 }
 
+/// Returns the user-writable fallback directory (`%APPDATA%\StreamOx` on Windows).
+pub fn appdata_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata).join("StreamOx");
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return PathBuf::from(local).join("StreamOx");
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".config").join("streamox");
+        }
+    }
+    std::env::temp_dir().join("streamox")
+}
+
+/// Checks whether `dir` is writable by attempting to create & remove a tiny probe file.
+pub fn is_dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".streamox_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Writes `content` to `path` cleanly on Windows without failing on transient `os error 5` locks:
+/// 1. Retries up to 3 times (30ms backoff), trying atomic `.tmp` rename first and falling back
+///    to direct open/truncate/write if `rename` hits `PermissionDenied`.
+/// 2. If the target directory itself is non-writable (`PermissionDenied`), falls back automatically
+///    to `%APPDATA%\StreamOx\<filename>` (creating it if needed) and returns the actual written path.
+pub fn write_string_resilient(path: &Path, content: &str) -> anyhow::Result<PathBuf> {
+    use std::io::Write;
+
+    let try_write_target = |target: &Path| -> std::io::Result<()> {
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = target.with_extension(format!(
+            "{}.tmp.{}",
+            target.extension().and_then(|e| e.to_str()).unwrap_or("cfg"),
+            std::process::id()
+        ));
+        let mut last_err: Option<std::io::Error> = None;
+        for attempt in 0..3 {
+            // Try atomic temp + rename first
+            let atomic_res = (|| -> std::io::Result<()> {
+                {
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .open(&tmp)?;
+                    f.write_all(content.as_bytes())?;
+                    f.flush()?;
+                }
+                std::fs::rename(&tmp, target)
+            })();
+
+            match atomic_res {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    // On Windows, `rename` over an existing file frequently returns AccessDenied (os error 5).
+                    // Immediately fall back to direct truncate+write!
+                    let direct_res = (|| -> std::io::Result<()> {
+                        let mut f = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(true)
+                            .open(target)?;
+                        f.write_all(content.as_bytes())?;
+                        f.flush()
+                    })();
+                    match direct_res {
+                        Ok(()) => return Ok(()),
+                        Err(de) => {
+                            last_err = Some(if de.kind() == std::io::ErrorKind::PermissionDenied { de } else { e });
+                            if attempt < 2 {
+                                std::thread::sleep(std::time::Duration::from_millis(30));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "write failed")))
+    };
+
+    match try_write_target(path) {
+        Ok(()) => Ok(path.to_path_buf()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let fname = path
+                .file_name()
+                .map(|f| f.to_os_string())
+                .unwrap_or_else(|| std::ffi::OsString::from("config.toml"));
+            let fallback_dir = appdata_data_dir();
+            let fallback_path = fallback_dir.join(fname);
+            try_write_target(&fallback_path)?;
+            Ok(fallback_path)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Resolves the active StreamOx data directory.
 /// When a `portable.txt` marker exists alongside `exe_dir`, keeps all configs/scenes/packs/clips inside `exe_dir`!
 pub fn resolve_data_dir_with_exe(exe_dir: Option<&Path>, fallback_cwd: &Path) -> (PathBuf, bool) {
@@ -1354,27 +1753,48 @@ pub fn resolve_data_dir_with_exe(exe_dir: Option<&Path>, fallback_cwd: &Path) ->
 }
 
 /// Resolves the active data directory for the running `streamox.exe` process.
+/// Automatically falls back to `%APPDATA%\StreamOx\` when the current working directory is read-only.
 pub fn resolve_runtime_data_dir() -> (PathBuf, bool) {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    resolve_data_dir_with_exe(exe_dir.as_deref(), &cwd)
+    let (chosen, portable) = resolve_data_dir_with_exe(exe_dir.as_deref(), &cwd);
+    if is_dir_writable(&chosen) {
+        (chosen, portable)
+    } else {
+        let appdata = appdata_data_dir();
+        let _ = std::fs::create_dir_all(&appdata);
+        (appdata, false)
+    }
 }
 
-/// Compares semantic versions (`"1.2.0"` vs `"v1.3.0"`). Returns `true` if `latest > current`.
+/// Compares semantic versions (`"1.5.0-beta.1"` vs `"v1.5.0-beta.2"` or `"v1.5.0"`).
+/// Returns `true` iff `latest > current`.
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    let parse = |s: &str| -> (u32, u32, u32) {
+    fn parse(s: &str) -> ((u32, u32, u32), bool, u32) {
         let clean = s.trim().trim_start_matches(['v', 'V']);
-        let mut it = clean.split('.').map(|p| {
+        let (core, pre) = match clean.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (clean, None),
+        };
+        let mut it = core.split('.').map(|p| {
             p.chars()
                 .take_while(|c| c.is_ascii_digit())
                 .collect::<String>()
                 .parse::<u32>()
                 .unwrap_or(0)
         });
-        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
-    };
+        let maj = it.next().unwrap_or(0);
+        let min = it.next().unwrap_or(0);
+        let pat = it.next().unwrap_or(0);
+        let is_stable = pre.is_none();
+        let pre_num = pre
+            .and_then(|p| p.split(|c: char| !c.is_ascii_digit()).rfind(|x| !x.is_empty()))
+            .and_then(|d| d.parse::<u32>().ok())
+            .unwrap_or(0);
+        ((maj, min, pat), is_stable, pre_num)
+    }
     parse(latest) > parse(current)
 }
 
@@ -1612,6 +2032,7 @@ pub struct AppConfig {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub encoder: EncoderKind,
+    pub video_codec: VideoCodec,
     pub capture_backend: CaptureBackend,
     /// ddagrab output index (monitor).
     pub capture_monitor: u32,
@@ -1658,6 +2079,12 @@ pub struct AppConfig {
     // v1.2 Performance Sleep Mode, Outbound Compositor & GitHub Auto-Updater
     pub perf_sleep_enabled: bool,
     pub perf_sleep_target: PerformanceSleepTarget,
+    /// UI preview FPS cap decoupled from 60 FPS stream/recording output (`15`, `30`, or `60`).
+    pub preview_fps: u32,
+    /// Automatically pauses preview texture uploads and VU repaints when window is minimized.
+    pub auto_pause_minimized: bool,
+    /// 1-Click Performance Mode: disables live canvas preview rendering while keeping Stream/Record/Audio/Chat at full speed.
+    pub performance_mode: bool,
     pub composite_overlays_into_stream: bool,
     pub github_update_repo: String,
     pub check_updates_on_startup: bool,
@@ -1782,6 +2209,7 @@ impl Default for AppConfig {
             fps: 60,
             bitrate_kbps: 6000,
             encoder: EncoderKind::Nvenc,
+            video_codec: VideoCodec::H264,
             capture_backend: CaptureBackend::GdiGrab,
             capture_monitor: 0,
             capture_window: String::new(),
@@ -1814,12 +2242,15 @@ impl Default for AppConfig {
             recent_categories: Vec::new(),
             perf_sleep_enabled: false,
             perf_sleep_target: PerformanceSleepTarget::KeepChatOnly,
+            preview_fps: 30,
+            auto_pause_minimized: true,
+            performance_mode: false,
             composite_overlays_into_stream: true,
             github_update_repo: "Nufiik07/streamox".into(),
-            check_updates_on_startup: false,
+            check_updates_on_startup: true,
             language: crate::i18n::AppLanguage::En,
             studio_mode_enabled: false,
-            mixer_vertical_meters: true,
+            mixer_vertical_meters: false,
             virtual_cam_device_name: "StreamOx Virtual Camera".into(),
             active_profile: "Default".into(),
             active_collection: "Default".into(),
@@ -1875,7 +2306,7 @@ impl Default for AppConfig {
             dynamic_bitrate_enabled: true,
             vod_track_enabled: true,
             audio_mixer_open: false,
-            theme_preset: AppThemePreset::Modern,
+            theme_preset: AppThemePreset::Old,
             custom_theme: CustomThemeConfig::default(),
             auto_platform_brand: true,
             overlay_sync_accent: true,
@@ -1897,18 +2328,44 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Load config from `path`; falls back to defaults when missing or invalid.
+    /// Load config from `path` (or `%APPDATA%\StreamOx\config.toml` fallback if `path` doesn't exist yet);
+    /// on fresh first launch, auto-detects OS language cleanly.
     pub fn load_or_default(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        let raw = std::fs::read_to_string(path).ok().or_else(|| {
+            let fb = appdata_data_dir().join(
+                path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("config.toml")),
+            );
+            if fb != path {
+                std::fs::read_to_string(fb).ok()
+            } else {
+                None
+            }
+        });
+        match raw {
+            Some(s) => {
+                let mut cfg: Self = toml::from_str(&s).unwrap_or_default();
+                if cfg.audio_channels.is_empty() || is_legacy_default_audio_channels(&cfg.audio_channels) {
+                    cfg.audio_channels = default_audio_channels();
+                }
+                cfg
+            }
+            None => {
+                let mut cfg = Self::default();
+                cfg.language = crate::i18n::detect_os_language();
+                cfg
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        self.save_resilient(path).map(|_| ())
+    }
+
+    /// Saves config with 3-retry direct-write fallback and automatic `%APPDATA%\StreamOx\` fallback
+    /// if the target directory denies write access (`os error 5`), returning the actual saved path.
+    pub fn save_resilient(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let s = toml::to_string_pretty(self)?;
-        std::fs::write(path, s)?;
-        Ok(())
+        write_string_resilient(path, &s)
     }
 
     /// Ingest base URL without the stream key.
@@ -2152,7 +2609,7 @@ mod tests {
         let mut c = AppConfig::default();
         c.twitch_channel = "foo".into();
         c.encoder = EncoderKind::Amf;
-        c.resolution = Resolution::P900;
+        c.resolution = Resolution::P936;
         c.audio_device = Some("Mic".into());
         c.workspace_mode = WorkspaceMode::Dashboard;
         c.startup_mode = WorkspaceMode::ChatOnly;
@@ -2220,6 +2677,7 @@ mod tests {
                 border_thickness: 2.0,
                 density: UiDensity::Compact,
                 base_layout: StudioLayoutKind::PixelArcade,
+                ..Default::default()
             };
             let s = toml::to_string_pretty(&c).unwrap();
             let back: AppConfig = toml::from_str(&s).unwrap();
@@ -2379,6 +2837,67 @@ mod tests {
         assert!(is_newer_version("1.2.0", "1.2.1"));
         assert!(!is_newer_version("1.2.0", "v1.2.0"));
         assert!(!is_newer_version("1.2.0", "v1.1.9"));
+        // Prerelease beta comparison
+        assert!(is_newer_version("1.5.0-beta.1", "v1.5.0-beta.2"));
+        assert!(is_newer_version("1.5.0-beta.1", "v1.5.0"));
+        assert!(!is_newer_version("1.5.0", "v1.5.0-beta.9"));
+        assert!(!is_newer_version("1.5.0-beta.2", "v1.5.0-beta.2"));
+    }
+
+    #[test]
+    fn classic_obs_is_default_and_video_presets_8k_to_sd_are_even() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.theme_preset, AppThemePreset::Old);
+        assert!(cfg.check_updates_on_startup);
+        assert_eq!(cfg.resolution, Resolution::P1080);
+        assert_eq!(cfg.video_codec, VideoCodec::H264);
+
+        assert_eq!(Resolution::all().len(), 8);
+        for res in Resolution::all() {
+            let (w, h) = res.dimensions();
+            assert_eq!(w % 2, 0, "{res:?} width must be even");
+            assert_eq!(h % 2, 0, "{res:?} height must be even");
+            let rec_stream = res.recommended_bitrate_kbps(60, false);
+            let rec_record = res.recommended_bitrate_kbps(60, true);
+            assert!((800..=80_000).contains(&rec_stream));
+            assert!((800..=80_000).contains(&rec_record));
+        }
+        assert!(Resolution::P4320.is_ultra_hd());
+        assert!(Resolution::P2160.is_ultra_hd());
+        assert!(!Resolution::P1080.is_ultra_hd());
+
+        assert_eq!(VideoCodec::H264.ffmpeg_codec_for(EncoderKind::Nvenc), "h264_nvenc");
+        assert_eq!(VideoCodec::Hevc.ffmpeg_codec_for(EncoderKind::Nvenc), "hevc_nvenc");
+        assert_eq!(VideoCodec::Av1.ffmpeg_codec_for(EncoderKind::Nvenc), "av1_nvenc");
+        assert_eq!(VideoCodec::Hevc.ffmpeg_codec_for(EncoderKind::X264), "libx265");
+        assert_eq!(VideoCodec::Av1.ffmpeg_codec_for(EncoderKind::X264), "libsvtav1");
+    }
+
+    #[test]
+    fn custom_soxtheme_json_roundtrip_and_preset_reset() {
+        let mut theme = CustomThemeConfig::from_preset(AppThemePreset::Old);
+        assert_eq!(theme.bg_base, "#121418");
+        assert_eq!(theme.accent, "#2A52BE");
+
+        theme.name = "Midnight Emerald".into();
+        theme.accent = "#10B981".into();
+        theme.bg_bar = "#10161D".into();
+        theme.text_muted = "#8492A6".into();
+        theme.border_color = "#1F2937".into();
+        theme.corner_radius = 8;
+        theme.font_scale = 1.15;
+        theme.border_contrast = BorderContrast::Crisp;
+
+        let json = theme.to_soxtheme_json().expect("export .soxtheme");
+        assert!(json.contains("streamox_theme_v1"));
+        let imported = CustomThemeConfig::from_soxtheme_json(&json).expect("import .soxtheme");
+        assert_eq!(imported, theme);
+
+        // Reset to preset default restores exact preset colors cleanly
+        let reset = CustomThemeConfig::from_preset(AppThemePreset::Kick);
+        assert_eq!(reset.accent, "#53FC18");
+        assert_eq!(reset.font_scale, 1.0);
+        assert_eq!(reset.border_contrast, BorderContrast::Subtle);
     }
 
     #[test]

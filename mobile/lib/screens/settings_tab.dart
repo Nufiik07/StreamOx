@@ -1,6 +1,7 @@
 // Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/streamox_models.dart';
@@ -31,109 +32,197 @@ class _SettingsTabState extends State<SettingsTab> {
     super.dispose();
   }
 
+  Future<void> _openLanguagePicker(StreamOxClient c) async {
+    final searchCtrl = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: StreamOxColors.bgCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: StreamOxColors.border, width: 0.8),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final q = searchCtrl.text.trim().toLowerCase();
+            final list = AppLang.values.where((l) {
+              if (q.isEmpty) return true;
+              return l.displayLabel.toLowerCase().contains(q) || l.isoCode.contains(q);
+            }).toList();
+            return SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.65,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('${trMob(c.lang, "language").toUpperCase()} (26)', style: StreamOxType.sectionLabel()),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: searchCtrl,
+                      onChanged: (_) => setSheetState(() {}),
+                      decoration: InputDecoration(
+                        hintText: trMob(c.lang, 'search_language'),
+                        prefixIcon: const Icon(CupertinoIcons.search, size: 17, color: StreamOxColors.textMuted),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: ListView.builder(
+                        physics: studioScrollPhysics(ctx),
+                        itemCount: list.length,
+                        itemBuilder: (_, idx) {
+                          final l = list[idx];
+                          final active = c.lang == l;
+                          return ListTile(
+                            dense: true,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            tileColor: active ? c.accent.color.withValues(alpha: 0.14) : null,
+                            title: Text(
+                              l.displayLabel,
+                              style: TextStyle(
+                                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                                color: active ? c.accent.color : StreamOxColors.textPrimary,
+                              ),
+                            ),
+                            trailing: active ? Icon(CupertinoIcons.check_mark, size: 16, color: c.accent.color) : null,
+                            onTap: () {
+                              c.setLang(l);
+                              Navigator.pop(ctx);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    searchCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.client;
     final p = c.profile;
+    final acc = c.accent;
 
     return ListView(
-      padding: const EdgeInsets.all(14),
+      physics: studioScrollPhysics(context),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 96),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Text('HOME PC CONNECTION', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: StreamOxColors.textMuted)),
-                    Spacer(),
-                    BetaBadge(),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  p != null ? '${p.httpBase}  (${c.connected ? "Connected" : "Reconnecting..."})' : 'Not paired',
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: c.accent.color, foregroundColor: c.accent.onAccent),
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => ConnectScreen(client: c)),
-                      ),
-                      child: const Text('Re-Pair / Scan QR'),
+        // 1. HOME PC CONNECTION
+        StudioModule(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text('HOME PC CONNECTION', style: StreamOxType.sectionLabel()),
+                  const Spacer(),
+                  const BetaBadge(),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                p != null
+                    ? '${p.httpBase}  ·  ${c.connected ? "Connected" : "Reconnecting..."}'
+                    : 'Standalone Phone Mode (Not paired to PC)',
+                style: StreamOxType.mono(size: 12),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  StudioActionTile(
+                    label: 'Re-Pair / Scan QR',
+                    icon: CupertinoIcons.qrcode_viewfinder,
+                    active: true,
+                    activeColor: acc.color,
+                    activeTextColor: acc.onAccent,
+                    onTap: () => Navigator.push(
+                      context,
+                      CupertinoPageRoute(builder: (_) => ConnectScreen(client: c)),
                     ),
-                    const SizedBox(width: 8),
-                    if (p != null)
-                      OutlinedButton(
-                        onPressed: () => c.disconnectAndClear(),
-                        child: const Text('Forget PC'),
-                      ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                  if (p != null)
+                    StudioActionTile(
+                      label: 'Forget PC',
+                      onTap: () => c.disconnectAndClear(),
+                    ),
+                ],
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
 
-        // WAKE-ON-LAN
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('WAKE-ON-LAN (WAKE SLEEPING HOME PC)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: StreamOxColors.textMuted)),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _macCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Home PC MAC Address',
-                    hintText: 'AA:BB:CC:DD:EE:FF',
-                  ),
-                  onChanged: c.setWolMac,
+        // 2. WAKE-ON-LAN
+        StudioModule(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('WAKE-ON-LAN · HOME PC', style: StreamOxType.sectionLabel()),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _macCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Home PC MAC Address',
+                  hintText: 'AA:BB:CC:DD:EE:FF',
                 ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    await c.setWolMac(_macCtrl.text);
-                    final msg = await c.sendWakeOnLan();
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-                    }
-                  },
-                  icon: const Icon(Icons.power_settings_new),
-                  label: const Text('Send Wake-on-LAN Magic Packet'),
-                ),
-              ],
-            ),
+                onChanged: c.setWolMac,
+              ),
+              const SizedBox(height: 10),
+              StudioActionTile(
+                label: 'Send Wake-on-LAN Packet',
+                icon: CupertinoIcons.power,
+                onTap: () async {
+                  await c.setWolMac(_macCtrl.text);
+                  final msg = await c.sendWakeOnLan();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                  }
+                },
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
 
-        // NO DAY OFF REMINDER SCHEDULE
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('NO DAY OFF PUSH REMINDER', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: StreamOxColors.textMuted)),
-                const SizedBox(height: 8),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    'Daily reminder at ${c.reminderHour.toString().padLeft(2, "0")}:${c.reminderMinute.toString().padLeft(2, "0")}',
+        // 3. NO DAY OFF PUSH REMINDER
+        StudioModule(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('NO DAY OFF PUSH REMINDER', style: StreamOxType.sectionLabel()),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Daily at ${c.reminderHour.toString().padLeft(2, "0")}:${c.reminderMinute.toString().padLeft(2, "0")}',
+                          style: StreamOxType.mono(size: 14, weight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Only notifies if today\'s stream goal is not complete.',
+                          style: TextStyle(fontSize: 11.5, color: StreamOxColors.textMuted),
+                        ),
+                      ],
+                    ),
                   ),
-                  subtitle: const Text('Fires only if today\'s stream goal is not completed yet.', style: TextStyle(fontSize: 12, color: StreamOxColors.textMuted)),
-                  trailing: OutlinedButton(
-                    onPressed: () async {
+                  StudioActionTile(
+                    label: 'Change',
+                    onTap: () async {
                       final picked = await showTimePicker(
                         context: context,
                         initialTime: TimeOfDay(hour: c.reminderHour, minute: c.reminderMinute),
@@ -142,69 +231,74 @@ class _SettingsTabState extends State<SettingsTab> {
                         await c.setReminderSchedule(picked.hour, picked.minute);
                       }
                     },
-                    child: const Text('Change'),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
 
-        // ACCENT & LANGUAGE
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('PLATFORM ACCENT & LANGUAGE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: StreamOxColors.textMuted)),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: PlatformAccent.values.map((a) {
-                    return ChoiceChip(
-                      label: Text(a.label),
-                      selected: c.accent == a,
-                      selectedColor: a.color,
-                      labelStyle: TextStyle(color: c.accent == a ? a.onAccent : StreamOxColors.textPrimary),
-                      onSelected: (_) => c.setAccent(a),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  children: AppLang.values.map((l) {
-                    return ChoiceChip(
-                      label: Text('${l.code} · ${l.label}'),
-                      selected: c.lang == l,
-                      onSelected: (_) => c.setLang(l),
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
+        // 4. ACCENT & LANGUAGE
+        StudioModule(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('PLATFORM ACCENT & LANGUAGE', style: StreamOxType.sectionLabel()),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: PlatformAccent.values.map((a) {
+                  return StudioActionTile(
+                    label: a.label,
+                    active: c.accent == a,
+                    activeColor: a.color,
+                    activeTextColor: a.onAccent,
+                    onTap: () => c.setAccent(a),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(trMob(c.lang, 'language'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 2),
+                        Text(c.lang.displayLabel, style: StreamOxType.mono(size: 12, color: acc.color)),
+                      ],
+                    ),
+                  ),
+                  StudioActionTile(
+                    label: 'Choose (26)',
+                    icon: CupertinoIcons.globe,
+                    active: true,
+                    activeColor: acc.color,
+                    activeTextColor: acc.onAccent,
+                    onTap: () => _openLanguagePicker(c),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
 
-        // ABOUT & BETA FEEDBACK
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('STREAMOX MOBILE v1.5.0-beta.1', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                SizedBox(height: 4),
-                Text(
-                  '© 2026 StreamOx Studio (Nufiiik) · GNU AGPL-3.0-only\nReport beta feedback & issues at https://github.com/Nufiik07/streamox/issues',
-                  style: TextStyle(color: StreamOxColors.textMuted, fontSize: 12),
-                ),
-              ],
-            ),
+        // 5. OWNERSHIP & LICENSE
+        StudioModule(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('STREAMOX MOBILE v1.5.0-BETA', style: StreamOxType.mono(size: 12, weight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              const Text(
+                '© 2026 StreamOx Studio (Nufiiik) · GNU AGPL-3.0-only\nDirect Phone Broadcaster + Home-PC Remote Studio\nhttps://github.com/Nufiik07/streamox',
+                style: TextStyle(color: StreamOxColors.textMuted, fontSize: 11.5, height: 1.45),
+              ),
+            ],
           ),
         ),
       ],

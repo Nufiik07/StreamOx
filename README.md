@@ -45,8 +45,8 @@
       Multi-layer Display, Window, Game, Webcam, Video, Slideshow, and Nested Scene capture with Studio Mode (Preview/Program), per-source filter stacks, Instant Replay, and 1-click OBS JSON import.
     </td>
     <td width="50%" valign="top">
-      <strong>6 Themes &amp; Easy Mode</strong><br />
-      Purpose-built layouts for every creator: Pro Graphite, KickOx, TwitchOx, YouTubeOx, 8-Bit Pixel, Custom, and Classic Easy Mode with oversized beginner controls and <code>EN</code>/<code>SK</code>/<code>CZ</code> localization.
+      <strong>6 Themes &amp; 26 Languages</strong><br />
+      Matte graphite native layouts (Pro Graphite, KickOx, TwitchOx, YouTubeOx, 8-Bit Pixel, Custom, and Classic Easy Mode) with full 26-language European localization across desktop and mobile.
     </td>
   </tr>
   <tr>
@@ -75,28 +75,7 @@
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/studio.png" alt="StreamOx Modern Pro Studio" width="100%" /><br />
-      <sub><strong>Modern Pro Studio</strong> — Neutral graphite workspace &amp; multi-layer stage</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/kickox.png" alt="KickOx Dynamic Studio" width="100%" /><br />
-      <sub><strong>KickOx Theme</strong> — Dynamic platform branding &amp; unified chat</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/classic-easy.png" alt="StreamOx Classic Easy Mode" width="100%" /><br />
-      <sub><strong>Classic Easy Mode</strong> — Simplified layout for fast onboarding</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/dashboard.png" alt="StreamOx Creator Dashboard" width="100%" /><br />
-      <sub><strong>Creator Dashboard</strong> — Pro Bot, telemetry, streaks, replay &amp; quick controls</sub>
-    </td>
-  </tr>
-</table>
+Real desktop captures of `streamox.exe` (`studio.png`, `kickox.png`, `classic-easy.png`, `dashboard.png`) can be dropped into [`docs/screenshots/`](docs/screenshots/README.md) — StreamOx never ships synthetic wireframe mockups.
 
 ---
 

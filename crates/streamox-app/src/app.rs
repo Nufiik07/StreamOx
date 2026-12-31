@@ -14,7 +14,7 @@ use streamox_bot::{
     UtilityAction,
 };
 use streamox_core::{
-    is_inside_home_zone, is_newer_version, resolve_runtime_data_dir, AlertKind, AppConfig,
+    is_inside_home_zone, resolve_runtime_data_dir, AlertKind, AppConfig,
     AppThemePreset, BridgeEvent, CategoryGroupTab, ChatBadge, ChatDockPosition, ChatPlatform,
     EventBus, GhostHudCorner, LayoutPreset, MacroStep, MarketplacePack, MarketplaceRegistry,
     ModAction, PackCategory, PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget,
@@ -25,12 +25,13 @@ use streamox_core::{
 };
 use streamox_emotes::EmoteProviderFlags;
 use streamox_engine::{
-    get_foreground_exe, list_dshow_video_devices, list_visible_windows, list_wasapi_input_devices,
-    list_wasapi_output_devices, list_windows_tts_voices, matches_process_list,
-    process_webcam_frame, run_auto_optimize, FfmpegBackend, HypeConfig, HypeDetector,
-    LocalRecorder, OptimizeReport, PreviewCapture, PreviewFrame, PreviewTarget, RealAudioEngine,
-    ReplayBuffer, TtsEngine, TtsRequest, VideoDecodeSpec, VideoSourcePlayer, WebcamCapture,
-    WebcamEffectParams, WebcamLutPreset, WindowInfo,
+    downscale_rgba_if_needed, get_foreground_exe, list_dshow_video_devices, list_visible_windows,
+    list_wasapi_input_devices, list_wasapi_output_devices, list_windows_tts_voices,
+    matches_process_list, process_webcam_frame_into, run_auto_optimize, FfmpegBackend, HypeConfig,
+    HypeDetector, LocalRecorder, OptimizeReport, PreviewCapture, PreviewFrame, PreviewTarget,
+    RealAudioEngine, ReplayBuffer, TtsEngine, TtsRequest, VideoDecodeSpec, VideoSourcePlayer,
+    WebcamCapture, WebcamEffectParams, WebcamLutPreset, WindowInfo, MAX_PREVIEW_TEX_H,
+    MAX_PREVIEW_TEX_W,
 };
 use streamox_irl::{
     detect_network_ips, format_privacy_location, DisconnectProtector, IrlSignalState,
@@ -239,10 +240,14 @@ pub struct StreamOxApp {
     pub kick: Option<KickClientHandle>,
     pub youtube: Option<YouTubeClientHandle>,
 
-    // Live Preview Capture
+    // Live Preview Capture (decoupled UI preview FPS + zero-alloc frame pool & scratch buffers)
     pub preview: PreviewCapture,
     pub preview_texture: Option<egui::TextureHandle>,
     pub last_preview_seq: u64,
+    pub last_preview_upload: Instant,
+    pub preview_downscale_scratch: Vec<u8>,
+    pub webcam_scratch: Vec<u8>,
+    pub webcam_blur_scratch: Vec<u8>,
 
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -308,6 +313,8 @@ pub struct StreamOxApp {
     pub marketplace_search: String,
     pub marketplace_category: PackCategory,
     pub marketplace_install_pending: Option<MarketplacePack>,
+    pub marketplace_pack_accent: String,
+    pub marketplace_sync_accent: bool,
     pub twitch_drawer_open: bool,
     pub last_window_title: String,
 
@@ -397,12 +404,13 @@ pub struct StreamOxApp {
     pub scene_redo_stack: Vec<SceneCollection>,
     pub anim_preview: Option<(String, Instant)>,
     pub portable_mode: bool,
-    pub update_status: Arc<Mutex<Option<(String, String)>>>,
-    pub update_checking: bool,
+    pub updater: crate::updater::UpdaterState,
+    pub diagnostics: crate::ui::diagnostics::DiagnosticsState,
 
     // v1.3 OBS-Killer Source Modals, Studio Mode (Preview/Program), Virtual Cam, Zoom/Pan & Sys Stats
     pub add_source_modal: crate::ui::add_source_modal::AddSourceModalState,
     pub filters_modal: crate::ui::filters_modal::FiltersModalState,
+    pub obs_classic: crate::ui::obs_modals::ObsClassicState,
     pub program_scene: Option<streamox_overlay::OverlayScene>,
     pub virtual_cam_active: bool,
     pub virtual_cam_status: String,
@@ -495,6 +503,7 @@ pub struct StreamOxApp {
     pub bot_new_domain: String,
     pub bot_new_quote: String,
     pub bot_viewer_search: String,
+    pub lang_search_query: String,
     pub chat_pacer: crate::chat_pacing::ChatPacer,
 }
 
@@ -515,7 +524,11 @@ impl StreamOxApp {
             monitor_index: config.capture_monitor,
             window_title: config.capture_window.clone(),
         };
-        let preview = PreviewCapture::spawn(config.preview_enabled, initial_target);
+        // Only wake GDI screen capture on startup if a visible capture source exists on the active scene
+        let initial_has_cap = scenes.active_scene().map_or(false, scene_has_visible_capture);
+        let initial_preview = config.preview_enabled && !config.performance_mode && initial_has_cap;
+        let preview = PreviewCapture::spawn(initial_preview, initial_target);
+        preview.set_fps(config.preview_fps);
         let replay_buffer = ReplayBuffer::new(bus.clone());
         let bot_config_path = PathBuf::from("bot.toml");
         let bot_config = BotConfig::load_or_default(&bot_config_path);
@@ -559,6 +572,10 @@ impl StreamOxApp {
             preview,
             preview_texture: None,
             last_preview_seq: 0,
+            last_preview_upload: Instant::now() - Duration::from_secs(1),
+            preview_downscale_scratch: Vec::new(),
+            webcam_scratch: Vec::new(),
+            webcam_blur_scratch: Vec::new(),
             config,
             config_path,
             draft: None,
@@ -615,6 +632,8 @@ impl StreamOxApp {
             marketplace_search: String::new(),
             marketplace_category: PackCategory::All,
             marketplace_install_pending: None,
+            marketplace_pack_accent: "#2A52BE".into(),
+            marketplace_sync_accent: true,
             twitch_drawer_open: true,
             last_window_title: String::new(),
             pet_state,
@@ -692,10 +711,11 @@ impl StreamOxApp {
             scene_redo_stack: Vec::new(),
             anim_preview: None,
             portable_mode,
-            update_status: Arc::new(Mutex::new(None)),
-            update_checking: false,
+            updater: crate::updater::UpdaterState::default(),
+            diagnostics: crate::ui::diagnostics::DiagnosticsState::default(),
             add_source_modal: crate::ui::add_source_modal::AddSourceModalState::default(),
             filters_modal: crate::ui::filters_modal::FiltersModalState::default(),
+            obs_classic: crate::ui::obs_modals::ObsClassicState::default(),
             program_scene: scenes.active_scene().cloned(),
             virtual_cam_active: false,
             virtual_cam_status: String::new(),
@@ -748,7 +768,7 @@ impl StreamOxApp {
             streak_last_tick: Instant::now(),
             minigames,
             trivia_path,
-            replay_ring: VecDeque::with_capacity(160),
+            replay_ring: VecDeque::new(),
             last_replay_ring_sample: Instant::now(),
             replay_playback: None,
             automod_config,
@@ -775,6 +795,7 @@ impl StreamOxApp {
             bot_new_domain: String::new(),
             bot_new_quote: String::new(),
             bot_viewer_search: String::new(),
+            lang_search_query: String::new(),
             chat_pacer: crate::chat_pacing::ChatPacer::default(),
         }
     }
@@ -836,6 +857,11 @@ impl StreamOxApp {
     pub fn reload_emotes(&mut self) {
         let tw = Some(self.config.twitch_channel.clone()).filter(|s| !s.trim().is_empty());
         let kk = Some(self.config.kick_channel.clone()).filter(|s| !s.trim().is_empty());
+        let yt = Some(self.config.youtube_channel_or_video.clone()).filter(|s| !s.trim().is_empty());
+        // Lazy-load emote catalogs ONLY when a streaming chat channel is actually configured
+        if tw.is_none() && kk.is_none() && yt.is_none() {
+            return;
+        }
         let flags = self.emote_flags();
         self.emotes.reload_for_channels(&self.rt, tw, kk, flags);
     }
@@ -1173,9 +1199,32 @@ impl StreamOxApp {
         }
     }
 
+    /// Immediately reclaims temporary capture, replay, scratch, and audio queue RAM
+    /// when streaming/recording/replay stops or Performance Mode / Minimize activates.
+    pub fn reclaim_idle_memory(&mut self) {
+        self.replay_ring.clear();
+        self.replay_ring.shrink_to_fit();
+        self.replay_playback = None;
+        self.preview_downscale_scratch.clear();
+        self.preview_downscale_scratch.shrink_to_fit();
+        self.webcam_scratch.clear();
+        self.webcam_scratch.shrink_to_fit();
+        self.webcam_blur_scratch.clear();
+        self.webcam_blur_scratch.shrink_to_fit();
+        self.bitrate_history.clear();
+        self.bitrate_history.shrink_to_fit();
+        self.media_cache.shrink_to_fit();
+        self.audio_engine.shrink_idle_buffers();
+        if self.config.performance_mode || !self.active_scenes_have_visible_capture() {
+            self.preview.set_enabled(false);
+            self.preview_texture = None;
+        }
+    }
+
     pub fn toggle_replay_buffer(&mut self) {
         if self.replay_buffer.is_running() {
             self.replay_buffer.stop();
+            self.reclaim_idle_memory();
             self.bus.system("Replay Buffer stopped");
             self.bus.hud_notice("Replay Buffer OFF");
         } else {
@@ -1259,10 +1308,43 @@ impl StreamOxApp {
     pub fn toggle_recording(&mut self) {
         if self.recorder.is_recording() {
             self.recorder.stop();
+            self.reclaim_idle_memory();
+            self.bus.hud_notice("Stopping recording & finalizing file...");
         } else {
+            if self.ffmpeg_version.is_none() {
+                let msg = "ERROR: FFmpeg not found in PATH — install via: winget install Gyan.FFmpeg";
+                self.bus.log(msg);
+                self.bus.hud_notice(msg);
+                return;
+            }
+            // If no scene exists yet (blank-slate first launch), auto-create Scene 1 with Display Capture
+            // so first-click recording ALWAYS captures the primary monitor cleanly!
+            if self.scenes.is_empty() {
+                let sid = self.scenes.add_scene("Scene 1");
+                if let Some(sc) = self.scenes.active_scene_mut() {
+                    sc.add_widget(WidgetKind::DisplayCapture {
+                        monitor_index: self.config.capture_monitor,
+                        capture_cursor: true,
+                    });
+                }
+                self.program_scene = self.scenes.active_scene().cloned();
+                self.save_scenes_quiet();
+                self.bus.log(format!(
+                    "Auto-created default 'Scene 1' (Display Capture, id={sid}) for first-click recording."
+                ));
+            }
+            // Wake lazy screen capture immediately when recording starts
+            self.preview.set_enabled(true);
             let _g = self.rt.enter();
-            if let Err(e) = self.recorder.start(&self.config) {
-                self.bus.log(format!("ERROR: {e}"));
+            match self.recorder.start(&self.config) {
+                Ok(path) => {
+                    self.bus.log(format!("Recording -> {}", path.display()));
+                }
+                Err(e) => {
+                    let msg = format!("ERROR: Recording failed: {e}");
+                    self.bus.log(&msg);
+                    self.bus.hud_notice(msg);
+                }
             }
         }
     }
@@ -1599,6 +1681,7 @@ impl StreamOxApp {
         if !has_ffmpeg {
             self.virtual_cam_status = "Install FFmpeg (winget install Gyan.FFmpeg) to enable Virtual Camera output.".into();
             self.bus.log(format!("WARNING: {}", self.virtual_cam_status));
+            self.bus.hud_notice("ERROR: Install FFmpeg to enable Virtual Camera");
             return;
         }
         self.virtual_cam_active = true;
@@ -1681,6 +1764,34 @@ impl StreamOxApp {
         self.bus.system(format!("Switched Scene Collection -> '{clean}' ({})", new_path.display()));
     }
 
+    // ---- 1-Click Performance Mode (disables live canvas preview while keeping Stream/Record/Audio/Chat at full speed) ----
+    pub fn toggle_performance_mode(&mut self) {
+        self.config.performance_mode = !self.config.performance_mode;
+        if self.config.performance_mode {
+            self.preview.set_enabled(false);
+            self.preview_texture = None;
+            self.webcam_texture = None;
+            self.video_texture = None;
+            self.irl_texture = None;
+            self.guest_texture = None;
+            self.reclaim_idle_memory();
+            self.bus.system("Performance Mode ON — live canvas preview disabled (Stream/Record/Audio/Chat running)");
+            self.bus.hud_notice("Performance Mode ON — Preview paused");
+        } else {
+            self.bus.system("Performance Mode OFF — live canvas preview restored");
+            self.bus.hud_notice("Performance Mode OFF");
+        }
+        self.save_config_quiet();
+    }
+
+    /// Returns true if a Display, Window, or Game Capture layer is currently visible on the active Preview/Program scene.
+    pub fn active_scenes_have_visible_capture(&self) -> bool {
+        let preview_has = self.scenes.active_scene().map_or(false, scene_has_visible_capture);
+        let program_has = self.config.studio_mode_enabled
+            && self.program_scene.as_ref().map_or(false, scene_has_visible_capture);
+        preview_has || program_has
+    }
+
     // ---- v1.2 Performance Sleep Mode (F12) ----
     pub fn toggle_perf_sleep(&mut self) {
         if self.perf_sleep_active {
@@ -1701,6 +1812,9 @@ impl StreamOxApp {
         self.config.preview_enabled = false;
         self.preview.set_enabled(false);
         self.preview_texture = None;
+        self.webcam_texture = None;
+        self.video_texture = None;
+        self.reclaim_idle_memory();
         match self.config.perf_sleep_target {
             PerformanceSleepTarget::KeepChatOnly => {
                 self.config.workspace_mode = WorkspaceMode::ChatOnly;
@@ -1874,48 +1988,27 @@ impl StreamOxApp {
     }
 
     pub fn check_for_updates(&mut self) {
-        if self.update_checking {
-            return;
+        self.check_for_updates_interactive(false);
+    }
+
+    pub fn check_for_updates_interactive(&mut self, open_modal: bool) {
+        if open_modal {
+            self.updater.modal_open = true;
+            self.updater.banner_dismissed = false;
         }
-        let repo = self.config.github_update_repo.trim().to_string();
-        if repo.is_empty() {
-            return;
-        }
-        self.update_checking = true;
-        let slot = self.update_status.clone();
-        let bus = self.bus.clone();
-        self.rt.spawn(async move {
-            let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-            let client = match reqwest::Client::builder()
-                .user_agent("StreamOx-Updater/1.2")
-                .timeout(Duration::from_secs(8))
-                .build()
-            {
-                Ok(c) => c,
-                Err(_) => return,
-            };
-            match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(val) = resp.json::<serde_json::Value>().await {
-                        let tag = val.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-                        let html_url = val
-                            .get("html_url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("https://github.com/Nufiik07/streamox/releases")
-                            .to_string();
-                        if is_newer_version(env!("CARGO_PKG_VERSION"), tag) {
-                            *slot.lock().unwrap() = Some((tag.to_string(), html_url));
-                            bus.system(format!("StreamOx update available: {tag}!"));
-                        } else {
-                            *slot.lock().unwrap() = Some(("up_to_date".into(), String::new()));
-                            bus.log(format!("StreamOx v{} is up to date.", env!("CARGO_PKG_VERSION")));
-                        }
-                    }
-                }
-                Ok(resp) => bus.log(format!("Update check returned HTTP {}", resp.status())),
-                Err(e) => bus.log(format!("Update check failed: {e}")),
-            }
-        });
+        let repo = self.config.github_update_repo.clone();
+        crate::updater::spawn_check(
+            &self.rt,
+            repo,
+            self.updater.state.clone(),
+            self.bus.clone(),
+            open_modal,
+        );
+    }
+
+    pub fn open_diagnostics(&mut self) {
+        self.diagnostics.open = true;
+        crate::ui::diagnostics::spawn_full_check(self);
     }
 
     pub fn observe_heart_rate(&mut self, bpm: u16, source: String) {
@@ -2261,8 +2354,40 @@ impl StreamOxApp {
         });
     }
 
-    /// Invoked by the top bar Start Stream CTA: opens Pre-Flight Check if enabled, else starts immediately.
+    /// Returns true if at least one active streaming destination has a non-empty Stream Key or custom RTMP URL.
+    pub fn has_valid_stream_credentials(&self) -> bool {
+        let mut has_any = false;
+        if self.config.streams_to_twitch() {
+            let ok = !self.config.stream_key.trim().is_empty()
+                || (self.config.ingest_server == streamox_core::IngestServer::Custom
+                    && !self.config.custom_rtmp_url.trim().is_empty());
+            has_any |= ok;
+        }
+        if self.config.streams_to_kick() && !self.config.kick_stream_key.trim().is_empty() {
+            has_any = true;
+        }
+        if self.config.streams_to_youtube() && !self.config.youtube_stream_key.trim().is_empty() {
+            has_any = true;
+        }
+        has_any
+    }
+
+    /// Invoked by Start Stream CTA: validates credentials & FFmpeg, opens Settings -> Stream if missing,
+    /// or opens Pre-Flight Check / starts immediately.
     pub fn request_start_stream(&mut self) {
+        if self.ffmpeg_version.is_none() {
+            let msg = "ERROR: FFmpeg not found in PATH — install via: winget install Gyan.FFmpeg";
+            self.bus.log(msg);
+            self.bus.hud_notice(msg);
+            return;
+        }
+        if !self.has_valid_stream_credentials() {
+            let msg = "ERROR: Stream Key missing — enter your Stream Key in Settings -> Stream";
+            self.bus.log(msg);
+            self.bus.hud_notice(msg);
+            self.open_settings_tab(SettingsTab::Account);
+            return;
+        }
         if self.config.preflight_check_enabled {
             self.preflight_open = true;
         } else {
@@ -2303,6 +2428,7 @@ impl StreamOxApp {
         self.rt.spawn(async move {
             let _ = backend.stop().await;
         });
+        self.reclaim_idle_memory();
         if self.session_was_live && self.session_duration_secs >= 1 {
             self.build_and_open_recap();
         }
@@ -2346,6 +2472,10 @@ impl StreamOxApp {
         if self.scenes.select_scene(scene_id) {
             self.editor.selected_widget_id = None;
             self.scene_transition_at = Some(Instant::now());
+            // In Studio Mode, switching scenes updates Preview ONLY; outside Studio Mode, Program stays in sync!
+            if !self.config.studio_mode_enabled {
+                self.program_scene = self.scenes.active_scene().cloned();
+            }
             let (name, scene_cat, title_ov, tags_ov, auto_sync) = self
                 .scenes
                 .active_scene()
@@ -2727,8 +2857,8 @@ impl StreamOxApp {
     }
 
     pub fn save_config(&self) {
-        match self.config.save(&self.config_path) {
-            Ok(()) => self.bus.log("Settings saved to config.toml"),
+        match self.config.save_resilient(&self.config_path) {
+            Ok(saved_path) => self.bus.log(format!("Settings saved to {}", saved_path.display())),
             Err(e) => self.bus.log(format!("ERROR: could not save config: {e}")),
         }
     }
@@ -2788,8 +2918,13 @@ impl StreamOxApp {
 
     pub fn save_config_quiet(&self) {
         self.audio_engine.sync_from_config(&self.config);
-        if let Err(e) = self.config.save(&self.config_path) {
-            self.bus.log(format!("ERROR: could not save config: {e}"));
+        match self.config.save_resilient(&self.config_path) {
+            Ok(saved_path) => {
+                if saved_path != self.config_path {
+                    self.bus.log(format!("Config saved to fallback path: {}", saved_path.display()));
+                }
+            }
+            Err(e) => self.bus.log(format!("ERROR: could not save config: {e}")),
         }
     }
 
@@ -3237,38 +3372,96 @@ impl StreamOxApp {
                     ..Default::default()
                 },
             },
+            obs_red_handles: self.config.theme_preset == AppThemePreset::Old,
         }
     }
 
-    fn poll_preview_frame(&mut self, ctx: &egui::Context) {
+    fn poll_preview_frame(&mut self, ctx: &egui::Context, window_minimized: bool) {
+        let is_live_or_rec = matches!(self.state, StreamState::Live { .. })
+            || self.recorder.is_recording()
+            || self.replay_buffer.is_running();
+        let has_capture_source = self.active_scenes_have_visible_capture();
+        let has_replay_widget = self.scenes.active_scene().map_or(false, |sc| {
+            sc.widgets
+                .iter()
+                .any(|w| w.visible && matches!(w.kind, WidgetKind::ReplayWidget { .. }))
+        });
+        let auto_paused = self.config.auto_pause_minimized && window_minimized;
+        // Cap in-app egui preview uploads to <= 30 FPS while FFmpeg output runs at full 60/120 FPS
+        let preview_fps = self.config.preview_fps.clamp(15, 30);
+        if self.preview.fps() != preview_fps {
+            self.preview.set_fps(preview_fps);
+        }
+
+        // Only grab & upload UI preview frames when Performance Mode is OFF, window is visible,
+        // and a visible capture source exists on Preview/Program (or active replay capture needs frames).
         let needs_preview = self.config.preview_enabled
+            && !self.config.performance_mode
+            && !auto_paused
+            && (has_capture_source || self.replay_buffer.is_running())
             && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor);
+
         if self.preview.is_enabled() != needs_preview {
             self.preview.set_enabled(needs_preview);
         }
         if !needs_preview {
+            // Immediately free preview texture & replay ring RAM when idle / Performance Mode / minimized
+            if self.preview_texture.is_some() {
+                self.preview_texture = None;
+            }
+            if !self.replay_ring.is_empty() || self.replay_ring.capacity() > 0 {
+                self.replay_ring.clear();
+                self.replay_ring.shrink_to_fit();
+            }
+            return;
+        }
+        let needs_replay_ring = is_live_or_rec && (self.replay_buffer.is_running() || has_replay_widget);
+        if !needs_replay_ring && (!self.replay_ring.is_empty() || self.replay_ring.capacity() > 0) {
+            self.replay_ring.clear();
+            self.replay_ring.shrink_to_fit();
+        }
+
+        // Decoupled UI texture upload cadence (<= 30 FPS) independent of 60/120 FPS stream/record output
+        let upload_interval = Duration::from_millis((1000 / preview_fps) as u64);
+        if self.last_preview_upload.elapsed() < upload_interval {
             return;
         }
         if let Some(frame) = self.preview.take_latest() {
             if frame.seq != self.last_preview_seq {
                 self.last_preview_seq = frame.seq;
-                if self.last_replay_ring_sample.elapsed() >= Duration::from_millis(100) {
+                self.last_preview_upload = Instant::now();
+                if needs_replay_ring && self.last_replay_ring_sample.elapsed() >= Duration::from_millis(250) {
                     self.last_replay_ring_sample = Instant::now();
                     self.replay_ring.push_back(frame.clone());
-                    while self.replay_ring.len() > 160 {
+                    while self.replay_ring.len() > 48 {
                         self.replay_ring.pop_front();
                     }
                 }
-                let img = egui::ColorImage::from_rgba_unmultiplied(
-                    [frame.width as usize, frame.height as usize],
+                // Cap any oversized frame to <= 1280x720 before uploading to egui
+                let (uw, uh, scaled) = downscale_rgba_if_needed(
+                    frame.width,
+                    frame.height,
                     &frame.rgba,
+                    MAX_PREVIEW_TEX_W,
+                    MAX_PREVIEW_TEX_H,
+                    &mut self.preview_downscale_scratch,
                 );
+                let pixels = if scaled {
+                    self.preview_downscale_scratch.as_slice()
+                } else {
+                    frame.rgba.as_slice()
+                };
+                let img = egui::ColorImage::from_rgba_unmultiplied([uw as usize, uh as usize], pixels);
+                // Hand RGBA buffer straight back into PreviewCapture's bounded recycle pool
+                self.preview.recycle_buffer(frame.rgba);
                 if let Some(tex) = &mut self.preview_texture {
                     tex.set(img, egui::TextureOptions::LINEAR);
                 } else {
                     self.preview_texture =
                         Some(ctx.load_texture("live_stage_preview", img, egui::TextureOptions::LINEAR));
                 }
+            } else {
+                self.preview.recycle_buffer(frame.rgba);
             }
         }
     }
@@ -3334,13 +3527,20 @@ impl StreamOxApp {
             if !dev.trim().is_empty() {
                 let _g = self.rt.enter();
                 self.webcam.ensure_device(&dev);
-                if let Some(frame) = self.webcam.latest_frame() {
+                if let Some(frame) = self.webcam.take_latest_frame() {
                     if frame.seq != self.last_webcam_seq {
                         self.last_webcam_seq = frame.seq;
-                        let processed = process_webcam_frame(frame.width, frame.height, &frame.rgba, params);
+                        process_webcam_frame_into(
+                            frame.width,
+                            frame.height,
+                            &frame.rgba,
+                            params,
+                            &mut self.webcam_scratch,
+                            &mut self.webcam_blur_scratch,
+                        );
                         let img = egui::ColorImage::from_rgba_unmultiplied(
                             [frame.width as usize, frame.height as usize],
-                            &processed,
+                            &self.webcam_scratch,
                         );
                         if let Some(tex) = &mut self.webcam_texture {
                             tex.set(img, egui::TextureOptions::LINEAR);
@@ -3352,6 +3552,7 @@ impl StreamOxApp {
                             ));
                         }
                     }
+                    self.webcam.recycle_buffer(frame.rgba);
                 }
             } else {
                 self.webcam.stop();
@@ -3442,21 +3643,33 @@ impl StreamOxApp {
             if !spec.path.trim().is_empty() {
                 let _g = self.rt.enter();
                 self.video_player.ensure_playing(&spec);
-                if let Some(vf) = self.video_player.latest_frame() {
+                if let Some(vf) = self.video_player.take_latest_frame() {
                     if vf.seq != self.last_video_seq {
                         self.last_video_seq = vf.seq;
-                        let rgba = if eff.chroma_key_enabled {
-                            process_webcam_frame(vf.width, vf.height, &vf.rgba, eff)
+                        let pixels = if eff.chroma_key_enabled {
+                            process_webcam_frame_into(
+                                vf.width,
+                                vf.height,
+                                &vf.rgba,
+                                eff,
+                                &mut self.webcam_scratch,
+                                &mut self.webcam_blur_scratch,
+                            );
+                            self.webcam_scratch.as_slice()
                         } else {
-                            vf.rgba
+                            vf.rgba.as_slice()
                         };
-                        let img = egui::ColorImage::from_rgba_unmultiplied([vf.width as usize, vf.height as usize], &rgba);
+                        let img = egui::ColorImage::from_rgba_unmultiplied(
+                            [vf.width as usize, vf.height as usize],
+                            pixels,
+                        );
                         if let Some(tex) = &mut self.video_texture {
                             tex.set(img, egui::TextureOptions::LINEAR);
                         } else {
                             self.video_texture = Some(ctx.load_texture("video_layer_tex", img, egui::TextureOptions::LINEAR));
                         }
                     }
+                    self.video_player.recycle_buffer(vf.rgba);
                 }
             } else {
                 self.video_player.stop();
@@ -3712,6 +3925,7 @@ impl StreamOxApp {
                                 None
                             },
                             text: text.clone(),
+                            received_at: Some(Instant::now()),
                         });
 
                         // Track unified loyalty + watchtime activity + smart timer chat lines
@@ -4710,6 +4924,19 @@ impl StreamOxApp {
     }
 }
 
+/// Returns true iff `scene` contains at least one visible Display, Window, or Game Capture source.
+pub fn scene_has_visible_capture(scene: &streamox_overlay::OverlayScene) -> bool {
+    scene.widgets.iter().any(|w| {
+        w.visible
+            && matches!(
+                w.kind,
+                WidgetKind::DisplayCapture { .. }
+                    | WidgetKind::WindowCapture { .. }
+                    | WidgetKind::GameCapture { .. }
+            )
+    })
+}
+
 pub fn alert_kind_color(kind: AlertKind) -> egui::Color32 {
     match kind {
         AlertKind::Follow => crate::theme::ACCENT_HOVER,
@@ -4726,13 +4953,23 @@ impl eframe::App for StreamOxApp {
         self.drain_events();
         self.poll_mcp_requests(ctx);
         self.sys_stats.sample_if_due();
-        self.emotes.poll(ctx, &self.bus);
+        // Zero-cost hidden docks: only poll emote texture uploads when chat or an overlay ChatBox is visible
+        let chat_ui_visible = self.config.workspace_mode == WorkspaceMode::ChatOnly
+            || self.config.chat_popout_open
+            || (self.config.chat_dock_visible
+                && !matches!(
+                    self.config.layout.chat_position,
+                    ChatDockPosition::Hidden | ChatDockPosition::Floating
+                ))
+            || self.scenes.active_scene().map_or(false, |sc| {
+                sc.widgets.iter().any(|w| w.visible && matches!(w.kind, WidgetKind::ChatBox { .. }))
+            });
+        if chat_ui_visible {
+            self.emotes.poll(ctx, &self.bus);
+        }
         self.map_tiles.poll(ctx);
         if self.cat_helix_loading && !self.cat_helix_results.lock().unwrap().is_empty() {
             self.cat_helix_loading = false;
-        }
-        if self.update_checking && self.update_status.lock().unwrap().is_some() {
-            self.update_checking = false;
         }
         if let Some(patch) = self.pending_gist_patch.lock().unwrap().take() {
             self.pending_mod_patch = Some(patch);
@@ -4792,9 +5029,34 @@ impl eframe::App for StreamOxApp {
             }
         }
         self.handle_scene_hotkeys(ctx);
+        let window_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.config.auto_pause_minimized && window_minimized {
+            // Window is minimized: suspend preview capture, drop GPU preview textures, skip VU repaints (~0% UI CPU/GPU!)
+            if self.preview.is_enabled() {
+                self.preview.set_enabled(false);
+            }
+            if self.preview_texture.is_some()
+                || self.webcam_texture.is_some()
+                || self.video_texture.is_some()
+                || self.irl_texture.is_some()
+                || self.guest_texture.is_some()
+            {
+                self.preview_texture = None;
+                self.webcam_texture = None;
+                self.video_texture = None;
+                self.irl_texture = None;
+                self.guest_texture = None;
+                self.reclaim_idle_memory();
+            }
+            crate::ui::ghost_hud::show(self, ctx);
+            ctx.request_repaint_after(Duration::from_millis(500));
+            return;
+        }
         if !self.perf_sleep_active {
-            self.poll_preview_frame(ctx);
-            self.poll_webcam_and_irl_frames(ctx);
+            self.poll_preview_frame(ctx, window_minimized);
+            if !self.config.performance_mode {
+                self.poll_webcam_and_irl_frames(ctx);
+            }
         }
         self.poll_foreground_watchers();
         let now = Instant::now();
@@ -4971,11 +5233,28 @@ impl eframe::App for StreamOxApp {
         }
         self.sync_remote_snapshot();
 
-        // Dynamically sync OS window title (`KickOx v0.8`, `TwitchOx v0.8`, `StreamOx v0.8`)
-        let desired_title = self.config.brand_identity().window_title;
+        // Dynamically sync OS window title (`StreamOx 1.5.0-beta - Profil: <p> - Scéna: <s>` in OBS Classic mode,
+        // or dynamic platform branding in Modern / KickOx / TwitchOx / YouTubeOx modes)
+        let desired_title = if self.config.theme_preset == AppThemePreset::Old {
+            let lang = self.config.language;
+            let active_scene_name = self
+                .scenes
+                .active_scene()
+                .map(|s| s.name.as_str())
+                .unwrap_or("—");
+            format!(
+                "StreamOx 1.5.0-beta - {}: {} - {}: {}",
+                crate::i18n::tr(lang, "menu_profile"),
+                self.config.active_profile,
+                crate::i18n::tr(lang, "scene_single"),
+                active_scene_name
+            )
+        } else {
+            self.config.brand_identity().window_title.to_string()
+        };
         if self.last_window_title != desired_title {
-            self.last_window_title = desired_title.to_string();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title.to_string()));
+            self.last_window_title = desired_title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title));
         }
 
         crate::ui::activity_rail::show(self, ctx);
@@ -5037,42 +5316,91 @@ impl eframe::App for StreamOxApp {
         crate::ui::recap_modal::show(self, ctx);
         crate::ui::add_source_modal::show(self, ctx);
         crate::ui::filters_modal::show(self, ctx);
+        crate::ui::obs_modals::show_properties_modal(self, ctx);
+        crate::ui::obs_modals::show_vcam_modal(self, ctx);
         crate::ui::ai_director::show(self, ctx);
+        crate::ui::diagnostics::show(self, ctx);
+        crate::updater::show_banner_and_modal(self, ctx);
         crate::ui::marketplace::show_modals(self, ctx);
         crate::ui::canvas::show_soxpack_import_modal(self, ctx);
         crate::ui::canvas::show_popout(self, ctx);
         crate::ui::chat_dock::show_popout(self, ctx);
         crate::ui::ghost_hud::show(self, ctx);
 
+        // Visible floating in-app toast banner so errors & confirmations (Recording, Studio Mode,
+        // Missing Stream Key, Virtual Cam) are ALWAYS immediately visible in both Classic and Modern modes!
+        if let Some((notice, at)) = self.hud_notice.clone() {
+            let age = at.elapsed().as_secs_f32();
+            if age < 4.5 {
+                let p = crate::theme::palette();
+                let is_err = notice.starts_with("ERROR")
+                    || notice.contains("failed")
+                    || notice.contains("missing");
+                let accent = if is_err { crate::theme::LIVE_RED } else { p.accent };
+                let screen = ctx.screen_rect();
+                egui::Area::new(egui::Id::new("streamox_inapp_toast"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 34.0))
+                    .show(ctx, |ui| {
+                        let max_w = (screen.width() - 80.0).clamp(240.0, 560.0);
+                        egui::Frame::new()
+                            .fill(p.bg_elevated)
+                            .stroke(egui::Stroke::new(1.0_f32, accent))
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                ui.set_max_width(max_w);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let (dr, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(dr.center(), 3.5, accent);
+                                    ui.label(crate::theme::bold(&notice, 12.0, p.text_primary));
+                                });
+                            });
+                    });
+            } else {
+                self.hud_notice = None;
+            }
+        }
+
+        let preview_frame_ms = (1000 / self.config.preview_fps.clamp(15, 30)) as u64;
         let has_fading_draw = self.global_draw.has_fading_strokes()
             || self
                 .scenes
                 .active_scene()
                 .map_or(false, |s| s.draw_layer.has_fading_strokes());
-        let stage_visible = matches!(
-            self.config.workspace_mode,
-            WorkspaceMode::Studio | WorkspaceMode::Monitor | WorkspaceMode::Marketplace
-        ) || self.popout;
-        let smooth_60fps = self.config.overlay_animations_enabled
+        let stage_visible = !self.config.performance_mode
+            && (matches!(
+                self.config.workspace_mode,
+                WorkspaceMode::Studio | WorkspaceMode::Monitor | WorkspaceMode::Marketplace
+            ) || self.popout);
+        let smooth_anim = self.config.overlay_animations_enabled
             && stage_visible
             && (!self.scenes.is_empty()
                 || self.config.workspace_mode == WorkspaceMode::Marketplace
                 || self.active_alert.is_some());
-        let fast_anim = matches!(self.state, StreamState::Live { .. })
-            || self.active_alert.is_some()
-            || self.giveaway.draw_started_at.is_some()
-            || self.scene_transition_at.is_some()
-            || self.media_cache.has_animated()
-            || has_fading_draw
-            || self.draw_editor.enabled
-            || (self.config.preview_enabled
-                && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor));
-        let wait_ms = if smooth_60fps {
-            16
+        let fast_anim = !self.config.performance_mode
+            && (matches!(self.state, StreamState::Live { .. })
+                || self.recorder.is_recording()
+                || self.active_alert.is_some()
+                || self.giveaway.draw_started_at.is_some()
+                || self.scene_transition_at.is_some()
+                || self.media_cache.has_animated()
+                || has_fading_draw
+                || self.draw_editor.enabled
+                || (self.config.preview_enabled
+                    && self.active_scenes_have_visible_capture()
+                    && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor)));
+        let wait_ms = if self.config.performance_mode {
+            // Performance Mode: keep UI repaints ultra-low (~2 Hz) so gaming CPU/GPU stays untouched
+            500
+        } else if smooth_anim {
+            preview_frame_ms.max(33)
         } else if fast_anim {
-            33
+            preview_frame_ms.max(33)
         } else {
-            100
+            // True Idle: throttle background UI repaints to 500 ms (pointer/key events still wake instantly!)
+            500
         };
         ctx.request_repaint_after(Duration::from_millis(wait_ms));
     }
@@ -5208,5 +5536,47 @@ mod tests {
         program = col.active_scene().cloned();
         assert_eq!(program.as_ref().unwrap().name, "Just Chatting");
         assert_eq!(program.as_ref().unwrap().widgets.len(), 1);
+    }
+
+    #[test]
+    fn lazy_preview_capture_wakes_and_sleeps_cleanly() {
+        let capture = PreviewCapture::spawn(false, PreviewTarget::default());
+        assert!(!capture.is_enabled(), "Capture must start asleep on idle blank slate");
+
+        // Waking capture (as toggle_recording does) enables grabber immediately
+        capture.set_enabled(true);
+        assert!(capture.is_enabled());
+
+        // Returning to idle sleeps capture and drops pending frames
+        capture.set_enabled(false);
+        assert!(!capture.is_enabled());
+        assert!(capture.take_latest().is_none());
+
+        // Decoupled UI preview FPS cap clamps cleanly
+        capture.set_fps(15);
+        assert_eq!(capture.fps(), 15);
+        capture.set_fps(30);
+        assert_eq!(capture.fps(), 30);
+        capture.set_fps(60);
+        assert_eq!(capture.fps(), 60);
+
+        // Capture pipeline only wakes when a visible capture source exists on the scene
+        let mut sc = streamox_overlay::OverlayScene::empty("s1", "Scene 1");
+        assert!(!scene_has_visible_capture(&sc));
+        sc.add_widget(WidgetKind::TextLabel {
+            text: "Hello".into(),
+            font_size: 28.0,
+            color: "#FFFFFF".into(),
+            pill_backdrop: false,
+            bg_opacity: 0.7,
+        });
+        assert!(!scene_has_visible_capture(&sc));
+        let wid = sc.add_widget(WidgetKind::DisplayCapture {
+            monitor_index: 0,
+            capture_cursor: true,
+        });
+        assert!(scene_has_visible_capture(&sc));
+        sc.find_widget_mut(&wid).unwrap().visible = false;
+        assert!(!scene_has_visible_capture(&sc));
     }
 }

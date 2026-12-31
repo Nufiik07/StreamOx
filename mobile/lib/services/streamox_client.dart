@@ -62,7 +62,7 @@ class StreamOxClient extends ChangeNotifier {
     final pin = prefs.getString('pc_pin') ?? '';
     final https = prefs.getBool('pc_https') ?? false;
     final accentIdx = prefs.getInt('accent_idx') ?? 0;
-    final langIdx = prefs.getInt('lang_idx') ?? 0;
+    final savedLangCode = prefs.getString('lang_code');
     wolMac = prefs.getString('wol_mac') ?? '';
     reminderHour = prefs.getInt('reminder_hour') ?? 19;
     reminderMinute = prefs.getInt('reminder_minute') ?? 0;
@@ -71,8 +71,10 @@ class StreamOxClient extends ChangeNotifier {
     if (accentIdx >= 0 && accentIdx < PlatformAccent.values.length) {
       accent = PlatformAccent.values[accentIdx];
     }
-    if (langIdx >= 0 && langIdx < AppLang.values.length) {
-      lang = AppLang.values[langIdx];
+    if (savedLangCode != null && savedLangCode.isNotEmpty) {
+      lang = parseLocaleTag(savedLangCode) ?? detectSystemLanguage();
+    } else {
+      lang = detectSystemLanguage();
     }
     if (host.isNotEmpty && pin.isNotEmpty) {
       profile = PcConnectionProfile(host: host, port: port, pin: pin, useHttps: https);
@@ -111,7 +113,7 @@ class StreamOxClient extends ChangeNotifier {
   Future<void> setLang(AppLang l) async {
     lang = l;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('lang_idx', l.index);
+    await prefs.setString('lang_code', l.isoCode);
     notifyListeners();
   }
 

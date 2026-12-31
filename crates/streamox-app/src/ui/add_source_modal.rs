@@ -3,8 +3,8 @@
 use crate::app::{SidebarTab, StreamOxApp};
 use crate::icons::{self, Icon};
 use crate::theme::*;
-use egui::{pos2, vec2, Align, Align2, CornerRadius, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
-use streamox_core::tr;
+use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
+use crate::i18n::tr;
 use streamox_overlay::{
     CountdownMode, CounterMode, OverlayPetSpecies, OverlayPetStyle, OverlayWidget, PetAccessory,
     PrivacyMaskMode, PrivacyPreset, WebcamShape, WidgetKind,
@@ -52,39 +52,44 @@ pub enum AddSourceCategory {
 
 impl AddSourceCategory {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::RecentlyExisting => "Recently Added / Existing",
-            Self::DisplayCapture => "Display Capture",
-            Self::WindowCapture => "Window Capture",
-            Self::GameCapture => "Game Capture",
-            Self::Webcam => "Webcam / Video Device",
-            Self::IrlCamera => "IRL Camera",
-            Self::GuestCamera => "Guest Camera",
-            Self::AppAudio => "Application Audio (Per-App)",
-            Self::AudioInput => "Audio Input (Mic)",
-            Self::AudioOutput => "Audio Output (Desktop)",
-            Self::NestedScene => "Nested Scene",
-            Self::Image => "Image",
-            Self::ImageSlideshow => "Image Slideshow",
-            Self::VideoMedia => "Video / Media",
-            Self::ColorShape => "Color / Gradient",
-            Self::Text => "Text",
-            Self::BrowserSource => "Browser (URL)",
-            Self::YouTubePlayer => "YouTube Player",
-            Self::LiveChat => "Live Chat",
-            Self::AlertBox => "Alert Box",
-            Self::StreamPet => "Stream Pet",
-            Self::GoalBar => "Goal Bar",
-            Self::CounterStreak => "Counter / Streak",
-            Self::CountdownSubathon => "Countdown / Subathon",
-            Self::LivePoll => "Live Poll",
-            Self::PrivacyMask => "Privacy Mask",
-            Self::IrlMap => "IRL Map",
-            Self::HeartRate => "Heart Rate (BPM)",
-            Self::InstantReplay => "Instant Replay",
-            Self::AudioVisualizer => "Audio Equalizer",
-            Self::ChatMiniGame => "Chat Mini-Game",
-        }
+        self.localized_label(streamox_core::AppLanguage::En)
+    }
+
+    pub fn localized_label(self, lang: streamox_core::AppLanguage) -> &'static str {
+        let key = match self {
+            Self::RecentlyExisting => "recently_existing",
+            Self::DisplayCapture => "src_display",
+            Self::WindowCapture => "src_window",
+            Self::GameCapture => "src_game",
+            Self::Webcam => "src_webcam",
+            Self::IrlCamera => "src_irl_cam",
+            Self::GuestCamera => "src_guest_cam",
+            Self::AppAudio => "src_app_audio",
+            Self::AudioInput => "src_audio_in",
+            Self::AudioOutput => "src_audio_out",
+            Self::NestedScene => "src_nested_scene",
+            Self::Image => "src_image",
+            Self::ImageSlideshow => "src_slideshow",
+            Self::VideoMedia => "src_video",
+            Self::ColorShape => "src_color",
+            Self::Text => "src_text",
+            Self::BrowserSource => "src_browser",
+            Self::YouTubePlayer => "src_youtube",
+            Self::LiveChat => "src_live_chat",
+            Self::AlertBox => "src_alert_box",
+            Self::StreamPet => "src_stream_pet",
+            Self::GoalBar => "src_goal_bar",
+            Self::CounterStreak => "src_counter",
+            Self::CountdownSubathon => "src_countdown",
+            Self::LivePoll => "src_live_poll",
+            Self::PrivacyMask => "src_privacy_mask",
+            Self::IrlMap => "src_irl_map",
+            Self::HeartRate => "src_heart_rate",
+            Self::InstantReplay => "instant_replay",
+            Self::AudioVisualizer => "src_audio_viz",
+            Self::ChatMiniGame => "src_minigame",
+        };
+        tr(lang, key)
     }
 
     pub fn description(self) -> &'static str {
@@ -386,15 +391,8 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
             audio_only_card: true,
             allow_chat_sr: false,
         },
-        AddSourceCategory::LiveChat => WidgetKind::ChatBox {
-            max_messages: 12,
-            font_size: 24.0,
-            accent_bar: true,
-        },
-        AddSourceCategory::AlertBox => WidgetKind::AlertBox {
-            custom_image_path: String::new(),
-            custom_sound_path: String::new(),
-        },
+        AddSourceCategory::LiveChat => WidgetKind::default_chat_box(12, 24.0, true),
+        AddSourceCategory::AlertBox => WidgetKind::default_alert_box(),
         AddSourceCategory::StreamPet => WidgetKind::PetWidget {
             species: OverlayPetSpecies::MiniOx,
             style: OverlayPetStyle::PixelArt,
@@ -403,12 +401,7 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
             accessory: PetAccessory::None,
             custom_image_path: String::new(),
         },
-        AddSourceCategory::GoalBar => WidgetKind::GoalBar {
-            label: "Follower Goal".into(),
-            current: 18,
-            target: 50,
-            accent_color: "#3B82F6".into(),
-        },
+        AddSourceCategory::GoalBar => WidgetKind::default_goal_bar("Follower Goal", 18, 50, "#3B82F6"),
         AddSourceCategory::CounterStreak => WidgetKind::CounterWidget {
             mode: CounterMode::DaysWithoutOff,
             label: "DAYS WITHOUT OFF".into(),
@@ -616,7 +609,7 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             ui.set_min_size(vec2(left_w - 20.0, body_h - 20.0));
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.add_source_modal.search)
-                                    .hint_text("Search sources...")
+                                    .hint_text(tr(lang, "search_sources"))
                                     .desired_width(left_w - 24.0),
                             );
                             ui.add_space(8.0);
@@ -629,23 +622,30 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                     ui.spacing_mut().item_spacing.y = 2.0;
 
                                     // Highlighted top item: Recently Added / Existing
-                                    if q.is_empty() || "recently existing reuse".contains(&q) {
+                                    let is_yami = p.preset == streamox_core::AppThemePreset::Old;
+                                    if q.is_empty() || "recently existing reuse".contains(&q) || tr(lang, "recently_existing").to_lowercase().contains(&q) {
                                         let sel = app.add_source_modal.selected == AddSourceCategory::RecentlyExisting;
                                         let row_w = ui.available_width();
                                         let (r, resp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
                                         if sel {
-                                            ui.painter().rect_filled(r, p.ctrl_radius, active_neutral_bg(&p));
-                                            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 5.0), vec2(2.0, r.height() - 10.0)), CornerRadius::ZERO, p.accent);
+                                            if is_yami {
+                                                ui.painter().rect_filled(r, p.ctrl_radius, p.accent);
+                                            } else {
+                                                ui.painter().rect_filled(r, p.ctrl_radius, active_neutral_bg(&p));
+                                                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 5.0), vec2(2.0, r.height() - 10.0)), CornerRadius::ZERO, p.accent);
+                                            }
                                         } else if resp.hovered() {
                                             ui.painter().rect_filled(r, p.ctrl_radius, p.bg_hover);
                                         }
-                                        icons::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Duplicate, if sel { p.accent_hover } else { p.text_muted });
+                                        let fg_sel = if is_yami { Color32::WHITE } else { p.text_primary };
+                                        let ic_sel = if is_yami { Color32::WHITE } else { p.accent_hover };
+                                        icons::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Duplicate, if sel { ic_sel } else { p.text_muted });
                                         ui.painter().text(
                                             pos2(r.left() + 26.0, r.center().y),
                                             Align2::LEFT_CENTER,
                                             tr(lang, "recently_existing"),
                                             bold_font(11.5),
-                                            if sel || resp.hovered() { p.text_primary } else { p.text_muted },
+                                            if sel { fg_sel } else if resp.hovered() { p.text_primary } else { p.text_muted },
                                         );
                                         if resp.clicked() {
                                             app.add_source_modal.selected = AddSourceCategory::RecentlyExisting;
@@ -654,36 +654,56 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                     }
 
                                     for (sec_name, cats) in AddSourceCategory::sections() {
+                                        let sec_key = match *sec_name {
+                                            "CAPTURE" => "cat_capture",
+                                            "AUDIO" => "cat_audio",
+                                            "MEDIA & LAYOUT" => "cat_media_layout",
+                                            _ => "cat_streamox_native",
+                                        };
+                                        let sec_loc = tr(lang, sec_key);
                                         let matched: Vec<AddSourceCategory> = cats
                                             .iter()
                                             .copied()
-                                            .filter(|c| q.is_empty() || c.label().to_lowercase().contains(&q) || sec_name.to_lowercase().contains(&q))
+                                            .filter(|c| {
+                                                q.is_empty()
+                                                    || c.localized_label(lang).to_lowercase().contains(&q)
+                                                    || c.label().to_lowercase().contains(&q)
+                                                    || sec_loc.to_lowercase().contains(&q)
+                                                    || sec_name.to_lowercase().contains(&q)
+                                            })
                                             .collect();
                                         if matched.is_empty() {
                                             continue;
                                         }
-                                        ui.label(bold(*sec_name, 9.5, p.text_dim));
+                                        ui.label(bold(sec_loc, 9.5, p.text_dim));
                                         for cat in matched {
                                             let sel = app.add_source_modal.selected == cat;
                                             let row_w = ui.available_width();
                                             let (r, resp) = ui.allocate_exact_size(vec2(row_w, 25.0), Sense::click());
                                             if sel {
-                                                ui.painter().rect_filled(r, p.ctrl_radius, active_neutral_bg(&p));
-                                                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 5.0), vec2(2.0, r.height() - 10.0)), CornerRadius::ZERO, p.accent);
+                                                if is_yami {
+                                                    ui.painter().rect_filled(r, p.ctrl_radius, p.accent);
+                                                } else {
+                                                    ui.painter().rect_filled(r, p.ctrl_radius, active_neutral_bg(&p));
+                                                    ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 5.0), vec2(2.0, r.height() - 10.0)), CornerRadius::ZERO, p.accent);
+                                                }
                                             } else if resp.hovered() {
                                                 ui.painter().rect_filled(r, p.ctrl_radius, p.bg_hover);
                                             }
-                                            icons::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(13.0, 13.0)), cat.icon(), if sel { p.accent_hover } else { p.text_muted });
+                                            let ic_col = if sel { if is_yami { Color32::WHITE } else { p.accent_hover } } else { p.text_muted };
+                                            let tx_col = if sel { if is_yami { Color32::WHITE } else { p.text_primary } } else if resp.hovered() { p.text_primary } else { p.text_muted };
+                                            icons::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(13.0, 13.0)), cat.icon(), ic_col);
+                                            let cat_lbl = cat.localized_label(lang);
                                             ui.painter().text(
                                                 pos2(r.left() + 25.0, r.center().y),
                                                 Align2::LEFT_CENTER,
-                                                cat.label(),
+                                                cat_lbl,
                                                 egui::FontId::proportional(12.0),
-                                                if sel || resp.hovered() { p.text_primary } else { p.text_muted },
+                                                tx_col,
                                             );
                                             if resp.clicked() {
                                                 app.add_source_modal.selected = cat;
-                                                app.add_source_modal.name_buf = cat.label().to_string();
+                                                app.add_source_modal.name_buf = cat_lbl.to_string();
                                             }
                                         }
                                         ui.add_space(6.0);
@@ -706,10 +726,11 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             let sel = app.add_source_modal.selected;
                             let all_reusable = app.scenes.all_reusable_sources();
 
+                            let sel_lbl = sel.localized_label(lang);
                             ui.horizontal(|ui| {
-                                ui.label(bold(sel.label(), 15.0, p.text_primary));
+                                ui.label(bold(sel_lbl, 15.0, p.text_primary));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.checkbox(&mut app.add_source_modal.make_visible, "Make source visible");
+                                    ui.checkbox(&mut app.add_source_modal.make_visible, tr(lang, "make_source_visible"));
                                 });
                             });
                             ui.label(RichText::new(sel.description()).size(12.0).color(p.text_muted));
@@ -723,6 +744,21 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                         if let Some(w) = render_reuse_grid(ui, &all_reusable, app.add_source_modal.make_visible) {
                                             reuse_widget = Some(w);
                                         }
+                                        ui.add_space(12.0);
+                                        ui.horizontal(|ui| {
+                                            if let Some((_, first_w)) = all_reusable.first() {
+                                                if cta_button(ui, tr(lang, "add_existing"), ACCENT, ACCENT_TEXT, vec2(128.0, 28.0)).clicked() {
+                                                    let mut cloned = first_w.clone();
+                                                    cloned.visible = app.add_source_modal.make_visible;
+                                                    reuse_widget = Some(cloned);
+                                                }
+                                            }
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ghost_button(ui, tr(lang, "close"), false).clicked() {
+                                                    close_now = true;
+                                                }
+                                            });
+                                        });
                                     } else {
                                         // Crisp procedural preview card
                                         let prev_w = ui.available_width();
@@ -738,15 +774,15 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                         ui.painter().text(
                                             pos2(pr.center().x, pr.center().y + 18.0),
                                             Align2::CENTER_CENTER,
-                                            sel.label(),
+                                            sel_lbl,
                                             bold_font(12.5),
                                             p.text_primary,
                                         );
 
                                         ui.add_space(12.0);
-                                        ui.label(RichText::new("Source Name").size(11.5).color(p.text_muted));
+                                        ui.label(RichText::new(tr(lang, "source_name")).size(11.5).color(p.text_muted));
                                         if app.add_source_modal.name_buf.is_empty() {
-                                            app.add_source_modal.name_buf = sel.label().to_string();
+                                            app.add_source_modal.name_buf = sel_lbl.to_string();
                                         }
                                         ui.add(
                                             egui::TextEdit::singleline(&mut app.add_source_modal.name_buf)
@@ -853,7 +889,7 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                     ));
                                                 }
                                             });
-                                            if ghost_button(ui, "Cancel", false).clicked() {
+                                            if ghost_button(ui, tr(lang, "settings_cancel"), false).clicked() {
                                                 close_now = true;
                                             }
                                         });

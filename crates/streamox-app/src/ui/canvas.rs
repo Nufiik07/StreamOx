@@ -9,8 +9,9 @@ use egui::{
     pos2, vec2, Align, Align2, Color32, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
     TextWrapMode, UiBuilder,
 };
+use crate::i18n::tr;
 use streamox_core::{
-    tr, AlertKind, PetAction, SceneTransitionKind, SidebarPosition, StreamState, StudioLayoutKind,
+    AlertKind, PetAction, SceneTransitionKind, SidebarPosition, StreamState, StudioLayoutKind,
     ToolbarPosition, WorkspaceMode,
 };
 use streamox_overlay::{
@@ -35,44 +36,62 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     if mode == WorkspaceMode::Studio {
         match layout_kind {
             StudioLayoutKind::ClassicBottomDock => {
-                // Classic Easy Mode: spacious 3-block bottom panel designed for effortless readability!
-                egui::TopBottomPanel::bottom("classic_easy_3block_dock")
-                    .exact_height(248.0)
-                    .frame(egui::Frame::new().fill(p.bg_base).inner_margin(Margin::symmetric(14, 10)))
-                    .show_separator_line(true)
-                    .show(ctx, |ui| {
-                        classic_easy_3block_dock(app, ui);
-                    });
+                // Exact OBS 32 Classic Yami Left Vertical Column (~205px + 4px left gutter): Stacked Scenes / Sources
+                if app.obs_classic.show_scenes || app.obs_classic.show_sources {
+                    egui::SidePanel::left("obs32_left_column")
+                        .default_width(209.0)
+                        .min_width(176.0)
+                        .max_width(280.0)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(YAMI_CANVAS)
+                                .inner_margin(Margin { left: 4, right: 0, top: 4, bottom: 4 }),
+                        )
+                        .show_separator_line(false)
+                        .show(ctx, |ui| {
+                            obs32_left_stacked_docks(app, ui);
+                        });
+                }
             }
             StudioLayoutKind::TwitchStreamManager => {
-                // Collapsible 230px Scenes/Layers sidebar (Activity Rail already sits at far left!)
                 if app.twitch_drawer_open && app.config.layout.sidebar_position != SidebarPosition::Hidden {
                     egui::SidePanel::left("twitch_scenes_drawer")
                         .exact_width(230.0)
                         .resizable(false)
-                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(12, 8)))
-                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 8)))
+                        .show_separator_line(false)
                         .show(ctx, |ui| {
                             left_sidebar(app, ui);
+                            let r = ui.max_rect();
+                            ui.painter().vline(
+                                r.right() + 9.5,
+                                (r.top() - 8.0)..=(r.bottom() + 8.0),
+                                Stroke::new(1.0_f32, hairline_border(&p)),
+                            );
                         });
                 }
             }
             StudioLayoutKind::KickPlayerBar | StudioLayoutKind::YouTubeStudio => {
-                // Slim 230px collapsible left panel for KickOx / YouTubeOx
                 if app.config.layout.sidebar_position != SidebarPosition::Hidden {
                     egui::SidePanel::left("platform_left_sidebar")
                         .exact_width(230.0)
                         .resizable(false)
-                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(12, 8)))
-                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 8)))
+                        .show_separator_line(false)
                         .show(ctx, |ui| {
                             left_sidebar(app, ui);
+                            let r = ui.max_rect();
+                            ui.painter().vline(
+                                r.right() + 9.5,
+                                (r.top() - 8.0)..=(r.bottom() + 8.0),
+                                Stroke::new(1.0_f32, hairline_border(&p)),
+                            );
                         });
                 }
             }
             StudioLayoutKind::Modern | StudioLayoutKind::PixelArcade => {
                 let sb_pos = app.config.layout.sidebar_position;
-                let sb_frame = egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(12, 8));
+                let sb_frame = egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 8));
                 let default_sb_w = if (app.config.layout.sidebar_width - 248.0).abs() < 1.0 {
                     230.0
                 } else {
@@ -85,11 +104,18 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             .min_width(210.0)
                             .max_width(360.0)
                             .frame(sb_frame)
+                            .show_separator_line(false)
                             .show(ctx, |ui| {
                                 if p.is_pixel {
                                     paint_pixel_bevel(ui.painter(), ui.max_rect().expand(10.0));
                                 }
                                 left_sidebar(app, ui);
+                                let r = ui.max_rect();
+                                ui.painter().vline(
+                                    r.right() + 9.5,
+                                    (r.top() - 8.0)..=(r.bottom() + 8.0),
+                                    Stroke::new(1.0_f32, hairline_border(&p)),
+                                );
                             });
                         let w = resp.response.rect.width();
                         if (w - app.config.layout.sidebar_width).abs() > 4.0 && w >= 210.0 {
@@ -102,11 +128,18 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             .min_width(210.0)
                             .max_width(360.0)
                             .frame(sb_frame)
+                            .show_separator_line(false)
                             .show(ctx, |ui| {
                                 if p.is_pixel {
                                     paint_pixel_bevel(ui.painter(), ui.max_rect().expand(10.0));
                                 }
                                 left_sidebar(app, ui);
+                                let r = ui.max_rect();
+                                ui.painter().vline(
+                                    r.left() - 9.5,
+                                    (r.top() - 8.0)..=(r.bottom() + 8.0),
+                                    Stroke::new(1.0_f32, hairline_border(&p)),
+                                );
                             });
                         let w = resp.response.rect.width();
                         if (w - app.config.layout.sidebar_width).abs() > 4.0 && w >= 210.0 {
@@ -145,14 +178,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         }
     }
 
-    let edge_to_edge_studio = mode == WorkspaceMode::Studio
-        && matches!(layout_kind, StudioLayoutKind::Modern | StudioLayoutKind::PixelArcade);
+    let is_obs_classic = mode == WorkspaceMode::Studio && layout_kind == StudioLayoutKind::ClassicBottomDock;
+    let edge_to_edge_studio = mode == WorkspaceMode::Studio && !is_obs_classic;
     let margin = match mode {
-        WorkspaceMode::ChatOnly => Margin::symmetric(12, 10),
-        WorkspaceMode::Dashboard | WorkspaceMode::Marketplace => Margin::same(14),
-        WorkspaceMode::Monitor => Margin::same(14),
+        WorkspaceMode::ChatOnly => Margin::symmetric(10, 8),
+        WorkspaceMode::Dashboard | WorkspaceMode::Marketplace => Margin::same(12),
+        WorkspaceMode::Monitor => Margin::same(10),
         WorkspaceMode::Studio if edge_to_edge_studio => Margin::ZERO,
-        WorkspaceMode::Studio => Margin::same(12),
+        WorkspaceMode::Studio => Margin::same(4),
     };
     let fill = if mode == WorkspaceMode::ChatOnly { p.bg_elevated } else { p.bg_base };
 
@@ -181,505 +214,947 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 stage(app, ui);
             }
             WorkspaceMode::Studio => {
-                // Edge-to-edge integrated 34px Stage Control Strip (Top when user chose Top)
+                // Single-row 32px Edge-to-Edge Context Toolbar (Top when user chose Top)
                 if edge_to_edge_studio && app.config.layout.toolbar_position == ToolbarPosition::Top {
-                    egui::TopBottomPanel::top("stage_dock_top")
-                        .exact_height(34.0)
-                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 0)))
+                    egui::TopBottomPanel::top("stage_context_top")
+                        .exact_height(32.0)
+                        .frame(egui::Frame::new().fill(bar_bg(&p)).inner_margin(Margin::symmetric(10, 0)))
                         .show_separator_line(false)
                         .show_inside(ui, |ui| {
-                            stage_dock_bar(app, ui, false);
+                            stage_context_toolbar(app, ui, false);
                         });
                 }
 
                 // Optional compact Live Draw / Telestrator toolbar above the 16:9 stage
                 if app.draw_editor.enabled && !app.scenes.is_empty() {
                     egui::TopBottomPanel::top("stage_draw_toolbar")
-                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 6)))
-                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 5)))
+                        .show_separator_line(false)
                         .show_inside(ui, |ui| {
                             draw_toolbar(app, ui);
                         });
                 }
 
-                // Optional collapsible Soundboard / Blerps drawer
+                // Optional collapsible Soundboard / Blerps drawer (edge-to-edge)
                 if app.config.soundboard_open {
                     egui::TopBottomPanel::bottom("studio_soundboard")
-                        .frame(egui::Frame::new().inner_margin(Margin::symmetric(10, 8)))
-                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(8, 6)))
+                        .show_separator_line(false)
                         .show_inside(ui, |ui| {
+                            let r = ui.max_rect();
+                            ui.painter().hline(
+                                (r.left() - 8.0)..=(r.right() + 8.0),
+                                r.top() - 5.5,
+                                Stroke::new(1.0_f32, hairline_border(&p)),
+                            );
                             crate::ui::soundboard::show_card(app, ui);
                         });
                 }
 
-                // Optional collapsible Audio Mixer drawer (Classic layout already shows Audio Mixer inline!)
+                // Optional collapsible Pro Broadcast Audio Mixer drawer (edge-to-edge, zero box-in-box)
                 if app.config.audio_mixer_open && layout_kind != StudioLayoutKind::ClassicBottomDock {
                     egui::TopBottomPanel::bottom("studio_audio_mixer")
-                        .frame(egui::Frame::new().inner_margin(Margin::symmetric(10, 8)))
-                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::ZERO))
+                        .show_separator_line(false)
                         .show_inside(ui, |ui| {
+                            let r = ui.max_rect();
+                            ui.painter().hline(
+                                r.left()..=r.right(),
+                                r.top() + 0.5,
+                                Stroke::new(1.0_f32, hairline_border(&p)),
+                            );
                             crate::ui::audio_mixer::show_card(app, ui);
                         });
                 }
 
-                // Theme-specific Studio bottom strip under the 16:9 stage!
-                match layout_kind {
-                    StudioLayoutKind::KickPlayerBar => {
-                        egui::TopBottomPanel::bottom("kick_player_info_strip")
-                            .frame(egui::Frame::new().inner_margin(Margin { left: 0, right: 0, top: 10, bottom: 0 }))
+                if is_obs_classic {
+                    // Exact OBS 32 Bottom Dock Row (215px tall + 4px dark gutter above it)
+                    if app.obs_classic.show_mixer || app.obs_classic.show_transitions || app.obs_classic.show_controls {
+                        egui::TopBottomPanel::bottom("obs32_bottom_3pane_dock")
+                            .exact_height(219.0)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(YAMI_CANVAS)
+                                    .inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 0 }),
+                            )
                             .show_separator_line(false)
                             .show_inside(ui, |ui| {
-                                kick_player_info_strip(app, ui);
+                                obs32_bottom_3pane_dock(app, ui);
                             });
                     }
-                    StudioLayoutKind::YouTubeStudio => {
-                        egui::TopBottomPanel::bottom("youtube_studio_status_strip")
-                            .frame(egui::Frame::new().inner_margin(Margin { left: 0, right: 0, top: 10, bottom: 0 }))
-                            .show_separator_line(false)
-                            .show_inside(ui, |ui| {
-                                youtube_studio_status_strip(app, ui);
-                            });
-                    }
-                    StudioLayoutKind::TwitchStreamManager => {
-                        egui::TopBottomPanel::bottom("twitch_quick_actions_strip")
-                            .frame(egui::Frame::new().inner_margin(Margin { left: 0, right: 0, top: 10, bottom: 0 }))
-                            .show_separator_line(false)
-                            .show_inside(ui, |ui| {
-                                twitch_quick_actions_strip(app, ui);
-                            });
-                    }
-                    StudioLayoutKind::ClassicBottomDock => {
-                        // Classic Easy Mode already has all controls in its 3-block bottom dock.
-                    }
-                    StudioLayoutKind::Modern | StudioLayoutKind::PixelArcade => {
-                        if app.config.layout.toolbar_position == ToolbarPosition::Bottom {
-                            egui::TopBottomPanel::bottom("stage_dock_bottom")
-                                .exact_height(34.0)
-                                .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 0)))
-                                .show_separator_line(false)
-                                .show_inside(ui, |ui| {
-                                    stage_dock_bar(app, ui, true);
-                                });
-                        }
-                    }
-                }
 
-                // OBS-grade Context Source Action Bar + Stage Zoom & Fit Controls right under the stage
-                if !app.scenes.is_empty() && layout_kind != StudioLayoutKind::ClassicBottomDock {
-                    egui::TopBottomPanel::bottom("stage_context_zoom_bar")
-                        .exact_height(28.0)
-                        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(Margin::symmetric(10, 0)))
+                    // 32px Source Context strip (#1E2028 rounded panel directly under Zoom strip)
+                    egui::TopBottomPanel::bottom("obs32_source_context_bar")
+                        .exact_height(32.0)
+                        .frame(egui::Frame::new().fill(YAMI_CANVAS).inner_margin(Margin::ZERO))
                         .show_separator_line(false)
                         .show_inside(ui, |ui| {
-                            stage_context_and_zoom_bar(app, ui);
+                            obs32_source_context_bar(app, ui);
                         });
-                }
 
-                // Centered 16:9 Stage (or Dual Studio Mode Preview | Transition | Program Live!)
-                let pad = if edge_to_edge_studio { 12.0 } else { 4.0 };
-                let avail = ui.available_rect_before_wrap().shrink(pad);
-                ui.scope_builder(UiBuilder::new().max_rect(avail), |ui| {
-                    stage(app, ui);
-                });
+                    // 24px Slim Zoom strip right under the 16:9 stage
+                    egui::TopBottomPanel::bottom("obs32_zoom_bar")
+                        .exact_height(24.0)
+                        .frame(egui::Frame::new().fill(YAMI_CANVAS).inner_margin(Margin::symmetric(4, 0)))
+                        .show_separator_line(false)
+                        .show_inside(ui, |ui| {
+                            obs32_zoom_bar(app, ui);
+                        });
+
+                    let avail = ui.available_rect_before_wrap().shrink(4.0);
+                    ui.scope_builder(UiBuilder::new().max_rect(avail), |ui| {
+                        stage(app, ui);
+                    });
+                } else {
+                    // Single-row 32px Context Toolbar right beneath the 16:9 stage (Modern / Platform / Pixel themes)
+                    if app.config.layout.toolbar_position == ToolbarPosition::Bottom {
+                        egui::TopBottomPanel::bottom("stage_context_bottom")
+                            .exact_height(32.0)
+                            .frame(egui::Frame::new().fill(bar_bg(&p)).inner_margin(Margin::symmetric(10, 0)))
+                            .show_separator_line(false)
+                            .show_inside(ui, |ui| {
+                                stage_context_toolbar(app, ui, true);
+                            });
+                    }
+
+                    // Dominant 16:9 Stage occupying 65-75%+ of the center well (#09090B)
+                    let pad = if edge_to_edge_studio { 10.0 } else { 8.0 };
+                    let avail = ui.available_rect_before_wrap().shrink(pad);
+                    ui.scope_builder(UiBuilder::new().max_rect(avail), |ui| {
+                        stage(app, ui);
+                    });
+                }
             }
         });
 }
 
 // ============================================================================
-// DISTINCT STUDIO LAYOUT #2: Classic Easy 3-Block Bottom Panel (`Old` Theme)
-// Beginner- & older-user-friendly: large typography, high contrast, plain words.
+// EXACT OBS STUDIO 32 (YAMI DARK THEME) CLASSIC MODE LAYOUT
+// Left Stacked Docks: [Scény] / [Zdroje] (205px, 4px gutter)
+// Under Canvas: 24px Zoom Strip + 32px Source Context Panel + 3 Bottom Panes (215px, 4px gutters):
+//   [Zvukový zmiešavač (42%)] | [Prechody medzi scénami (22%)] | [Ovládacie prvky (36%)]
 // ============================================================================
 
-fn classic_easy_3block_dock(app: &mut StreamOxApp, ui: &mut egui::Ui) {
-    let p = palette();
-    let avail = ui.available_width();
-    let h = ui.available_height();
-    let gap = 12.0;
-    let col_w = ((avail - gap * 2.0) / 3.0).max(200.0);
+fn widget_type_icon(kind: &WidgetKind) -> Icon {
+    match kind {
+        WidgetKind::DisplayCapture { .. } | WidgetKind::WindowCapture { .. } | WidgetKind::GameCapture { .. } => Icon::Monitor,
+        WidgetKind::WebcamWidget { .. } | WidgetKind::GuestCamWidget { .. } => Icon::VirtualCam,
+        WidgetKind::IrlCameraWidget { .. } | WidgetKind::IrlMapWidget { .. } => Icon::IrlSignal,
+        WidgetKind::AudioInputSource { .. } => Icon::Mic,
+        WidgetKind::AudioOutputSource { .. } | WidgetKind::AppAudioSource { .. } => Icon::Speaker,
+        WidgetKind::NestedScene { .. } => Icon::Studio,
+        WidgetKind::ChatBox { .. } => Icon::ChatBubble,
+        WidgetKind::TextLabel { .. } => Icon::Pen,
+        WidgetKind::BrowserSourceWidget { .. } | WidgetKind::YouTubeWidget { .. } => Icon::Popout,
+        _ => Icon::GhostHud,
+    }
+}
 
+fn obs_trans_label(kind: SceneTransitionKind, lang: streamox_core::AppLanguage) -> &'static str {
+    match kind {
+        SceneTransitionKind::SmoothFade => tr(lang, "trans_fade"),
+        SceneTransitionKind::Cut => tr(lang, "trans_cut"),
+        SceneTransitionKind::Slide => tr(lang, "trans_slide"),
+        SceneTransitionKind::PixelDissolve => "Pixel Dissolve",
+        SceneTransitionKind::GlitchFlash => "Glitch Flash",
+        SceneTransitionKind::Stinger => "Stinger",
+    }
+}
+
+fn obs32_left_stacked_docks(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
     let lang = app.config.language;
+    let w = ui.available_width();
+    let total_h = ui.available_height();
+    let gap = 4.0;
+    let show_sc = app.obs_classic.show_scenes;
+    let show_sr = app.obs_classic.show_sources;
+
+    let (sc_h, sr_h) = match (show_sc, show_sr) {
+        (true, true) => {
+            let half = ((total_h - gap) * 0.5).floor().max(120.0);
+            (half, (total_h - gap - half).max(120.0))
+        }
+        (true, false) => (total_h, 0.0),
+        (false, true) => (0.0, total_h),
+        (false, false) => (0.0, 0.0),
+    };
+
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+
+        // ---- TOP HALF: SCÉNY ----
+        if show_sc {
+            let (_, cl) = obs32_dock_chrome(ui, tr(lang, "scenes"), w, sc_h, |ui, bw, bh| {
+                let active_id = app.scenes.active_scene_id.clone();
+                let list: Vec<(String, String)> = app.scenes.scenes.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+                let mut switch_to: Option<String> = None;
+                let mut create_new = false;
+                let mut del_active = false;
+                let mut dup_active = false;
+                let mut move_delta: Option<isize> = None;
+                let mut do_import_obs = false;
+                let mut do_import_pack = false;
+
+                let tb_h = 26.0;
+                let list_h = (bh - tb_h).max(40.0);
+                ui.allocate_ui_with_layout(vec2(bw, list_h), Layout::top_down(Align::Min), |ui| {
+                    egui::Frame::new().inner_margin(Margin::same(4)).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("obs32_scenes_scroll")
+                            .max_height((list_h - 8.0).max(28.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if list.is_empty() {
+                                    ui.label(RichText::new(tr(lang, "no_scenes")).size(11.5).color(p.text_dim));
+                                }
+                                for (id, name) in &list {
+                                    let sel = *id == active_id;
+                                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                                    if sel {
+                                        ui.painter().rect_filled(r, egui::CornerRadius::same(3), YAMI_COBALT);
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(r, egui::CornerRadius::same(3), YAMI_HOVER);
+                                    }
+                                    ui.painter().text(
+                                        pos2(r.left() + 8.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        name,
+                                        egui::FontId::proportional(12.0),
+                                        if sel { Color32::WHITE } else { p.text_primary },
+                                    );
+                                    if resp.clicked() && !sel {
+                                        switch_to = Some(id.clone());
+                                    }
+                                }
+                            });
+                    });
+                });
+
+                // 26px Bottom icon strip: +, Trash, Duplicate, Up, Down, ⋮
+                let bar_r = ui.allocate_space(vec2(bw, tb_h)).1;
+                ui.painter().hline(bar_r.left()..=bar_r.right(), bar_r.top() + 0.5, Stroke::new(1.0_f32, YAMI_BORDER));
+                ui.scope_builder(
+                    UiBuilder::new().max_rect(bar_r.shrink2(vec2(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if icons::icon_button(ui, Icon::Plus, 20.0, false, tr(lang, "new_scene")).clicked() {
+                            create_new = true;
+                        }
+                        if icons::icon_button_tinted(ui, Icon::Trash, 20.0, p.text_muted, LIVE_RED, "Delete scene").clicked() {
+                            del_active = true;
+                        }
+                        if icons::icon_button(ui, Icon::Duplicate, 20.0, false, "Duplicate scene").clicked() {
+                            dup_active = true;
+                        }
+                        toolbar_divider(ui, 14.0);
+                        if icons::icon_button(ui, Icon::ArrowUp, 20.0, false, "Move up").clicked() {
+                            move_delta = Some(-1);
+                        }
+                        if icons::icon_button(ui, Icon::ArrowDown, 20.0, false, "Move down").clicked() {
+                            move_delta = Some(1);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mpid = ui.make_persistent_id("obs32_scenes_more_pop");
+                            let mresp = icons::icon_button(ui, Icon::MoreVertical, 20.0, false, tr(lang, "options"));
+                            if mresp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(mpid));
+                            }
+                            egui::popup_above_or_below_widget(
+                                ui,
+                                mpid,
+                                &mresp,
+                                egui::AboveOrBelow::Above,
+                                egui::PopupCloseBehavior::CloseOnClickOutside,
+                                |ui| {
+                                    ui.set_min_width(164.0);
+                                    if ui.button(tr(lang, "new_scene")).clicked() {
+                                        create_new = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    if ui.button("Duplicate Scene").clicked() {
+                                        dup_active = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr(lang, "import_obs")).clicked() {
+                                        do_import_obs = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    if ui.button(tr(lang, "import_soxpack")).clicked() {
+                                        do_import_pack = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                },
+                            );
+                        });
+                    },
+                );
+
+                if let Some(id) = switch_to {
+                    app.switch_scene(&id);
+                }
+                if create_new {
+                    let n = format!("{} {}", tr(lang, "scene_single"), app.scenes.scenes.len() + 1);
+                    app.scenes.add_scene(n);
+                    if app.program_scene.is_none() {
+                        app.program_scene = app.scenes.active_scene().cloned();
+                    }
+                    app.save_scenes_quiet();
+                }
+                if dup_active && !active_id.is_empty() {
+                    app.scenes.duplicate_scene(&active_id);
+                    app.save_scenes_quiet();
+                }
+                if del_active && !active_id.is_empty() {
+                    app.scenes.delete_scene(&active_id);
+                    app.editor.selected_widget_id = None;
+                    app.save_scenes_quiet();
+                }
+                if let Some(d) = move_delta {
+                    if let Some(pos) = app.scenes.scenes.iter().position(|s| s.id == active_id) {
+                        let target = (pos as isize + d).clamp(0, app.scenes.scenes.len().saturating_sub(1) as isize) as usize;
+                        if target != pos {
+                            app.scenes.scenes.swap(pos, target);
+                            app.save_scenes_quiet();
+                        }
+                    }
+                }
+                if do_import_obs {
+                    app.import_obs_scenes_dialog();
+                }
+                if do_import_pack {
+                    app.prompt_import_soxpack_dialog();
+                }
+            });
+            if cl {
+                app.obs_classic.show_scenes = false;
+            }
+        }
+
+        // ---- BOTTOM HALF: ZDROJE ----
+        if show_sr {
+            let (_, cl) = obs32_dock_chrome(ui, tr(lang, "sources"), w, sr_h, |ui, bw, bh| {
+                let layers: Vec<(String, String, Icon, bool, bool)> = app
+                    .scenes
+                    .active_scene()
+                    .map(|s| {
+                        s.widgets
+                            .iter()
+                            .rev()
+                            .map(|w| (w.id.clone(), w.name.clone(), widget_type_icon(&w.kind), w.visible, w.locked))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let mut select_id: Option<String> = None;
+                let mut toggle_vis: Option<String> = None;
+                let mut toggle_lock: Option<String> = None;
+                let mut open_add = false;
+                let mut delete_sel = false;
+                let mut open_props = false;
+                let mut open_filters = false;
+                let mut fit_screen = false;
+                let mut reset_tx = false;
+                let mut move_up = false;
+                let mut move_down = false;
+
+                let tb_h = 26.0;
+                let list_h = (bh - tb_h).max(40.0);
+                ui.allocate_ui_with_layout(vec2(bw, list_h), Layout::top_down(Align::Min), |ui| {
+                    egui::Frame::new().inner_margin(Margin::same(4)).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("obs32_sources_scroll")
+                            .max_height((list_h - 8.0).max(28.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if layers.is_empty() {
+                                    ui.label(RichText::new(tr(lang, "blank_scene")).size(11.5).color(p.text_dim));
+                                }
+                                for (id, name, icon, vis, locked) in &layers {
+                                    let sel = app.editor.selected_widget_id.as_deref() == Some(id.as_str());
+                                    let (r, row_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                                    if sel {
+                                        ui.painter().rect_filled(r, egui::CornerRadius::same(3), YAMI_COBALT);
+                                    } else if ui.rect_contains_pointer(r) {
+                                        ui.painter().rect_filled(r, egui::CornerRadius::same(3), YAMI_HOVER);
+                                    }
+                                    if row_resp.clicked() {
+                                        select_id = Some(id.clone());
+                                    }
+                                    if row_resp.double_clicked() {
+                                        select_id = Some(id.clone());
+                                        open_props = true;
+                                    }
+                                    ui.scope_builder(
+                                        UiBuilder::new().max_rect(r.shrink2(vec2(4.0, 1.0))).layout(Layout::right_to_left(Align::Center)),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 2.0;
+                                            let ic_fg = if sel { Color32::WHITE } else { p.text_muted };
+                                            if icons::icon_button_tinted(
+                                                ui,
+                                                if *locked { Icon::LockClosed } else { Icon::LockOpen },
+                                                18.0,
+                                                if *locked { AMBER } else { ic_fg },
+                                                Color32::WHITE,
+                                                "Lock / Unlock",
+                                            )
+                                            .clicked()
+                                            {
+                                                toggle_lock = Some(id.clone());
+                                            }
+                                            if icons::icon_button_tinted(
+                                                ui,
+                                                if *vis { Icon::EyeOpen } else { Icon::EyeOff },
+                                                18.0,
+                                                if *vis { ic_fg } else { p.text_dim },
+                                                Color32::WHITE,
+                                                "Show / Hide",
+                                            )
+                                            .clicked()
+                                            {
+                                                toggle_vis = Some(id.clone());
+                                            }
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                                icons::paint_icon(ui.painter(), ir, *icon, ic_fg);
+                                                let col = if !*vis {
+                                                    p.text_dim
+                                                } else if sel {
+                                                    Color32::WHITE
+                                                } else {
+                                                    p.text_primary
+                                                };
+                                                let lresp = ui.add(
+                                                    egui::Label::new(RichText::new(name).size(12.0).color(col))
+                                                        .wrap_mode(TextWrapMode::Truncate)
+                                                        .sense(Sense::click()),
+                                                );
+                                                if lresp.clicked() {
+                                                    select_id = Some(id.clone());
+                                                }
+                                                if lresp.double_clicked() {
+                                                    select_id = Some(id.clone());
+                                                    open_props = true;
+                                                }
+                                            });
+                                        },
+                                    );
+                                }
+                            });
+                    });
+                });
+
+                // 26px Bottom icon strip: +, Trash, Gear/Properties, Up, Down, ⋮
+                let bar_r = ui.allocate_space(vec2(bw, tb_h)).1;
+                ui.painter().hline(bar_r.left()..=bar_r.right(), bar_r.top() + 0.5, Stroke::new(1.0_f32, YAMI_BORDER));
+                ui.scope_builder(
+                    UiBuilder::new().max_rect(bar_r.shrink2(vec2(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if icons::icon_button(ui, Icon::Plus, 20.0, false, tr(lang, "add_source")).clicked() {
+                            open_add = true;
+                        }
+                        if icons::icon_button_tinted(ui, Icon::Trash, 20.0, p.text_muted, LIVE_RED, "Delete source").clicked() {
+                            delete_sel = true;
+                        }
+                        if icons::icon_button(ui, Icon::SettingsGear, 20.0, false, tr(lang, "properties")).clicked() {
+                            open_props = true;
+                        }
+                        toolbar_divider(ui, 14.0);
+                        if icons::icon_button(ui, Icon::ArrowUp, 20.0, false, "Move up").clicked() {
+                            move_up = true;
+                        }
+                        if icons::icon_button(ui, Icon::ArrowDown, 20.0, false, "Move down").clicked() {
+                            move_down = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let spid = ui.make_persistent_id("obs32_sources_more_pop");
+                            let sresp = icons::icon_button(ui, Icon::MoreVertical, 20.0, false, tr(lang, "options"));
+                            if sresp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(spid));
+                            }
+                            egui::popup_above_or_below_widget(
+                                ui,
+                                spid,
+                                &sresp,
+                                egui::AboveOrBelow::Above,
+                                egui::PopupCloseBehavior::CloseOnClickOutside,
+                                |ui| {
+                                    ui.set_min_width(164.0);
+                                    if ui.button(tr(lang, "properties")).clicked() {
+                                        open_props = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    if ui.button(tr(lang, "filters")).clicked() {
+                                        open_filters = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr(lang, "fit_to_screen")).clicked() {
+                                        fit_screen = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    if ui.button(tr(lang, "reset_transform")).clicked() {
+                                        reset_tx = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                },
+                            );
+                        });
+                    },
+                );
+
+                if let Some(id) = select_id {
+                    app.editor.selected_widget_id = Some(id);
+                    app.editor.edit_mode = true;
+                }
+                if let Some(id) = toggle_vis {
+                    if let Some(w) = app.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&id)) {
+                        w.visible = !w.visible;
+                        app.save_scenes_quiet();
+                    }
+                }
+                if let Some(id) = toggle_lock {
+                    if let Some(w) = app.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&id)) {
+                        w.locked = !w.locked;
+                        app.save_scenes_quiet();
+                    }
+                }
+                if open_add {
+                    if app.scenes.is_empty() {
+                        app.scenes.add_scene(format!("{} 1", tr(lang, "scene_single")));
+                        app.save_scenes_quiet();
+                    }
+                    app.open_add_source_modal();
+                }
+                if delete_sel {
+                    if let Some(sid) = app.editor.selected_widget_id.take() {
+                        if let Some(sc) = app.scenes.active_scene_mut() {
+                            sc.remove_widget(&sid);
+                            app.save_scenes_quiet();
+                        }
+                    }
+                }
+                if open_props {
+                    if let Some(sid) = app.editor.selected_widget_id.clone() {
+                        if let Some(w) = app.scenes.active_scene().and_then(|s| s.find_widget(&sid)).cloned() {
+                            app.obs_classic.open_properties(&w);
+                        }
+                    }
+                }
+                if open_filters {
+                    if let Some(sid) = app.editor.selected_widget_id.clone() {
+                        app.open_filters_modal(sid);
+                    }
+                }
+                if fit_screen {
+                    if let Some(sid) = app.editor.selected_widget_id.clone() {
+                        app.push_scene_undo();
+                        if let Some(sc) = app.scenes.active_scene_mut() {
+                            sc.fit_widget_to_screen(&sid);
+                            app.save_scenes_quiet();
+                        }
+                    }
+                }
+                if reset_tx {
+                    if let Some(sid) = app.editor.selected_widget_id.clone() {
+                        app.push_scene_undo();
+                        if let Some(sc) = app.scenes.active_scene_mut() {
+                            sc.reset_widget_transform(&sid);
+                            app.save_scenes_quiet();
+                        }
+                    }
+                }
+                if move_up {
+                    if let Some(sid) = app.editor.selected_widget_id.clone() {
+                        if let Some(sc) = app.scenes.active_scene_mut() {
+                            sc.move_widget_up(&sid);
+                            app.save_scenes_quiet();
+                        }
+                    }
+                }
+                if move_down {
+                    if let Some(sid) = app.editor.selected_widget_id.clone() {
+                        if let Some(sc) = app.scenes.active_scene_mut() {
+                            sc.move_widget_down(&sid);
+                            app.save_scenes_quiet();
+                        }
+                    }
+                }
+            });
+            if cl {
+                app.obs_classic.show_sources = false;
+            }
+        }
+    });
+}
+
+/// Slim OBS 32 Zoom Bar right under the 16:9 canvas: `-  100%  +  [Vtesnať do okna v]`
+fn obs32_zoom_bar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let lang = app.config.language;
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if ghost_button(ui, "-", false).clicked() {
+            app.stage_zoom = (app.stage_zoom - 0.15).clamp(0.5, 2.5);
+            if app.stage_zoom <= 1.01 {
+                app.stage_pan = egui::Vec2::ZERO;
+            }
+        }
+        ui.label(RichText::new(format!("{:.0}%", app.stage_zoom * 100.0)).monospace().size(11.0).color(p.text_muted));
+        if ghost_button(ui, "+", false).clicked() {
+            app.stage_zoom = (app.stage_zoom + 0.15).clamp(0.5, 2.5);
+        }
+        let fit_pid = ui.make_persistent_id("obs32_zoom_fit_pop");
+        let fit_resp = icons::dropdown_button(ui, tr(lang, "fit_to_window"), 20.0, false, false);
+        if fit_resp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(fit_pid));
+        }
+        egui::popup_above_or_below_widget(
+            ui,
+            fit_pid,
+            &fit_resp,
+            egui::AboveOrBelow::Above,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(146.0);
+                if ui.button(tr(lang, "fit_to_window")).clicked() {
+                    app.stage_zoom = 1.0;
+                    app.stage_pan = egui::Vec2::ZERO;
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                for z in [0.5_f32, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                    if ui.selectable_label((app.stage_zoom - z).abs() < 0.03, format!("{:.0}%", z * 100.0)).clicked() {
+                        app.stage_zoom = z;
+                        if z <= 1.01 {
+                            app.stage_pan = egui::Vec2::ZERO;
+                        }
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            },
+        );
+    });
+}
+
+/// Crisp OBS 32 flat toolbar button (`#2B2E3B`, `3px` radius, `24px` height, `#353949` hover)
+/// for the Source Context Bar (`Properties`, `Filters`, `Interact`).
+fn obs32_ctx_toolbar_btn(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    enabled: bool,
+) -> egui::Response {
+    let p = palette();
+    let font = bold_font(11.5);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
+    let pad_x = 8.0;
+    let icon_sz = 13.0;
+    let gap = 5.0;
+    let w = pad_x + icon_sz + gap + galley.size().x + pad_x;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), sense);
+
+    let (fill, stroke, fg) = if !enabled {
+        (Color32::from_rgb(0x23, 0x26, 0x31), YAMI_BORDER, p.text_dim)
+    } else if active {
+        (YAMI_COBALT, YAMI_COBALT_HOVER, Color32::WHITE)
+    } else if resp.hovered() {
+        (YAMI_HOVER, YAMI_CTRL_BORDER, p.text_primary)
+    } else {
+        (YAMI_CTRL, YAMI_CTRL_BORDER, p.text_primary)
+    };
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(3), fill);
+    painter.rect_stroke(rect, egui::CornerRadius::same(3), Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    let icon_r = Rect::from_center_size(pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y), vec2(icon_sz, icon_sz));
+    icons::paint_icon(painter, icon_r, icon, fg);
+    painter.galley(
+        pos2(rect.left() + pad_x + icon_sz + gap, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    resp
+}
+
+/// 32px OBS 32 Source Context strip (`#1E2028` rounded panel with `1px #2E323E` border):
+/// Selected source icon + name (or `Žiaden vybratý zdroj`) | `[Gear] Vlastnosti` | `[Sliders] Filtre`
+/// | (when Browser source selected: `[Pointer] Interagovať`).
+fn obs32_source_context_bar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let lang = app.config.language;
+
+    let sel = app.editor.selected_widget_id.clone().and_then(|sid| {
+        app.scenes
+            .active_scene()
+            .and_then(|s| s.find_widget(&sid))
+            .map(|w| {
+                let is_browser = matches!(
+                    w.kind,
+                    WidgetKind::BrowserSourceWidget { .. } | WidgetKind::YouTubeWidget { .. }
+                );
+                (w.clone(), widget_type_icon(&w.kind), w.filters.len(), is_browser)
+            })
+    });
+
+    egui::Frame::new()
+        .fill(YAMI_DOCK)
+        .stroke(Stroke::new(1.0_f32, YAMI_BORDER))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 0))
+        .show(ui, |ui| {
+            ui.set_min_size(vec2((ui.available_width() - 2.0).max(100.0), 30.0));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let Some((w, icon, flt_cnt, is_browser)) = sel {
+                    let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    icons::paint_icon(ui.painter(), ir, icon, p.text_primary);
+                    ui.label(bold(&w.name, 12.0, p.text_primary));
+                    toolbar_divider(ui, 14.0);
+                    if obs32_ctx_toolbar_btn(ui, Icon::SettingsGear, tr(lang, "properties"), false, true).clicked() {
+                        app.obs_classic.open_properties(&w);
+                    }
+                    let flt_lbl = if flt_cnt > 0 {
+                        format!("{} ({flt_cnt})", tr(lang, "filters"))
+                    } else {
+                        tr(lang, "filters").to_string()
+                    };
+                    if obs32_ctx_toolbar_btn(ui, Icon::Filters, &flt_lbl, flt_cnt > 0, true).clicked() {
+                        app.open_filters_modal(w.id.clone());
+                    }
+                    if is_browser {
+                        if obs32_ctx_toolbar_btn(ui, Icon::Pointer, tr(lang, "interact"), false, true).clicked() {
+                            app.obs_classic.open_properties(&w);
+                            app.bus.log(format!("Interact focus -> {}", w.name));
+                        }
+                    }
+                } else {
+                    ui.label(RichText::new(tr(lang, "no_source_selected")).size(11.5).color(p.text_dim));
+                    toolbar_divider(ui, 14.0);
+                    let _ = obs32_ctx_toolbar_btn(ui, Icon::SettingsGear, tr(lang, "properties"), false, false);
+                    let _ = obs32_ctx_toolbar_btn(ui, Icon::Filters, tr(lang, "filters"), false, false);
+                }
+            });
+        });
+}
+
+/// Strictly center-aligned OBS 32 flat Controls button (`#2B2E3B`, `#353949` hover, `3px` radius).
+fn obs32_flat_ctrl_btn(ui: &mut egui::Ui, label: &str, active: bool, danger: bool, size: egui::Vec2) -> egui::Response {
+    let p = palette();
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (fill, stroke, fg) = if danger {
+        (LIVE_RED, LIVE_RED, Color32::WHITE)
+    } else if active {
+        (YAMI_COBALT, YAMI_COBALT_HOVER, Color32::WHITE)
+    } else if resp.hovered() {
+        (YAMI_HOVER, YAMI_CTRL_BORDER, p.text_primary)
+    } else {
+        (YAMI_CTRL, YAMI_CTRL_BORDER, p.text_primary)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(3), fill);
+    painter.rect_stroke(rect, egui::CornerRadius::same(3), Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    painter.with_clip_rect(rect.shrink2(vec2(6.0, 2.0))).text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        bold_font(12.0),
+        fg,
+    );
+    resp
+}
+
+/// Exact OBS 32 Bottom 3-Pane Row (`215px` height, `4px` dark gutters):
+/// `Zvukový zmiešavač` (~42%) | `Prechody medzi scénami` (~22%) | `Ovládacie prvky` (~36%).
+fn obs32_bottom_3pane_dock(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let lang = app.config.language;
+    let total_w = ui.available_width();
+    let h = ui.available_height();
+    let gap = 4.0;
+
+    let show_m = app.obs_classic.show_mixer;
+    let show_t = app.obs_classic.show_transitions;
+    let show_c = app.obs_classic.show_controls;
+    let visible_n = usize::from(show_m) + usize::from(show_t) + usize::from(show_c);
+    if visible_n == 0 {
+        return;
+    }
+
+    let gaps = (visible_n.saturating_sub(1) as f32) * gap;
+    let usable_w = (total_w - gaps).max(200.0);
+    let weight_sum = (if show_m { 0.42 } else { 0.0 })
+        + (if show_t { 0.22 } else { 0.0 })
+        + (if show_c { 0.36 } else { 0.0 });
+    let w_trans = if show_t { (usable_w * (0.22 / weight_sum)).floor() } else { 0.0 };
+    let w_ctrl = if show_c { (usable_w * (0.36 / weight_sum)).floor() } else { 0.0 };
+    let w_mixer = if show_m { (usable_w - w_trans - w_ctrl).max(160.0) } else { 0.0 };
+
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
 
-        // Block 1: 1. Choose Scene (+ Stream Category)
-        classic_box(ui, tr(lang, "choose_scene"), col_w, h, |ui| {
-            let active_id = app.scenes.active_scene_id.clone();
-            let list: Vec<(String, String, String)> = app
-                .scenes
-                .scenes
-                .iter()
-                .map(|s| (s.id.clone(), s.name.clone(), s.stream_category.clone().unwrap_or_default()))
-                .collect();
-            let mut switch_to = None;
-            let mut create_new = false;
+        // ---- PANE 1: ZVUKOVÝ ZMIEŠAVAČ (~42% width — Exact OBS 32 Vertical Stereo Mixer) ----
+        if show_m {
+            let (_, cl) = obs32_dock_chrome(ui, tr(lang, "audio_mixer"), w_mixer, h, |ui, bw, bh| {
+                crate::ui::audio_mixer::show_obs32_vertical_mixer(app, ui, bw, bh);
+            });
+            if cl {
+                app.obs_classic.show_mixer = false;
+            }
+        }
 
-            egui::ScrollArea::vertical()
-                .id_salt("easy_scenes")
-                .max_height((h - 120.0).max(66.0))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 5.0;
-                    let bw = (ui.available_width() - 4.0).max(120.0);
-                    for (id, name, cat) in &list {
-                        let sel = *id == active_id;
-                        let lbl = if cat.is_empty() {
-                            name.clone()
-                        } else {
-                            format!("{name}  ({cat})")
-                        };
-                        let btn = egui::Button::new(bold(
-                            &lbl,
-                            14.5,
-                            if sel { p.accent_text } else { p.text_primary },
-                        ))
-                        .fill(if sel { p.accent } else { p.bg_surface })
-                        .stroke(Stroke::new(1.0_f32, if sel { p.accent_hover } else { p.border }))
-                        .corner_radius(p.ctrl_radius)
-                        .min_size(vec2(bw, 32.0));
-                        if ui.add(btn).clicked() && !sel {
-                            switch_to = Some(id.clone());
+        // ---- PANE 2: PRECHODY MEDZI SCÉNAMI (~22% width) ----
+        if show_t {
+            let (_, cl) = obs32_dock_chrome(ui, tr(lang, "scene_transitions"), w_trans, h, |ui, bw, _bh| {
+                egui::Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let mut t_dirty = false;
+                    egui::ComboBox::from_id_salt("obs32_trans_kind")
+                        .selected_text(obs_trans_label(app.config.scene_transition_kind, lang))
+                        .width((bw - 18.0).max(88.0))
+                        .show_ui(ui, |ui| {
+                            for tk in SceneTransitionKind::all() {
+                                if ui
+                                    .selectable_value(&mut app.config.scene_transition_kind, tk, obs_trans_label(tk, lang))
+                                    .changed()
+                                {
+                                    t_dirty = true;
+                                }
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr(lang, "duration")).size(11.5).color(p.text_muted));
+                        t_dirty |= ui
+                            .add(egui::DragValue::new(&mut app.config.scene_transition_ms).range(50..=1500).suffix(" ms"))
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        if icons::icon_button(ui, Icon::Plus, 22.0, false, "Cycle / Add transition").clicked() {
+                            let all = SceneTransitionKind::all();
+                            let cur = all.iter().position(|t| *t == app.config.scene_transition_kind).unwrap_or(0);
+                            app.config.scene_transition_kind = all[(cur + 1) % all.len()];
+                            t_dirty = true;
+                            app.bus.hud_notice(format!("Transition: {}", obs_trans_label(app.config.scene_transition_kind, lang)));
+                        }
+                        if icons::icon_button_tinted(ui, Icon::Trash, 22.0, p.text_muted, LIVE_RED, "Reset transition to default").clicked() {
+                            app.config.scene_transition_kind = SceneTransitionKind::SmoothFade;
+                            app.config.scene_transition_ms = 300;
+                            t_dirty = true;
+                            app.bus.hud_notice("Transition reset to Fade (300 ms)");
+                        }
+                        let tpid = ui.make_persistent_id("obs32_trans_props_pop");
+                        let tresp = icons::icon_button(ui, Icon::SettingsGear, 22.0, false, "Transition properties");
+                        if tresp.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(tpid));
+                        }
+                        egui::popup_above_or_below_widget(
+                            ui,
+                            tpid,
+                            &tresp,
+                            egui::AboveOrBelow::Above,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_min_width(180.0);
+                                ui.label(bold(tr(lang, "scene_transitions"), 11.5, p.text_primary));
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(tr(lang, "duration")).size(11.0).color(p.text_muted));
+                                    t_dirty |= ui
+                                        .add(egui::DragValue::new(&mut app.config.scene_transition_ms).range(50..=1500).suffix(" ms"))
+                                        .changed();
+                                });
+                                if ui.button("Preview Transition").clicked() {
+                                    app.scene_transition_at = Some(std::time::Instant::now());
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            },
+                        );
+                    });
+                    if t_dirty {
+                        app.save_config_quiet();
+                    }
+                });
+            });
+            if cl {
+                app.obs_classic.show_transitions = false;
+            }
+        }
+
+        // ---- PANE 3: OVLÁDACIE PRVKY (~36% width — 5 stacked 28px flat #2B2E3B buttons, 4px gap) ----
+        if show_c {
+            let (_, cl) = obs32_dock_chrome(ui, tr(lang, "controls"), w_ctrl, h, |ui, bw, _bh| {
+                egui::Frame::new().inner_margin(Margin::symmetric(8, 8)).show(ui, |ui| {
+                    let btn_w = (bw - 16.0).max(110.0);
+                    let bh = 28.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
+
+                    // 1. Spustiť stream
+                    match app.state.clone() {
+                        StreamState::Offline | StreamState::Error(_) => {
+                            if obs32_flat_ctrl_btn(ui, tr(lang, "start_streaming"), false, false, vec2(btn_w, bh)).clicked() {
+                                app.request_start_stream();
+                            }
+                        }
+                        StreamState::Starting | StreamState::Live { .. } | StreamState::Reconnecting { .. } => {
+                            if obs32_flat_ctrl_btn(ui, tr(lang, "stop_streaming"), false, true, vec2(btn_w, bh)).clicked() {
+                                app.stop_stream();
+                            }
+                        }
+                        StreamState::Stopping => {
+                            ui.add_enabled(false, egui::Button::new(tr(lang, "stopping")).min_size(vec2(btn_w, bh)));
                         }
                     }
-                    if list.is_empty() {
-                        ui.label(RichText::new("No scenes yet. Click + Add Scene below.").size(13.5).color(p.text_muted));
+
+                    // 2. Spustiť nahrávanie (turns unmistakably red when recording!)
+                    let rec_on = app.recorder.is_recording();
+                    let rec_lbl = if rec_on { tr(lang, "stop_recording") } else { tr(lang, "start_recording") };
+                    if obs32_flat_ctrl_btn(ui, rec_lbl, false, rec_on, vec2(btn_w, bh)).clicked() {
+                        app.toggle_recording();
                     }
-                });
 
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(bold("+ Add Scene", 14.0, p.text_primary))
-                            .fill(p.bg_surface)
-                            .stroke(Stroke::new(1.0_f32, p.border_hover))
-                            .min_size(vec2(114.0, 30.0)),
-                    )
-                    .clicked()
-                {
-                    create_new = true;
-                }
-                let cur_cat = app.config.stream_category.clone();
-                if let Some(Some(cat)) = crate::ui::category_picker::show_category_picker_button(
-                    app,
-                    ui,
-                    "easy_cat_pick_v2",
-                    &cur_cat,
-                    false,
-                    30.0,
-                ) {
-                    app.set_live_category(cat, None);
-                }
-            });
-
-            if let Some(id) = switch_to {
-                app.switch_scene(&id);
-            }
-            if create_new {
-                let n = format!("Scene {}", app.scenes.scenes.len() + 1);
-                app.scenes.add_scene(n);
-                app.save_scenes_quiet();
-            }
-        });
-
-        // Block 2: 2. Sound & Mic (Two huge, crystal-clear sliders — zero VOD jargon)
-        classic_box(ui, tr(lang, "sound_mic"), col_w, h, |ui| {
-            let mut dirty = false;
-            ui.spacing_mut().item_spacing.y = 8.0;
-
-            // Row 1: My Microphone
-            let mic_gain = app
-                .config
-                .audio_channels
-                .iter_mut()
-                .find(|c| c.id == "mic");
-            ui.horizontal(|ui| {
-                ui.label(bold("My Microphone", 14.5, p.text_primary));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let muted = app.config.mic_muted;
-                    let (lbl, bg, fg) = if muted {
-                        ("MUTED", LIVE_RED, Color32::WHITE)
-                    } else {
-                        ("MIC ON", EMERALD, Color32::from_rgb(5, 20, 12))
-                    };
-                    if cta_button(ui, lbl, bg, fg, vec2(86.0, 28.0)).clicked() {
-                        app.config.mic_muted = !muted;
-                        dirty = true;
-                    }
-                });
-            });
-            if let Some(mic) = mic_gain {
-                mic.muted = app.config.mic_muted;
-                dirty |= ui.add(egui::Slider::new(&mut mic.gain_pct, 0.0..=150.0).suffix("%")).changed();
-            }
-
-            ui.add_space(6.0);
-
-            // Row 2: Computer / Game Sound
-            if let Some(desk) = app.config.audio_channels.iter_mut().find(|c| c.id != "mic") {
-                ui.horizontal(|ui| {
-                    ui.label(bold("Computer / Game Sound", 14.5, p.text_primary));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (lbl, bg, fg) = if desk.muted {
-                            ("MUTED", LIVE_RED, Color32::WHITE)
-                        } else {
-                            ("SOUND ON", p.bg_surface, p.text_primary)
-                        };
-                        if cta_button(ui, lbl, bg, fg, vec2(86.0, 28.0)).clicked() {
-                            desk.muted = !desk.muted;
-                            dirty = true;
+                    // 3. Spustiť virtuálnu kameru + adjacent 28×28px [Gear] button
+                    let vc_on = app.virtual_cam_active;
+                    let vc_lbl = if vc_on { tr(lang, "stop_virtual_cam") } else { tr(lang, "start_virtual_cam") };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if obs32_flat_ctrl_btn(ui, vc_lbl, vc_on, false, vec2((btn_w - 32.0).max(76.0), bh)).clicked() {
+                            app.toggle_virtual_camera();
+                        }
+                        let (gr, gresp) = ui.allocate_exact_size(vec2(28.0, bh), Sense::click());
+                        ui.painter().rect_filled(
+                            gr,
+                            egui::CornerRadius::same(3),
+                            if gresp.hovered() { YAMI_HOVER } else { YAMI_CTRL },
+                        );
+                        ui.painter().rect_stroke(gr, egui::CornerRadius::same(3), Stroke::new(1.0_f32, YAMI_CTRL_BORDER), StrokeKind::Inside);
+                        icons::paint_icon(ui.painter(), Rect::from_center_size(gr.center(), vec2(14.0, 14.0)), Icon::SettingsGear, p.text_primary);
+                        if gresp.on_hover_text(tr(lang, "virtual_camera")).clicked() {
+                            app.obs_classic.open_vcam_modal();
                         }
                     });
+
+                    // 4. Štúdiový režim
+                    if obs32_flat_ctrl_btn(ui, tr(lang, "studio_mode"), app.config.studio_mode_enabled, false, vec2(btn_w, bh)).clicked() {
+                        app.toggle_studio_mode();
+                    }
+
+                    // 5. Nastavenia
+                    if obs32_flat_ctrl_btn(ui, tr(lang, "settings"), app.draft.is_some(), false, vec2(btn_w, bh)).clicked() {
+                        app.open_settings();
+                    }
                 });
-                dirty |= ui.add(egui::Slider::new(&mut desk.gain_pct, 0.0..=150.0).suffix("%")).changed();
-            }
-
-            if dirty {
-                app.save_config_quiet();
-            }
-        });
-
-        // Block 3: 3. Quick Controls (4 big comfortable plain-language buttons)
-        classic_box(ui, tr(lang, "quick_controls"), col_w, h, |ui| {
-            let bw = ui.available_width();
-            ui.spacing_mut().item_spacing.y = 8.0;
-
-            let edit_lbl = if app.editor.edit_mode { "Edit Screen: ON" } else { "Edit Screen" };
-            if ui
-                .add(
-                    egui::Button::new(bold(edit_lbl, 14.5, if app.editor.edit_mode { p.accent_text } else { p.text_primary }))
-                        .fill(if app.editor.edit_mode { p.accent } else { p.bg_surface })
-                        .stroke(Stroke::new(1.0_f32, p.border_hover))
-                        .min_size(vec2(bw, 34.0)),
-                )
-                .clicked()
-            {
-                app.editor.edit_mode = !app.editor.edit_mode;
-            }
-
-            let draw_lbl = if app.draw_editor.enabled { "Drawing: ON" } else { "Draw on Screen" };
-            if ui
-                .add(
-                    egui::Button::new(bold(draw_lbl, 14.5, if app.draw_editor.enabled { p.accent_text } else { p.text_primary }))
-                        .fill(if app.draw_editor.enabled { p.accent } else { p.bg_surface })
-                        .stroke(Stroke::new(1.0_f32, p.border_hover))
-                        .min_size(vec2(bw, 34.0)),
-                )
-                .clicked()
-            {
-                app.toggle_draw_mode();
-            }
-
-            let chat_lbl = if app.config.chat_dock_visible && !app.config.chat_popout_open {
-                "Hide Chat Panel"
-            } else {
-                "Show Chat Panel"
-            };
-            if ui
-                .add(
-                    egui::Button::new(bold(chat_lbl, 14.5, p.text_primary))
-                        .fill(p.bg_surface)
-                        .stroke(Stroke::new(1.0_f32, p.border_hover))
-                        .min_size(vec2(bw, 34.0)),
-                )
-                .clicked()
-            {
-                app.toggle_chat_dock();
-            }
-
-            if ui
-                .add(
-                    egui::Button::new(bold("Open Settings", 14.5, p.text_primary))
-                        .fill(p.bg_surface)
-                        .stroke(Stroke::new(1.0_f32, p.border_hover))
-                        .min_size(vec2(bw, 34.0)),
-                )
-                .clicked()
-            {
-                app.open_settings();
-            }
-        });
-    });
-}
-
-// ============================================================================
-// DISTINCT STUDIO LAYOUT #4: Kick Player Info Strip (`KickOx`)
-// ============================================================================
-
-fn kick_player_info_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
-    let p = palette();
-    card_frame().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            logo::show_logo(ui, 28.0);
-            let live = matches!(app.state, StreamState::Live { .. });
-            egui::Frame::new()
-                .fill(if live { KICK_GREEN } else { p.bg_surface })
-                .corner_radius(p.ctrl_radius)
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.label(bold(
-                        if live { "LIVE" } else { "OFFLINE" },
-                        11.0,
-                        if live { Color32::from_rgb(7, 18, 4) } else { p.text_muted },
-                    ));
-                });
-
-            let title_w = (ui.available_width() * 0.28).clamp(130.0, 260.0);
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut app.config.stream_title)
-                        .hint_text("Kick stream title...")
-                        .desired_width(title_w),
-                )
-                .lost_focus()
-            {
-                app.save_config_quiet();
-            }
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut app.config.stream_category)
-                        .hint_text("Category...")
-                        .desired_width(130.0),
-                )
-                .lost_focus()
-            {
-                app.save_config_quiet();
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if tool_button(ui, "Soundboard", app.config.soundboard_open).clicked() {
-                    app.config.soundboard_open = !app.config.soundboard_open;
-                    app.save_config_quiet();
-                }
-                if tool_button(ui, "Mixer", app.config.audio_mixer_open).clicked() {
-                    app.config.audio_mixer_open = !app.config.audio_mixer_open;
-                    app.save_config_quiet();
-                }
-                if tool_button(ui, "Privacy", app.config.privacy_masks_enabled).clicked() {
-                    app.toggle_privacy_masks();
-                }
-                if icons::icon_label_button(ui, Icon::Pen, "Draw", 26.0, app.draw_editor.enabled).clicked() {
-                    app.toggle_draw_mode();
-                }
-                if tool_button(ui, if app.editor.edit_mode { "Edit" } else { "Locked" }, app.editor.edit_mode).clicked() {
-                    app.editor.edit_mode = !app.editor.edit_mode;
-                }
             });
-        });
-    });
-}
-
-// ============================================================================
-// DISTINCT STUDIO LAYOUT #6: YouTube Live Studio Status Strip (`YouTubeOx`)
-// ============================================================================
-
-fn youtube_studio_status_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
-    let p = palette();
-    card_frame().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            let live = matches!(app.state, StreamState::Live { .. });
-            egui::Frame::new()
-                .fill(if live { YOUTUBE_RED } else { p.bg_surface })
-                .corner_radius(p.ctrl_radius)
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.label(bold(
-                        if live { "YOUTUBE LIVE" } else { "STUDIO READY" },
-                        11.0,
-                        if live { Color32::WHITE } else { p.text_muted },
-                    ));
-                });
-
-            let title_w = (ui.available_width() * 0.25).clamp(130.0, 240.0);
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut app.config.stream_title)
-                        .hint_text("YouTube broadcast title...")
-                        .desired_width(title_w),
-                )
-                .lost_focus()
-            {
-                app.save_config_quiet();
+            if cl {
+                app.obs_classic.show_controls = false;
             }
-            status_chip(
-                ui,
-                if live { EMERALD } else { p.text_dim },
-                &format!("{} · {:.0}k", app.config.resolution.label(), app.stats.bitrate_kbps),
-                p.text_primary,
-            );
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if tool_button(ui, "Soundboard", app.config.soundboard_open).clicked() {
-                    app.config.soundboard_open = !app.config.soundboard_open;
-                    app.save_config_quiet();
-                }
-                if tool_button(ui, "Mixer", app.config.audio_mixer_open).clicked() {
-                    app.config.audio_mixer_open = !app.config.audio_mixer_open;
-                    app.save_config_quiet();
-                }
-                if tool_button(ui, "Privacy", app.config.privacy_masks_enabled).clicked() {
-                    app.toggle_privacy_masks();
-                }
-                if icons::icon_label_button(ui, Icon::Pen, "Draw", 26.0, app.draw_editor.enabled).clicked() {
-                    app.toggle_draw_mode();
-                }
-                if tool_button(ui, if app.editor.edit_mode { "Edit" } else { "Locked" }, app.editor.edit_mode).clicked() {
-                    app.editor.edit_mode = !app.editor.edit_mode;
-                }
-            });
-        });
-    });
-}
-
-// ============================================================================
-// DISTINCT STUDIO LAYOUT #5: Twitch Quick Actions Strip (`TwitchOx`)
-// ============================================================================
-
-fn twitch_quick_actions_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
-    let p = palette();
-    card_frame().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(bold("QUICK ACTIONS", 10.5, p.accent_hover));
-            if tool_button(ui, "Edit Info", false).clicked() {
-                app.set_workspace_mode(WorkspaceMode::Dashboard);
-            }
-            if tool_button(ui, "Slow Mode", app.slow_mode).clicked() {
-                app.slow_mode = !app.slow_mode;
-                let (cmd, desc) = if app.slow_mode { ("/slow 15", "Slow Mode ON") } else { ("/slowoff", "Slow Mode OFF") };
-                app.send_chat_command(cmd, desc);
-            }
-            if tool_button(ui, "Emote-Only", app.emote_only).clicked() {
-                app.emote_only = !app.emote_only;
-                let (cmd, desc) = if app.emote_only { ("/emoteonly", "Emote-Only ON") } else { ("/emoteonlyoff", "Emote-Only OFF") };
-                app.send_chat_command(cmd, desc);
-            }
-            if tool_button(ui, "Marker", false).clicked() {
-                app.add_stream_marker();
-            }
-            if tool_button(ui, "Draw (F10)", app.draw_editor.enabled).clicked() {
-                app.toggle_draw_mode();
-            }
-            if tool_button(ui, "Save Clip", false).clicked() {
-                app.save_clip("Manual", "Twitch Quick Action".into());
-            }
-            if tool_button(ui, "BRB", app.brb_active).clicked() {
-                app.brb_active = !app.brb_active;
-            }
-            if tool_button(ui, "Mixer", app.config.audio_mixer_open).clicked() {
-                app.config.audio_mixer_open = !app.config.audio_mixer_open;
-                app.save_config_quiet();
-            }
-            if tool_button(ui, if app.editor.edit_mode { "Edit" } else { "Locked" }, app.editor.edit_mode).clicked() {
-                app.editor.edit_mode = !app.editor.edit_mode;
-            }
-        });
+        }
     });
 }
 
@@ -704,10 +1179,14 @@ fn left_sidebar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
     // ---- BOTTOM SECTION: LAYERS | INSPECT TABS ----
     let p = palette();
+    let lang = app.config.language;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let tab_w = ((ui.available_width() - 4.0) * 0.5).max(76.0);
-        for (tab, label) in [(SidebarTab::Layers, "Layers"), (SidebarTab::Inspect, "Inspect")] {
+        for (tab, label) in [
+            (SidebarTab::Layers, tr(lang, "layers")),
+            (SidebarTab::Inspect, tr(lang, "inspect")),
+        ] {
             let active = app.sidebar_tab == tab;
             let (rect, resp) = ui.allocate_exact_size(vec2(tab_w, 24.0), Sense::click());
             if resp.hovered() && !active {
@@ -765,8 +1244,12 @@ fn sidebar_scenes_section(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
     // Clean Scenes header with ONLY `+` (right-click label to move sidebar dock)
     let mut new_sidebar_pos: Option<SidebarPosition> = None;
+    let lang = app.config.language;
     ui.horizontal(|ui| {
-        let hdr = ui.add(egui::Label::new(bold("SCENES", 10.5, palette().text_muted)).sense(Sense::click()));
+        let hdr = ui.add(
+            egui::Label::new(bold(tr(lang, "scenes").to_uppercase(), 10.5, palette().text_muted))
+                .sense(Sense::click()),
+        );
         hdr.context_menu(|ui| {
             ui.label(bold("SIDEBAR DOCK", 10.0, palette().text_dim));
             for sp in SidebarPosition::all() {
@@ -777,7 +1260,7 @@ fn sidebar_scenes_section(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icons::icon_button(ui, Icon::Plus, 22.0, false, "New blank scene").clicked() {
+            if icons::icon_button(ui, Icon::Plus, 22.0, false, tr(lang, "new_scene")).clicked() {
                 create_new = true;
             }
         });
@@ -797,7 +1280,7 @@ fn sidebar_scenes_section(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             let pal = palette();
             if list.is_empty() {
                 ui.add_space(4.0);
-                ui.label(RichText::new("No scenes").size(12.0).color(pal.text_dim));
+                ui.label(RichText::new(tr(lang, "no_scenes")).size(12.0).color(pal.text_dim));
             }
             for (id, name, hk, cat) in &list {
                 let is_active = *id == active_id;
@@ -1082,12 +1565,13 @@ fn sidebar_scenes_section(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 }
 
 fn sidebar_layers_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let lang = app.config.language;
     if app.scenes.is_empty() {
         ui.add_space(14.0);
         ui.vertical_centered(|ui| {
-            ui.label(bold("No active scene", 12.5, TEXT_MUTED));
+            ui.label(bold(tr(lang, "no_active_scene"), 12.5, TEXT_MUTED));
             ui.label(
-                RichText::new("Create a scene first to add overlay layers.")
+                RichText::new(tr(lang, "create_scene_first"))
                     .size(11.5)
                     .color(TEXT_DIM),
             );
@@ -1155,90 +1639,108 @@ fn sidebar_layers_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     if layers.is_empty() {
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
-            ui.label(bold("Blank scene", 12.0, TEXT_MUTED));
+            ui.label(bold(tr(lang, "blank_scene"), 12.0, TEXT_MUTED));
             ui.label(
-                RichText::new("Use + Add above to place Chat, Alerts, Goals, Text, Images or Privacy Masks.")
+                RichText::new(tr(lang, "create_scene_first"))
                     .size(11.0)
                     .color(TEXT_DIM),
             );
         });
     }
 
-    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.spacing_mut().item_spacing.y = 2.0;
     let pal = palette();
     for (id, name, vis, locked) in &layers {
         let sel = app.editor.selected_widget_id.as_deref() == Some(id.as_str());
-        egui::Frame::new()
-            .fill(if sel { active_neutral_bg(&pal) } else { Color32::TRANSPARENT })
-            .stroke(Stroke::new(pal.border_w, if sel { pal.border_hover } else { Color32::TRANSPARENT }))
-            .corner_radius(pal.ctrl_radius)
-            .inner_margin(Margin::symmetric(6, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    // Right-aligned crisp vector controls first
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if sel {
-                            if icons::icon_button_tinted(ui, Icon::CloseX, 20.0, pal.text_muted, LIVE_RED, "Delete layer").clicked() {
-                                delete_id = Some(id.clone());
-                            }
-                            if icons::icon_button(ui, Icon::ArrowDown, 20.0, false, "Send backward").clicked() {
-                                move_down = Some(id.clone());
-                            }
-                            if icons::icon_button(ui, Icon::ArrowUp, 20.0, false, "Bring forward").clicked() {
-                                move_up = Some(id.clone());
-                            }
-                        }
-                        if icons::icon_button(
-                            ui,
-                            if *locked { Icon::LockClosed } else { Icon::LockOpen },
-                            20.0,
-                            *locked,
-                            if *locked { "Unlock layer" } else { "Lock layer" },
-                        )
-                        .clicked()
-                        {
-                            toggle_lock = Some(id.clone());
-                        }
-                        if icons::icon_button_tinted(
-                            ui,
-                            if *vis { Icon::EyeOpen } else { Icon::EyeOff },
-                            20.0,
-                            if *vis { pal.text_muted } else { pal.text_dim },
-                            pal.text_primary,
-                            if *vis { "Hide layer" } else { "Show layer" },
-                        )
-                        .clicked()
-                        {
-                            toggle_vis = Some(id.clone());
-                        }
+        let row_w = ui.available_width();
+        let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
+        let hovered = ui.rect_contains_pointer(row_rect);
+        let bg = if sel {
+            active_neutral_bg(&pal)
+        } else if hovered {
+            pal.bg_row_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(row_rect, pal.ctrl_radius, bg);
+        }
+        if sel {
+            let bar = Rect::from_min_size(
+                pos2(row_rect.left(), row_rect.top() + 5.0),
+                vec2(2.0, row_rect.height() - 10.0),
+            );
+            ui.painter().rect_filled(bar, egui::CornerRadius::ZERO, pal.accent);
+        }
+        if row_resp.clicked() {
+            select_id = Some(id.clone());
+        }
+        if row_resp.double_clicked() {
+            inspect_id = Some(id.clone());
+        }
 
-                        // Remaining left space: clickable layer name
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let lbl_col = if !*vis {
-                                pal.text_dim
-                            } else if sel {
-                                pal.text_primary
-                            } else {
-                                pal.text_muted
-                            };
-                            let resp = ui.add(
-                                egui::Label::new(bold(name, 12.0, lbl_col))
-                                    .wrap_mode(TextWrapMode::Truncate)
-                                    .sense(Sense::click()),
-                            );
-                            if resp.clicked() {
-                                select_id = Some(id.clone());
-                            }
-                            if resp.double_clicked() {
-                                inspect_id = Some(id.clone());
-                            }
-                        });
-                    });
+        let inner = row_rect.shrink2(vec2(8.0, 2.0));
+        ui.scope_builder(
+            UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if sel {
+                    if icons::icon_button_tinted(ui, Icon::CloseX, 20.0, pal.text_muted, LIVE_RED, "Delete layer").clicked() {
+                        delete_id = Some(id.clone());
+                    }
+                    if icons::icon_button(ui, Icon::ArrowDown, 20.0, false, "Send backward").clicked() {
+                        move_down = Some(id.clone());
+                    }
+                    if icons::icon_button(ui, Icon::ArrowUp, 20.0, false, "Bring forward").clicked() {
+                        move_up = Some(id.clone());
+                    }
+                }
+                if icons::icon_button(
+                    ui,
+                    if *locked { Icon::LockClosed } else { Icon::LockOpen },
+                    20.0,
+                    *locked,
+                    if *locked { "Unlock layer" } else { "Lock layer" },
+                )
+                .clicked()
+                {
+                    toggle_lock = Some(id.clone());
+                }
+                if icons::icon_button_tinted(
+                    ui,
+                    if *vis { Icon::EyeOpen } else { Icon::EyeOff },
+                    20.0,
+                    if *vis { pal.text_muted } else { pal.text_dim },
+                    pal.text_primary,
+                    if *vis { "Hide layer" } else { "Show layer" },
+                )
+                .clicked()
+                {
+                    toggle_vis = Some(id.clone());
+                }
+
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let lbl_col = if !*vis {
+                        pal.text_dim
+                    } else if sel || hovered {
+                        pal.text_primary
+                    } else {
+                        pal.text_muted
+                    };
+                    let resp = ui.add(
+                        egui::Label::new(bold(name, 12.0, lbl_col))
+                            .wrap_mode(TextWrapMode::Truncate)
+                            .sense(Sense::click()),
+                    );
+                    if resp.clicked() {
+                        select_id = Some(id.clone());
+                    }
+                    if resp.double_clicked() {
+                        inspect_id = Some(id.clone());
+                    }
                 });
-            });
+            },
+        );
     }
 
     if let Some(id) = select_id {
@@ -1475,10 +1977,28 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
         let full_w = ui.available_width();
         match &mut w.kind {
-            WidgetKind::ChatBox { max_messages, font_size, accent_bar } => {
-                dirty |= ui.checkbox(accent_bar, "Cobalt accent bar").changed();
+            WidgetKind::ChatBox {
+                max_messages,
+                font_size,
+                accent_bar,
+                message_pill_backdrop,
+                fade_after_secs,
+                show_platform_badges,
+            } => {
+                dirty |= ui.checkbox(accent_bar, "Accent bar").changed();
+                dirty |= ui.checkbox(message_pill_backdrop, "Dark pill per message").changed();
+                dirty |= ui.checkbox(show_platform_badges, "Show platform badges").changed();
                 dirty |= ui.add(egui::Slider::new(font_size, 12.0..=48.0).text("Font")).changed();
                 dirty |= ui.add(egui::Slider::new(max_messages, 2..=30).text("Lines")).changed();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Fade").size(11.5).color(TEXT_MUTED));
+                    for (secs, lbl) in [(0u32, "Never"), (15, "15s"), (30, "30s")] {
+                        if tool_button(ui, lbl, *fade_after_secs == secs).clicked() {
+                            *fade_after_secs = secs;
+                            dirty = true;
+                        }
+                    }
+                });
             }
             WidgetKind::TextLabel { text, font_size, color, pill_backdrop, bg_opacity } => {
                 dirty |= ui.add(egui::TextEdit::singleline(text).desired_width(full_w)).changed();
@@ -1509,7 +2029,14 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 }
                 dirty |= ui.checkbox(lock_aspect, "Lock aspect ratio").changed();
             }
-            WidgetKind::GoalBar { label, current, target, accent_color } => {
+            WidgetKind::GoalBar {
+                label,
+                current,
+                target,
+                accent_color,
+                corner_radius,
+                font_size,
+            } => {
                 dirty |= ui.add(egui::TextEdit::singleline(label).desired_width(full_w)).changed();
                 ui.horizontal(|ui| {
                     dirty |= ui.add(egui::DragValue::new(current).range(0..=1_000_000).prefix("Now ")).changed();
@@ -1520,9 +2047,15 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Fill").size(12.0).color(TEXT_MUTED));
+                    let mut c = parse_hex_color(accent_color);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        *accent_color = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+                        dirty = true;
+                    }
                     dirty |= ui.add(egui::TextEdit::singleline(accent_color).desired_width(84.0)).changed();
                 });
+                dirty |= ui.add(egui::Slider::new(corner_radius, 0.0..=24.0).text("Radius")).changed();
+                dirty |= ui.add(egui::Slider::new(font_size, 12.0..=40.0).text("Font")).changed();
             }
             WidgetKind::StatusBadge { mode, custom_label, accent_color } => {
                 for m in StatusBadgeMode::all() {
@@ -1538,11 +2071,57 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     dirty |= ui.add(egui::TextEdit::singleline(accent_color).desired_width(84.0)).changed();
                 });
             }
-            WidgetKind::AlertBox { custom_image_path, custom_sound_path } => {
-                if cta_button(ui, "Preview Alert", ACCENT, ACCENT_TEXT, vec2(full_w, 28.0)).clicked() {
+            WidgetKind::AlertBox {
+                custom_image_path,
+                custom_sound_path,
+                visual_style,
+                accent_color,
+                text_color,
+                font_size,
+                duration_secs,
+                entrance,
+                message_template,
+            } => {
+                if cta_button(ui, "Preview Alert", ACCENT, ACCENT_TEXT, vec2(full_w, 26.0)).clicked() {
                     fire_test_alert = true;
                 }
                 ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for st in streamox_overlay::AlertVisualStyle::all() {
+                        if tool_button(ui, st.label(), *visual_style == st).clicked() {
+                            *visual_style = st;
+                            dirty = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    for en in streamox_overlay::AlertEntranceAnim::all() {
+                        if tool_button(ui, en.label(), *entrance == en).clicked() {
+                            *entrance = en;
+                            dirty = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let mut ac = if accent_color.trim().is_empty() {
+                        palette().accent
+                    } else {
+                        parse_hex_color(accent_color)
+                    };
+                    if ui.color_edit_button_srgba(&mut ac).changed() {
+                        *accent_color = format!("#{:02X}{:02X}{:02X}", ac.r(), ac.g(), ac.b());
+                        dirty = true;
+                    }
+                    dirty |= ui.add(egui::TextEdit::singleline(accent_color).hint_text("Accent").desired_width(74.0)).changed();
+                    let mut tc = parse_hex_color(text_color);
+                    if ui.color_edit_button_srgba(&mut tc).changed() {
+                        *text_color = format!("#{:02X}{:02X}{:02X}", tc.r(), tc.g(), tc.b());
+                        dirty = true;
+                    }
+                });
+                dirty |= ui.add(egui::Slider::new(font_size, 14.0..=42.0).text("Font")).changed();
+                dirty |= ui.add(egui::Slider::new(duration_secs, 3.0..=12.0).text("Sec")).changed();
+                dirty |= ui.add(egui::TextEdit::singleline(message_template).hint_text("{user} donated €{amount}!").desired_width(full_w)).changed();
                 ui.horizontal(|ui| {
                     if tool_button(ui, "Pick Image/GIF", false).clicked() {
                         pick_alert_img = true;
@@ -2487,21 +3066,87 @@ fn draw_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 // Left: Edit, Draw, Snap, Preview | Right: Privacy, Mixer, Hide Map, More ▾
 // ============================================================================
 
-fn stage_dock_bar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bool) {
+/// Slim single-row 32px Edge-to-Edge Context Toolbar right under the 16:9 Stage:
+/// Left: `+ Add Source` | `Properties` | `Filters` | `Studio Mode` | `Edit/Lock` | `Draw` | `Mixer` | `More`
+/// Right: `Zoom - 100% + Fit`
+fn stage_context_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bool) {
     let p = palette();
+    let lang = app.config.language;
     let full = ui.max_rect();
     let line_y = if is_bottom { full.top() + 0.5 } else { full.bottom() - 0.5 };
-    ui.painter().hline((full.left() - 10.0)..=(full.right() + 10.0), line_y, Stroke::new(p.border_w, p.border));
+    ui.painter().hline((full.left() - 10.0)..=(full.right() + 10.0), line_y, Stroke::new(1.0_f32, hairline_border(&p)));
+
+    let sel_info = app.editor.selected_widget_id.clone().and_then(|sid| {
+        app.scenes
+            .active_scene()
+            .and_then(|s| s.find_widget(&sid))
+            .map(|w| (sid, w.name.clone(), w.filters.len()))
+    });
+
+    let zoom_reserve = 148.0;
+    let left_rect = Rect::from_min_max(
+        full.min,
+        pos2((full.right() - zoom_reserve).max(full.left() + 80.0), full.bottom()),
+    );
 
     ui.scope_builder(
-        UiBuilder::new().max_rect(full).layout(Layout::left_to_right(Align::Center)),
+        UiBuilder::new().max_rect(left_rect).layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
 
-            let edit_lbl = if app.editor.edit_mode { "Edit" } else { "Locked" };
-            if ghost_toggle(ui, edit_lbl, app.editor.edit_mode)
-                .on_hover_text("Toggle overlay Edit / Lock mode")
+            // + Add Source
+            if icons::icon_label_button(ui, Icon::Plus, tr(lang, "add_source"), 24.0, false)
+                .on_hover_text("Add Display, Window, Game, Webcam, Audio, Nested Scene, or Overlay")
                 .clicked()
+            {
+                if app.scenes.is_empty() {
+                    app.scenes.add_scene("Scene 1");
+                    app.save_scenes_quiet();
+                }
+                app.open_add_source_modal();
+            }
+
+            if let Some((sid, _name, flt_cnt)) = &sel_info {
+                toolbar_divider(ui, 15.0);
+                if icons::icon_label_button(
+                    ui,
+                    Icon::Dashboard,
+                    tr(lang, "properties"),
+                    24.0,
+                    app.sidebar_tab == SidebarTab::Inspect,
+                )
+                .clicked()
+                {
+                    app.sidebar_tab = SidebarTab::Inspect;
+                }
+                let flt_lbl = if *flt_cnt > 0 {
+                    format!("{} ({flt_cnt})", tr(lang, "filters"))
+                } else {
+                    tr(lang, "filters").to_string()
+                };
+                if icons::icon_label_button(ui, Icon::Filters, &flt_lbl, 24.0, *flt_cnt > 0).clicked() {
+                    app.open_filters_modal(sid.clone());
+                }
+            }
+
+            toolbar_divider(ui, 15.0);
+
+            if icons::icon_label_button(ui, Icon::StudioMode, tr(lang, "studio_mode"), 24.0, app.config.studio_mode_enabled)
+                .on_hover_text("Dual Preview / Live Program split stage")
+                .clicked()
+            {
+                app.toggle_studio_mode();
+            }
+
+            let edit_icon = if app.editor.edit_mode { Icon::LockOpen } else { Icon::LockClosed };
+            if icons::icon_button(
+                ui,
+                edit_icon,
+                24.0,
+                app.editor.edit_mode,
+                if app.editor.edit_mode { "Edit Mode ON (click to lock stage)" } else { "Stage Locked (click to edit)" },
+            )
+            .clicked()
             {
                 app.editor.edit_mode = !app.editor.edit_mode;
                 if !app.editor.edit_mode {
@@ -2509,54 +3154,29 @@ fn stage_dock_bar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bool) {
                 }
             }
 
-            if icons::icon_label_button(ui, Icon::Pen, "Draw", 24.0, app.draw_editor.enabled)
-                .on_hover_text("Live Draw / Telestrator Mode (F10)")
-                .clicked()
-            {
+            if icons::icon_button(ui, Icon::Pen, 24.0, app.draw_editor.enabled, "Live Draw / Telestrator (F10)").clicked() {
                 app.toggle_draw_mode();
             }
 
-            toolbar_divider(ui, 16.0);
-
-            if ghost_toggle(ui, "Snap", app.editor.snap_to_grid)
-                .on_hover_text("Snap widgets to 20px grid (hold Alt to bypass)")
+            if icons::icon_label_button(ui, Icon::Speaker, tr(lang, "mixer"), 24.0, app.config.audio_mixer_open)
+                .on_hover_text(tr(lang, "audio_mixer"))
                 .clicked()
             {
-                app.editor.snap_to_grid = !app.editor.snap_to_grid;
+                app.config.audio_mixer_open = !app.config.audio_mixer_open;
+                app.save_config_quiet();
             }
 
-            if ghost_toggle(ui, "Preview", app.config.preview_enabled)
-                .on_hover_text("Toggle live desktop preview (OFF = Performance Mode)")
-                .clicked()
-            {
-                app.toggle_preview();
-            }
-
-            toolbar_divider(ui, 16.0);
-
-            let lang = app.config.language;
-            if ghost_toggle(ui, tr(lang, "studio_mode"), app.config.studio_mode_enabled)
-                .on_hover_text("Dual Preview / Live Program split stage with Transition button")
-                .clicked()
-            {
-                app.toggle_studio_mode();
-            }
-        },
-    );
-
-    ui.scope_builder(
-        UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-
-            // Borderless ghost "More ▾" popover
-            let more_lbl = if app.editor.dirty { "More *" } else { "More" };
+            // Compact "More" popover holding secondary studio tools without cluttering the toolbar
+            let more_lbl = if app.editor.dirty {
+                format!("{} *", tr(lang, "more"))
+            } else {
+                tr(lang, "more").to_string()
+            };
             let more_pid = ui.make_persistent_id("stage_more_popover");
-            let more_resp = icons::dropdown_button(ui, more_lbl, 24.0, app.editor.dirty, false);
+            let more_resp = icons::dropdown_button(ui, &more_lbl, 24.0, app.editor.dirty, false);
             if more_resp.clicked() {
                 ui.memory_mut(|m| m.toggle_popup(more_pid));
             }
-            let lang = app.config.language;
             egui::popup_above_or_below_widget(
                 ui,
                 more_pid,
@@ -2565,6 +3185,42 @@ fn stage_dock_bar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bool) {
                 egui::PopupCloseBehavior::CloseOnClickOutside,
                 |ui| {
                     ui.set_min_width(226.0);
+                    if let Some((sid, _, _)) = &sel_info {
+                        if ui.button(tr(lang, "fit_to_screen")).clicked() {
+                            app.push_scene_undo();
+                            if let Some(s) = app.scenes.active_scene_mut() {
+                                if s.fit_widget_to_screen(sid) {
+                                    app.editor.dirty = true;
+                                    app.save_scenes_quiet();
+                                }
+                            }
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        if ui.button(tr(lang, "reset_transform")).clicked() {
+                            app.push_scene_undo();
+                            if let Some(s) = app.scenes.active_scene_mut() {
+                                if s.reset_widget_transform(sid) {
+                                    app.editor.dirty = true;
+                                    app.save_scenes_quiet();
+                                }
+                            }
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        ui.separator();
+                    }
+                    if ui.checkbox(&mut app.editor.snap_to_grid, "Snap to 20px Grid").changed() {}
+                    let mut prev_on = app.config.preview_enabled;
+                    if ui.checkbox(&mut prev_on, "Live Preview Capture").changed() {
+                        app.toggle_preview();
+                    }
+                    let mut priv_on = app.config.privacy_masks_enabled;
+                    if ui.checkbox(&mut priv_on, "Privacy Masks (F7)").changed() {
+                        app.toggle_privacy_masks();
+                    }
+                    if ui.checkbox(&mut app.config.irl.map_hidden, "Hide IRL Map (Anti-Dox)").changed() {
+                        app.save_config_quiet();
+                    }
+                    ui.separator();
                     let vcam_lbl = if app.virtual_cam_active {
                         tr(lang, "stop_virtual_cam")
                     } else {
@@ -2574,7 +3230,6 @@ fn stage_dock_bar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bool) {
                         app.toggle_virtual_camera();
                         ui.memory_mut(|m| m.close_popup());
                     }
-                    ui.separator();
                     ui.menu_button(format!("{}: {}", tr(lang, "profiles"), app.config.active_profile), |ui| {
                         let names: Vec<String> = app.config.profiles.iter().map(|p| p.name.clone()).collect();
                         for name in names {
@@ -2643,40 +3298,50 @@ fn stage_dock_bar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bool) {
                         ui.memory_mut(|m| m.close_popup());
                     }
                     ui.separator();
+                    if ui.button(tr(lang, "system_self_test")).clicked() {
+                        app.open_diagnostics();
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                    if ui.button(tr(lang, "check_for_updates")).clicked() {
+                        app.check_for_updates_interactive(true);
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                    ui.separator();
                     if ui.button("Save Scenes (scene.json)").clicked() {
                         app.save_scenes();
                         ui.memory_mut(|m| m.close_popup());
                     }
                 },
             );
+        },
+    );
 
-            toolbar_divider(ui, 16.0);
-
-            if ghost_toggle(
-                ui,
-                if app.config.irl.map_hidden { "Map Hidden" } else { "Hide Map" },
-                app.config.irl.map_hidden,
-            )
-            .on_hover_text("Instant Anti-Dox IRL Map hide/show toggle")
-            .clicked()
-            {
-                app.config.irl.map_hidden = !app.config.irl.map_hidden;
-                app.save_config_quiet();
-            }
-
-            if ghost_toggle(ui, "Mixer", app.config.audio_mixer_open)
-                .on_hover_text("Toggle Per-App Audio Mixer")
+    // Right-aligned Zoom controls (`- 100% + Fit`)
+    ui.scope_builder(
+        UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if ghost_button(ui, tr(lang, "fit"), (app.stage_zoom - 1.0).abs() < 0.02 && app.stage_pan == egui::Vec2::ZERO)
+                .on_hover_text(tr(lang, "fit_to_screen"))
                 .clicked()
             {
-                app.config.audio_mixer_open = !app.config.audio_mixer_open;
-                app.save_config_quiet();
+                app.stage_zoom = 1.0;
+                app.stage_pan = egui::Vec2::ZERO;
             }
-
-            if ghost_toggle(ui, "Privacy", app.config.privacy_masks_enabled)
-                .on_hover_text("Toggle Privacy Masks (F7)")
-                .clicked()
-            {
-                app.toggle_privacy_masks();
+            if ghost_button(ui, "+", false).on_hover_text("Zoom in").clicked() {
+                app.stage_zoom = (app.stage_zoom + 0.15).clamp(0.5, 2.5);
+            }
+            ui.label(
+                RichText::new(format!("{:.0}%", app.stage_zoom * 100.0))
+                    .monospace()
+                    .size(10.5)
+                    .color(p.text_muted),
+            );
+            if ghost_button(ui, "-", false).on_hover_text("Zoom out").clicked() {
+                app.stage_zoom = (app.stage_zoom - 0.15).clamp(0.5, 2.5);
+                if app.stage_zoom <= 1.01 {
+                    app.stage_pan = egui::Vec2::ZERO;
+                }
             }
         },
     );
@@ -2752,7 +3417,7 @@ fn render_blank_canvas_state(app: &mut StreamOxApp, ui: &mut egui::Ui, rect: Rec
     let p = palette();
     let painter = ui.painter();
     painter.rect_filled(rect, egui::CornerRadius::same(2), p.bg_base);
-    painter.rect_stroke(rect, egui::CornerRadius::same(2), Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
+    painter.rect_stroke(rect, egui::CornerRadius::same(2), Stroke::new(1.0_f32, STAGE_BORDER), StrokeKind::Inside);
 
     // Subtle muted 1px dashed 16:9 safe-area frame (Blender / DaVinci Resolve / Zed craft)
     let safe_col = if p.preset == streamox_core::AppThemePreset::Modern {
@@ -2792,15 +3457,15 @@ fn render_blank_canvas_state(app: &mut StreamOxApp, ui: &mut egui::Ui, rect: Rec
                     create_first = true;
                 }
                 toolbar_divider(ui, 13.0);
-                if empty_stage_link(ui, "Import from OBS", p.text_muted, p.text_primary).clicked() {
+                if empty_stage_link(ui, tr(lang, "import_obs"), p.text_muted, p.text_primary).clicked() {
                     do_obs_import = true;
                 }
                 toolbar_divider(ui, 13.0);
-                if empty_stage_link(ui, "Import .soxpack", p.text_muted, p.text_primary).clicked() {
+                if empty_stage_link(ui, tr(lang, "import_soxpack"), p.text_muted, p.text_primary).clicked() {
                     do_import = true;
                 }
                 toolbar_divider(ui, 13.0);
-                if empty_stage_link(ui, "Browse Free Packs", p.text_muted, p.text_primary).clicked() {
+                if empty_stage_link(ui, tr(lang, "browse_free_packs"), p.text_muted, p.text_primary).clicked() {
                     open_packs = true;
                 }
             });
@@ -2809,6 +3474,9 @@ fn render_blank_canvas_state(app: &mut StreamOxApp, ui: &mut egui::Ui, rect: Rec
 
     if create_first {
         app.scenes.add_scene("Scene 1");
+        if app.program_scene.is_none() {
+            app.program_scene = app.scenes.active_scene().cloned();
+        }
         app.editor.selected_widget_id = None;
         app.editor.edit_mode = true;
         app.scene_transition_at = Some(std::time::Instant::now());
@@ -2825,169 +3493,122 @@ fn render_blank_canvas_state(app: &mut StreamOxApp, ui: &mut egui::Ui, rect: Rec
     }
 }
 
-/// OBS-Grade Context Source Action Bar + Stage Zoom & Fit Controls right under the 16:9 stage.
-fn stage_context_and_zoom_bar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
-    let p = palette();
-    let lang = app.config.language;
-    let full = ui.max_rect();
-
-    let sel_info = app.editor.selected_widget_id.clone().and_then(|sid| {
-        app.scenes
-            .active_scene()
-            .and_then(|s| s.find_widget(&sid))
-            .map(|w| (sid, w.name.clone(), w.kind.badge_name(), w.filters.len()))
-    });
-
-    ui.scope_builder(
-        UiBuilder::new().max_rect(full).layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if let Some((sid, name, badge, flt_cnt)) = sel_info {
-                ui.label(RichText::new(badge).monospace().size(10.0).color(p.accent_hover));
-                ui.label(bold(&name, 11.5, p.text_primary));
-                toolbar_divider(ui, 13.0);
-                if ghost_button(ui, tr(lang, "properties"), app.sidebar_tab == SidebarTab::Inspect).clicked() {
-                    app.sidebar_tab = SidebarTab::Inspect;
-                }
-                let flt_lbl = if flt_cnt > 0 {
-                    format!("{} ({flt_cnt})", tr(lang, "filters"))
-                } else {
-                    tr(lang, "filters").to_string()
-                };
-                if ghost_toggle(ui, &flt_lbl, flt_cnt > 0).clicked() {
-                    app.open_filters_modal(sid.clone());
-                }
-                if ghost_button(ui, tr(lang, "fit_to_screen"), false)
-                    .on_hover_text("Fit selected source to full 1920x1080 canvas (Ctrl+F)")
-                    .clicked()
-                {
-                    app.push_scene_undo();
-                    if let Some(s) = app.scenes.active_scene_mut() {
-                        if s.fit_widget_to_screen(&sid) {
-                            app.editor.dirty = true;
-                            app.save_scenes_quiet();
-                        }
-                    }
-                }
-                if ghost_button(ui, tr(lang, "reset_transform"), false)
-                    .on_hover_text("Reset crop, rotation & flips")
-                    .clicked()
-                {
-                    app.push_scene_undo();
-                    if let Some(s) = app.scenes.active_scene_mut() {
-                        if s.reset_widget_transform(&sid) {
-                            app.editor.dirty = true;
-                            app.save_scenes_quiet();
-                        }
-                    }
-                }
-            } else {
-                ui.label(RichText::new("Alt+Drag edge to crop · Middle-drag / Space+drag to pan when zoomed").size(10.5).color(p.text_dim));
-            }
-        },
-    );
-
-    // Stage Zoom & Fit controls on the right (`- | 100% | + | Fit`)
-    ui.scope_builder(
-        UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if ghost_button(ui, "Fit", (app.stage_zoom - 1.0).abs() < 0.02 && app.stage_pan == egui::Vec2::ZERO)
-                .on_hover_text("Fit canvas to window (100%)")
-                .clicked()
-            {
-                app.stage_zoom = 1.0;
-                app.stage_pan = egui::Vec2::ZERO;
-            }
-            if ghost_button(ui, "+", false).on_hover_text("Zoom in").clicked() {
-                app.stage_zoom = (app.stage_zoom + 0.15).clamp(0.5, 2.5);
-            }
-            ui.label(
-                RichText::new(format!("{:.0}%", app.stage_zoom * 100.0))
-                    .monospace()
-                    .size(10.5)
-                    .color(p.text_muted),
-            );
-            if ghost_button(ui, "-", false).on_hover_text("Zoom out").clicked() {
-                app.stage_zoom = (app.stage_zoom - 0.15).clamp(0.5, 2.5);
-                if app.stage_zoom <= 1.01 {
-                    app.stage_pan = egui::Vec2::ZERO;
-                }
-            }
-        },
-    );
-}
-
 fn stage(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let avail = ui.available_rect_before_wrap();
-    if app.scenes.is_empty() {
+
+    // 1-Click Performance Mode: disable live canvas preview rendering while Stream/Record/Audio/Chat run at full speed
+    if app.config.performance_mode {
+        let p = palette();
+        let lang = app.config.language;
         let rect = fit_16_9(avail.shrink(4.0));
         ui.allocate_rect(rect, Sense::hover());
-        render_blank_canvas_state(app, ui, rect);
+        let bg = if app.config.theme_preset == streamox_core::AppThemePreset::Old {
+            Color32::BLACK
+        } else {
+            p.bg_base
+        };
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(2), bg);
+        ui.painter().rect_stroke(rect, egui::CornerRadius::same(2), Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
+        let box_r = Rect::from_center_size(rect.center(), vec2(440.0_f32.min(rect.width() - 24.0), 86.0));
+        ui.scope_builder(UiBuilder::new().max_rect(box_r), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(bold(tr(lang, "performance_mode"), 14.0, EMERALD));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Live canvas preview paused · Stream, Recording, Audio & Chat running at full speed")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                ui.add_space(8.0);
+                if cta_button(ui, "Disable Performance Mode", ACCENT, ACCENT_TEXT, vec2(180.0, 26.0)).clicked() {
+                    app.toggle_performance_mode();
+                }
+            });
+        });
         return;
     }
 
-    // Studio Mode: Dual Preview (Left) | Transition Controls (Center) | Program Live (Right)
+    // Studio Mode: Real Dual 16:9 Split-Screen Stage (works EVEN on a blank 0-scene canvas!)
+    // Left Canvas: Preview | Center Divider Strip: Transition + Type + Duration | Right Canvas: Program
     if app.config.studio_mode_enabled && app.config.workspace_mode == WorkspaceMode::Studio {
         let p = palette();
         let lang = app.config.language;
-        let center_w = 132.0;
-        let side_w = ((avail.width() - center_w - 16.0) * 0.5).max(160.0);
-        let label_h = 20.0;
+        let is_obs = app.config.theme_preset == streamox_core::AppThemePreset::Old;
+        let center_w = 138.0;
+        let side_w = ((avail.width() - center_w - 16.0) * 0.5).max(140.0);
+        let label_h = 22.0;
 
         let left_area = Rect::from_min_size(avail.min, vec2(side_w, avail.height()));
         let mid_area = Rect::from_min_size(pos2(left_area.right() + 8.0, avail.top()), vec2(center_w, avail.height()));
         let right_area = Rect::from_min_size(pos2(mid_area.right() + 8.0, avail.top()), vec2(side_w, avail.height()));
 
-        // Left header + editable Preview canvas
+        // Left header + Preview canvas
+        let prev_name = app
+            .scenes
+            .active_scene()
+            .map(|s| format!("{}: {}", tr(lang, "preview"), s.name))
+            .unwrap_or_else(|| tr(lang, "preview").to_string());
         ui.painter().text(
-            pos2(left_area.center().x, left_area.top() + 8.0),
+            pos2(left_area.center().x, left_area.top() + 10.0),
             Align2::CENTER_CENTER,
-            tr(lang, "preview"),
-            bold_font(10.5),
-            p.accent_hover,
+            prev_name,
+            bold_font(11.0),
+            if is_obs { p.text_primary } else { p.accent_hover },
         );
         let prev_rect = fit_16_9(Rect::from_min_max(pos2(left_area.left(), left_area.top() + label_h), left_area.max));
-        let prev_sel = app.editor.selected_widget_id.clone();
         let stage_state = app.stage_visual_state();
-        if let Some(scene) = app.scenes.active_scene_mut() {
-            render_overlay_canvas(
-                ui,
-                prev_rect,
-                scene,
-                &mut app.global_draw,
-                &mut app.draw_editor,
-                &app.overlay_chat,
-                &mut app.editor,
-                &stage_state,
-                &mut app.media_cache,
-            );
-        }
-        if app.editor.selected_widget_id != prev_sel && app.editor.selected_widget_id.is_some() {
-            app.sidebar_tab = SidebarTab::Inspect;
+        if app.scenes.is_empty() {
+            ui.allocate_rect(prev_rect, Sense::hover());
+            render_blank_canvas_state(app, ui, prev_rect);
+        } else {
+            let prev_sel = app.editor.selected_widget_id.clone();
+            if let Some(scene) = app.scenes.active_scene_mut() {
+                render_overlay_canvas(
+                    ui,
+                    prev_rect,
+                    scene,
+                    &mut app.global_draw,
+                    &mut app.draw_editor,
+                    &app.overlay_chat,
+                    &mut app.editor,
+                    &stage_state,
+                    &mut app.media_cache,
+                );
+            }
+            if app.editor.selected_widget_id != prev_sel && app.editor.selected_widget_id.is_some() {
+                app.sidebar_tab = SidebarTab::Inspect;
+            }
         }
 
-        // Center Transition Column
+        // Center Transition Divider Strip
         ui.scope_builder(UiBuilder::new().max_rect(mid_area), |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space((mid_area.height() * 0.5 - 64.0).max(16.0));
-                if cta_button(ui, tr(lang, "transition"), ACCENT, ACCENT_TEXT, vec2(center_w - 8.0, 32.0)).clicked() {
+                let trans_clicked = if is_obs {
+                    obs32_flat_ctrl_btn(ui, tr(lang, "transition"), true, false, vec2(center_w - 8.0, 30.0)).clicked()
+                } else {
+                    cta_button(ui, tr(lang, "transition"), ACCENT, ACCENT_TEXT, vec2(center_w - 8.0, 32.0)).clicked()
+                };
+                if trans_clicked {
                     app.transition_preview_to_program();
                 }
                 ui.add_space(10.0);
                 egui::ComboBox::from_id_salt("studio_mode_trans")
-                    .selected_text(app.config.scene_transition_kind.label())
+                    .selected_text(obs_trans_label(app.config.scene_transition_kind, lang))
                     .width(center_w - 10.0)
                     .show_ui(ui, |ui| {
                         for tk in SceneTransitionKind::all() {
-                            if ui.selectable_value(&mut app.config.scene_transition_kind, tk, tk.label()).changed() {
+                            if ui
+                                .selectable_value(&mut app.config.scene_transition_kind, tk, obs_trans_label(tk, lang))
+                                .changed()
+                            {
                                 app.save_config_quiet();
                             }
                         }
                     });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Dur").size(10.5).color(p.text_dim));
+                    ui.label(RichText::new(tr(lang, "duration")).size(10.5).color(p.text_dim));
                     if ui
                         .add(egui::DragValue::new(&mut app.config.scene_transition_ms).range(50..=1500).suffix(" ms"))
                         .changed()
@@ -2998,20 +3619,26 @@ fn stage(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             });
         });
 
-        // Right header + Program (Live) read-only broadcast canvas
+        // Right header + Program (Live Output) canvas
+        let prog_scene = app.program_scene.clone().or_else(|| app.scenes.active_scene().cloned());
+        let prog_name = prog_scene
+            .as_ref()
+            .map(|s| format!("{}: {}", tr(lang, "program_live"), s.name))
+            .unwrap_or_else(|| tr(lang, "program_live").to_string());
         ui.painter().text(
-            pos2(right_area.center().x, right_area.top() + 8.0),
+            pos2(right_area.center().x, right_area.top() + 10.0),
             Align2::CENTER_CENTER,
-            tr(lang, "program_live"),
-            bold_font(10.5),
+            prog_name,
+            bold_font(11.0),
             LIVE_RED,
         );
         let prog_rect = fit_16_9(Rect::from_min_max(pos2(right_area.left(), right_area.top() + label_h), right_area.max));
-        ui.painter().rect_filled(prog_rect, egui::CornerRadius::same(4), p.bg_base);
+        let prog_bg = if is_obs { Color32::BLACK } else { p.bg_base };
+        let prog_cr = if is_obs { egui::CornerRadius::ZERO } else { egui::CornerRadius::same(4) };
+        ui.painter().rect_filled(prog_rect, prog_cr, prog_bg);
         if let Some(tex_id) = stage_state.preview_texture {
             ui.painter().image(tex_id, prog_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        let prog_scene = app.program_scene.clone().or_else(|| app.scenes.active_scene().cloned());
         if let Some(ps) = &prog_scene {
             render_clean_surface_with_state(
                 ui.ctx(),
@@ -3023,8 +3650,16 @@ fn stage(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 &stage_state,
                 &mut app.media_cache,
             );
+        } else {
+            ui.painter().text(
+                prog_rect.center(),
+                Align2::CENTER_CENTER,
+                tr(lang, "program_live"),
+                bold_font(12.5),
+                p.text_dim,
+            );
         }
-        ui.painter().rect_stroke(prog_rect, egui::CornerRadius::same(4), Stroke::new(1.5_f32, LIVE_RED.gamma_multiply(0.7)), StrokeKind::Inside);
+        ui.painter().rect_stroke(prog_rect, prog_cr, Stroke::new(1.5_f32, LIVE_RED.gamma_multiply(0.75)), StrokeKind::Inside);
         return;
     }
 
@@ -3046,6 +3681,12 @@ fn stage(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     }
     let rect = Rect::from_center_size(base_rect.center() + app.stage_pan, base_rect.size() * zoom);
     ui.set_clip_rect(avail);
+
+    if app.scenes.is_empty() {
+        ui.allocate_rect(rect, Sense::hover());
+        render_blank_canvas_state(app, ui, rect);
+        return;
+    }
 
     let prev_sel = app.editor.selected_widget_id.clone();
     let stage_state = app.stage_visual_state();

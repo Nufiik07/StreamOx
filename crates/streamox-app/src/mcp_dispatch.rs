@@ -188,21 +188,12 @@ fn build_widget_kind_from_args(kind: &str, args: &Value) -> Result<WidgetKind, S
             edge_blur_radius: 0.55,
             audio_reactive_border: false,
         },
-        "chat" | "chat_box" | "live_chat" => WidgetKind::ChatBox {
-            max_messages: args
-                .get("max_messages")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(10) as usize,
-            font_size: args
-                .get("font_size")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(24.0) as f32,
-            accent_bar: true,
-        },
-        "alert" | "alert_box" | "alerts" => WidgetKind::AlertBox {
-            custom_image_path: String::new(),
-            custom_sound_path: String::new(),
-        },
+        "chat" | "chat_box" | "live_chat" => WidgetKind::default_chat_box(
+            args.get("max_messages").and_then(|v| v.as_u64()).unwrap_or(10) as usize,
+            args.get("font_size").and_then(|v| v.as_f64()).unwrap_or(24.0) as f32,
+            true,
+        ),
+        "alert" | "alert_box" | "alerts" => WidgetKind::default_alert_box(),
         "text" | "text_label" | "label" => WidgetKind::TextLabel {
             text: if text.is_empty() {
                 "LIVE ON STREAMOX".into()
@@ -221,16 +212,12 @@ fn build_widget_kind_from_args(kind: &str, args: &Value) -> Result<WidgetKind, S
             pill_backdrop: true,
             bg_opacity: 0.72,
         },
-        "goal" | "goal_bar" => WidgetKind::GoalBar {
-            label: if text.is_empty() {
-                "FOLLOWER GOAL".into()
-            } else {
-                text
-            },
-            current: args.get("current").and_then(|v| v.as_u64()).unwrap_or(42) as u32,
-            target: args.get("target").and_then(|v| v.as_u64()).unwrap_or(100) as u32,
-            accent_color: color,
-        },
+        "goal" | "goal_bar" => WidgetKind::default_goal_bar(
+            if text.is_empty() { "FOLLOWER GOAL" } else { &text },
+            args.get("current").and_then(|v| v.as_u64()).unwrap_or(42) as u32,
+            args.get("target").and_then(|v| v.as_u64()).unwrap_or(100) as u32,
+            color,
+        ),
         "badge" | "status_badge" => WidgetKind::StatusBadge {
             mode: if text.is_empty() {
                 StatusBadgeMode::LiveTimer
@@ -997,18 +984,11 @@ impl StreamOxApp {
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == cam) {
                         w.x = 40.0; w.y = 40.0; w.width = 1320.0; w.height = 742.0;
                     }
-                    let chat = sc.add_widget(WidgetKind::ChatBox {
-                        max_messages: 14,
-                        font_size: 24.0,
-                        accent_bar: true,
-                    });
+                    let chat = sc.add_widget(WidgetKind::default_chat_box(14, 24.0, true));
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == chat) {
                         w.x = 1400.0; w.y = 40.0; w.width = 480.0; w.height = 980.0;
                     }
-                    let al = sc.add_widget(WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
-                    });
+                    let al = sc.add_widget(WidgetKind::default_alert_box());
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == al) {
                         w.x = 460.0; w.y = 820.0; w.width = 520.0; w.height = 140.0;
                     }
@@ -1032,11 +1012,7 @@ impl StreamOxApp {
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == map) {
                         w.x = 1520.0; w.y = 40.0; w.width = 360.0; w.height = 240.0;
                     }
-                    let chat = sc.add_widget(WidgetKind::ChatBox {
-                        max_messages: 8,
-                        font_size: 24.0,
-                        accent_bar: true,
-                    });
+                    let chat = sc.add_widget(WidgetKind::default_chat_box(8, 24.0, true));
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == chat) {
                         w.x = 36.0; w.y = 620.0; w.width = 450.0; w.height = 420.0;
                     }
@@ -1067,11 +1043,7 @@ impl StreamOxApp {
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == cd) {
                         w.x = 710.0; w.y = 480.0; w.width = 500.0; w.height = 140.0;
                     }
-                    let chat = sc.add_widget(WidgetKind::ChatBox {
-                        max_messages: 8,
-                        font_size: 22.0,
-                        accent_bar: true,
-                    });
+                    let chat = sc.add_widget(WidgetKind::default_chat_box(8, 22.0, true));
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == chat) {
                         w.x = 1420.0; w.y = 540.0; w.width = 460.0; w.height = 490.0;
                     }
@@ -1112,18 +1084,11 @@ impl StreamOxApp {
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == cam) {
                         w.x = 1520.0; w.y = 740.0; w.width = 360.0; w.height = 280.0;
                     }
-                    let chat = sc.add_widget(WidgetKind::ChatBox {
-                        max_messages: 10,
-                        font_size: 22.0,
-                        accent_bar: true,
-                    });
+                    let chat = sc.add_widget(WidgetKind::default_chat_box(10, 22.0, true));
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == chat) {
                         w.x = 32.0; w.y = 580.0; w.width = 430.0; w.height = 460.0;
                     }
-                    let al = sc.add_widget(WidgetKind::AlertBox {
-                        custom_image_path: String::new(),
-                        custom_sound_path: String::new(),
-                    });
+                    let al = sc.add_widget(WidgetKind::default_alert_box());
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == al) {
                         w.x = 700.0; w.y = 40.0; w.width = 520.0; w.height = 128.0;
                     }
@@ -1256,16 +1221,21 @@ impl StreamOxApp {
         self.push_ai_undo_snapshot("Configure stream settings");
         if let Some(r) = args.get("resolution").and_then(|v| v.as_str()) {
             self.config.resolution = match r.trim().to_lowercase().as_str() {
+                "360" | "360p" | "640x360" => Resolution::P360,
+                "480" | "480p" | "854x480" => Resolution::P480,
                 "720" | "720p" | "1280x720" => Resolution::P720,
-                "900" | "900p" | "1600x900" => Resolution::P900,
+                "900" | "900p" | "936" | "936p" | "1664x936" => Resolution::P936,
+                "1440" | "1440p" | "2560x1440" => Resolution::P1440,
+                "2160" | "4k" | "3840x2160" => Resolution::P2160,
+                "4320" | "8k" | "7680x4320" => Resolution::P4320,
                 _ => Resolution::P1080,
             };
         }
         if let Some(fps) = args.get("fps").and_then(|v| v.as_u64()) {
-            self.config.fps = if fps <= 35 { 30 } else { 60 };
+            self.config.fps = (fps as u32).clamp(24, 120);
         }
         if let Some(br) = args.get("bitrate_kbps").and_then(|v| v.as_u64()) {
-            self.config.bitrate_kbps = (br as u32).clamp(2500, 8000);
+            self.config.bitrate_kbps = (br as u32).clamp(800, 80_000);
         }
         if let Some(enc) = args.get("encoder").and_then(|v| v.as_str()) {
             self.config.encoder = match enc.trim().to_lowercase().as_str() {

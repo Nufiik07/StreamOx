@@ -79,9 +79,18 @@ mod tests {
     use streamox_core::default_audio_channels;
 
     #[test]
-    fn default_channels_protect_spotify_from_vod() {
+    fn default_mixer_starts_with_only_two_os_global_channels() {
         let ch = default_audio_channels();
-        assert_eq!(vod_excluded_count(&ch), 1);
+        assert_eq!(ch.len(), 2, "Fresh mixer must only include Mic/Aux and Desktop Audio");
+        assert_eq!(ch[0].id, "mic");
+        assert_eq!(ch[0].label, "Mic/Aux");
+        assert_eq!(ch[1].id, "desktop");
+        assert_eq!(ch[1].label, "Desktop Audio");
+        assert!(
+            !ch.iter().any(|c| c.id == "spotify" || c.id == "discord" || c.id == "game"),
+            "Default mixer must not pre-add Spotify, Discord, or Game Audio"
+        );
+        assert_eq!(vod_excluded_count(&ch), 0);
     }
 
     #[test]

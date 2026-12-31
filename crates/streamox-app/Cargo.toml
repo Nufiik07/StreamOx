@@ -37,6 +37,7 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 rfd = { workspace = true }
 rodio = { workspace = true }
+zip = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true }
