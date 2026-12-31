@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>StreamOx Companion</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">Stream<span>Ox</span></div>
+    <div class="status-pill"><span id="statusDot" class="dot"></span><span id="statusLabel">Offline</span></div>
+  </header>
+
+  <section class="card">
+    <div class="section-title">LOCAL BRIDGE</div>
+    <div class="row">
+      <input id="portInput" type="number" min="1024" max="65535" placeholder="8787" />
+      <input id="pinInput" type="text" maxlength="12" placeholder="6-char PIN" />
+      <button id="saveConnBtn" class="btn primary">Connect</button>
+    </div>
+    <div id="connHint" class="hint">Enable Mobile Remote in StreamOx to get your 6-character PIN.</div>
+  </section>
+
+  <section class="card">
+    <div class="section-title">EMOTES &amp; BROWSER BRIDGE</div>
+    <label class="toggle-row"><span>7TV Emotes</span><input id="chk7tv" type="checkbox" /></label>
+    <label class="toggle-row"><span>BetterTTV (BTTV) Emotes</span><input id="chkBttv" type="checkbox" /></label>
+    <label class="toggle-row"><span>FrankerFaceZ (FFZ) Emotes</span><input id="chkFfz" type="checkbox" /></label>
+    <label class="toggle-row"><span>Blerp / Sound Bridge</span><input id="chkBlerp" type="checkbox" /></label>
+    <label class="toggle-row"><span>Now Playing Sync (YouTube / Spotify)</span><input id="chkNowPlaying" type="checkbox" /></label>
+  </section>
+
+  <section class="card">
+    <div class="section-title">QUICK CONTROLS <span id="activeSceneTag" class="scene-tag"></span></div>
+    <div id="scenesGrid" class="grid"></div>
+    <div class="grid" style="margin-top:8px">
+      <button id="btnClip" class="btn">Save Clip</button>
+      <button id="btnMute" class="btn">Mute Mic</button>
+    </div>
+  </section>
+
+  <footer class="perf-bar">
+    <span class="perf-badge">Performance: Lightweight Mode</span>
+    <span id="perfStats" class="perf-stats">0 cached emotes</span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

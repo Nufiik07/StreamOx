@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<meta name="theme-color" content="#050608" />
+<title>StreamOx IRL Cam</title>
+<style>
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:#050608; color:#F3F6FC; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+  .stage { position:relative; flex:1; background:#000; overflow:hidden; }
+  video { width:100%; height:100%; object-fit:cover; }
+  .hud-top { position:absolute; top:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; pointer-events:none; }
+  .pill { background:rgba(8,10,16,0.82); border:1px solid #262C3B; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:700; display:flex; align-items:center; gap:6px; pointer-events:auto; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#10B981; }
+  .dot.off { background:#F59E0B; }
+  .chat-float { position:absolute; left:10px; right:10px; bottom:74px; max-height:32%; overflow-y:auto; display:flex; flex-direction:column; gap:4px; pointer-events:none; }
+  .cmsg { background:rgba(5,6,8,0.68); border-radius:6px; padding:4px 8px; font-size:13px; text-shadow:0 1px 2px #000; }
+  .bar { position:absolute; bottom:10px; left:10px; right:10px; display:flex; gap:8px; }
+  .btn { flex:1; padding:12px 8px; border-radius:10px; border:1px solid #262C3B; background:rgba(16,20,30,0.92); color:#F3F6FC; font-weight:800; font-size:13px; cursor:pointer; }
+  .btn.live { background:#EF4444; border-color:#EF4444; }
+  .btn.accent { background:#2563EB; border-color:#3B82F6; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <video id="vid" autoplay playsinline muted></video>
+    <div class="hud-top">
+      <div class="pill"><span id="dot" class="dot off"></span><span id="stat">READY</span></div>
+      <div class="pill" id="rate">0 kbps</div>
+    </div>
+    <div id="chatFloat" class="chat-float"></div>
+    <div class="bar">
+      <button id="btnStart" class="btn accent" onclick="toggleStream()">Start Cam</button>
+      <button class="btn" onclick="flipCamera()">Flip Cam</button>
+      <button class="btn" onclick="sendCmd({cmd:'irl_force_brb',active:true})">BRB</button>
+      <button class="btn" onclick="sendCmd({cmd:'save_clip'})">Clip</button>
+    </div>
+  </div>
+  <canvas id="cvs" width="640" height="360" style="display:none"></canvas>
+<script>
+const token = new URLSearchParams(location.search).get('token') || '';
+let facing = 'environment', streaming = false, mediaStream = null, camWs = null, ctrlWs = null, timer = null;
+const vid = document.getElementById('vid'), cvs = document.getElementById('cvs'), ctx = cvs.getContext('2d');
+
+function connectCtrl(){
+  const proto = location.protocol==='https:'?'wss':'ws';
+  ctrlWs = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+  ctrlWs.onmessage = (e)=>{
+    const m = JSON.parse(e.data);
+    if(m.type==='snapshot' && m.data && m.data.recent_chat){
+      const el = document.getElementById('chatFloat');
+      el.innerHTML = m.data.recent_chat.slice(-6).map(c=>`<div class="cmsg"><strong style="color:${c.color||'#3B82F6'}">${c.user}</strong>: ${c.text.replace(/</g,'&lt;')}</div>`).join('');
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+  ctrlWs.onclose = ()=>setTimeout(connectCtrl, 2000);
+}
+function sendCmd(o){ if(ctrlWs && ctrlWs.readyState===1) ctrlWs.send(JSON.stringify(o)); }
+
+async function openCam(){
+  if(mediaStream) mediaStream.getTracks().forEach(t=>t.stop());
+  mediaStream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+  });
+  vid.srcObject = mediaStream;
+}
+async function flipCamera(){
+  facing = facing==='environment' ? 'user' : 'environment';
+  await openCam();
+}
+async function toggleStream(){
+  const btn = document.getElementById('btnStart');
+  if(streaming){
+    streaming = false; clearInterval(timer); if(camWs) camWs.close();
+    btn.textContent='Start Cam'; btn.className='btn accent';
+    document.getElementById('dot').className='dot off'; document.getElementById('stat').textContent='PAUSED';
+    return;
+  }
+  if(!mediaStream) await openCam();
+  const proto = location.protocol==='https:'?'wss':'ws';
+  camWs = new WebSocket(`${proto}://${location.host}/ws/irl-cam?token=${encodeURIComponent(token)}`);
+  camWs.binaryType = 'arraybuffer';
+  streaming = true; btn.textContent='Stop Cam'; btn.className='btn live';
+  document.getElementById('dot').className='dot'; document.getElementById('stat').textContent='STREAMING';
+  let bytesSent = 0, lastT = performance.now();
+  timer = setInterval(()=>{
+    if(!streaming || !camWs || camWs.readyState!==1 || vid.readyState<2) return;
+    ctx.drawImage(vid, 0, 0, cvs.width, cvs.height);
+    cvs.toBlob(async (blob)=>{
+      if(!blob || !camWs || camWs.readyState!==1) return;
+      const ab = await blob.arrayBuffer();
+      camWs.send(ab);
+      bytesSent += ab.byteLength;
+      const now = performance.now();
+      if(now - lastT >= 1000){
+        const kbps = Math.round((bytesSent * 8) / (now - lastT));
+        document.getElementById('rate').textContent = `${kbps} kbps`;
+        bytesSent = 0; lastT = now;
+      }
+    }, 'image/jpeg', 0.62);
+  }, 125); // ~8 fps low-overhead mobile browser fallback stream
+}
+connectCtrl();
+</script>
+</body>
+</html>

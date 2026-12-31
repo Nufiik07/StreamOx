@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<meta name="theme-color" content="#050608" />
+<link rel="manifest" href="/manifest.json" />
+<title>StreamOx Remote</title>
+<style>
+  :root {
+    --bg: #050608; --card: #0B0E14; --surf: #121620; --hover: #1A2030;
+    --border: #1E2536; --blue: #2563EB; --blue2: #3B82F6;
+    --red: #EF4444; --green: #10B981; --amber: #F59E0B;
+    --txt: #F3F6FC; --muted: #7C869E;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:var(--card); border-bottom:1px solid var(--border); }
+  .brand { font-weight:800; font-size:17px; letter-spacing:-0.3px; }
+  .brand span { color:var(--blue2); }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; background:var(--surf); border:1px solid var(--border); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
+  .dot.live { background:var(--red); box-shadow:0 0 8px var(--red); }
+  .dot.test { background:var(--amber); }
+  .tabs { display:flex; gap:6px; padding:8px 14px; background:var(--card); border-bottom:1px solid var(--border); }
+  .tab { flex:1; text-align:center; padding:9px; border-radius:999px; font-weight:700; font-size:13px; background:var(--surf); color:var(--muted); border:1px solid var(--border); cursor:pointer; }
+  .tab.active { background:var(--blue); color:#fff; border-color:var(--blue2); }
+  .big-btn { padding:18px 12px; font-size:15px; border-radius:12px; }
+  .msg.outdoor { font-size:18px; padding:10px 12px; }
+  main { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:12px; }
+  .hidden { display:none !important; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px; }
+  .card-title { font-size:11px; font-weight:700; letter-spacing:0.6px; color:var(--muted); margin-bottom:8px; text-transform:uppercase; }
+  .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .stat { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:10px; }
+  .stat .v { font-size:16px; font-weight:800; }
+  .stat .k { font-size:11px; color:var(--muted); margin-top:2px; }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+  .btn { padding:14px 10px; border-radius:10px; border:1px solid var(--border); background:var(--surf); color:var(--txt); font-weight:700; font-size:14px; cursor:pointer; text-align:center; transition:transform .08s; }
+  .btn:active { transform:scale(0.97); }
+  .btn.active { background:rgba(37,99,235,0.2); border-color:var(--blue2); color:var(--blue2); }
+  .btn.primary { background:var(--blue); border-color:var(--blue2); color:#fff; }
+  .btn.danger { background:var(--red); border-color:var(--red); color:#fff; }
+  .chat-wrap { flex:1; display:flex; flex-direction:column; gap:8px; min-height:0; }
+  .chat-list { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding-right:2px; }
+  .msg { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:14px; line-height:1.35; }
+  .msg.del { opacity:0.4; text-decoration:line-through; }
+  .badge { display:inline-block; font-size:10px; font-weight:800; padding:1px 5px; border-radius:4px; margin-right:5px; background:rgba(37,99,235,0.25); color:var(--blue2); }
+  .badge.kick { background:#53FC18; color:#061204; }
+  .badge.twitch { background:#9146FF; color:#fff; }
+  .badge.youtube { background:#FF0033; color:#fff; }
+  .composer { display:flex; gap:8px; padding-top:6px; }
+  .composer input { flex:1; background:var(--surf); border:1px solid var(--border); border-radius:8px; color:var(--txt); padding:10px 12px; font-size:14px; outline:none; }
+  .composer input:focus { border-color:var(--blue2); }
+  .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--blue); color:#fff; padding:8px 16px; border-radius:999px; font-weight:700; font-size:13px; box-shadow:0 8px 24px rgba(0,0,0,0.6); z-index:99; }
+  .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; padding:20px; z-index:50; }
+  .modal { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; width:100%; max-width:340px; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">Stream<span>Ox</span></div>
+    <div class="pill"><span id="dot" class="dot"></span><span id="statusText">OFFLINE</span></div>
+  </header>
+  <div class="tabs">
+    <div id="tDeck" class="tab active" onclick="setTab('deck')">Deck</div>
+    <div id="tIrl" class="tab" onclick="setTab('irl')">IRL Pocket</div>
+    <div id="tChat" class="tab" onclick="setTab('chat')">Chat &amp; Mod</div>
+  </div>
+  <main id="deckView">
+    <div class="card">
+      <div class="card-title">Live Health</div>
+      <div class="stats">
+        <div class="stat"><div class="v" id="sUptime">00:00:00</div><div class="k">Uptime</div></div>
+        <div class="stat"><div class="v" id="sBitrate">0 kbps</div><div class="k">Bitrate</div></div>
+        <div class="stat"><div class="v" id="sFps">0 fps</div><div class="k" id="sDrop">0 dropped</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Scenes</div>
+      <div class="grid" id="scenesGrid"></div>
+    </div>
+    <div class="card" id="soundCard">
+      <div class="card-title">Soundboard / Blerps</div>
+      <div class="grid" id="soundGrid"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Studio Controls</div>
+      <div class="grid">
+        <button id="btnStream" class="btn primary" onclick="confirmStream()">Start Stream</button>
+        <button id="btnRec" class="btn" onclick="sendCmd({cmd:'toggle_record'})">Record (Rec)</button>
+        <button id="btnMute" class="btn" onclick="sendCmd({cmd:'toggle_mute'})">Mute Mic</button>
+        <button id="btnBrb" class="btn" onclick="sendCmd({cmd:'toggle_brb'})">BRB Overlay</button>
+        <button class="btn" onclick="sendCmd({cmd:'save_clip'})">Save Clip (9:16)</button>
+        <button class="btn" onclick="sendCmd({cmd:'skip_tts'})">Skip TTS</button>
+        <button class="btn" onclick="sendCmd({cmd:'add_marker'})">Stream Marker</button>
+        <button id="btnPriv" class="btn" onclick="sendCmd({cmd:'toggle_privacy_masks'})">Privacy Blur</button>
+        <button class="btn" onclick="sendCmd({cmd:'clear_drawings'})">Clear Drawings</button>
+        <button class="btn" onclick="openPollModal()">Launch Poll</button>
+        <button class="btn" onclick="sendCmd({cmd:'test_alert',kind:'follow'})">Test Follow</button>
+        <button class="btn" onclick="sendCmd({cmd:'test_alert',kind:'sub'})">Test Sub</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Live Category Switcher</div>
+      <input id="catSearch" placeholder="Search category or type custom..." oninput="filterMobileCats()" style="width:100%;margin-bottom:8px;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:8px;padding:9px" />
+      <div style="display:flex;gap:8px">
+        <select id="catSel" style="flex:1;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:8px;padding:10px;font-weight:700"></select>
+        <button class="btn primary" style="padding:10px 14px" onclick="syncMobileCat()">Sync</button>
+      </div>
+    </div>
+    <div class="card" id="macroCard">
+      <div class="card-title">Multi-Action Macros</div>
+      <div class="grid" id="macroGrid"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Stream Pet, Counter &amp; Timer</div>
+      <div class="grid">
+        <button class="btn" onclick="sendCmd({cmd:'pet_action',action:'feed'})">Feed Pet</button>
+        <button class="btn" onclick="sendCmd({cmd:'pet_action',action:'pet'})">Pet / Pat</button>
+        <button class="btn" onclick="sendCmd({cmd:'pet_action',action:'play'})">Play w/ Pet</button>
+        <button class="btn" onclick="sendCmd({cmd:'pet_action',action:'toggle_sleep'})">Pet Sleep</button>
+        <button class="btn" onclick="sendCmd({cmd:'counter_step',delta:1})">Counter +1</button>
+        <button class="btn" onclick="sendCmd({cmd:'counter_step',delta:-1})">Counter -1</button>
+        <button class="btn" onclick="sendCmd({cmd:'timer_toggle'})">Timer Play/Pause</button>
+        <button class="btn" onclick="sendCmd({cmd:'timer_add_secs',secs:60})">Timer +1m</button>
+      </div>
+    </div>
+  </main>
+  <main id="irlView" class="hidden">
+    <div class="card">
+      <div class="card-title">IRL Signal &amp; Home PC Health</div>
+      <div class="stats">
+        <div class="stat"><div class="v" id="irlSig">0%</div><div class="k" id="irlRate">0 kbps</div></div>
+        <div class="stat"><div class="v" id="irlPc">OFFLINE</div><div class="k">Home PC</div></div>
+        <div class="stat"><div class="v" id="irlMode">LIVE CAM</div><div class="k">Active Feed</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">One-Thumb Outdoor Controls</div>
+      <div class="grid">
+        <button id="btnIrlBrb" class="btn big-btn danger" style="grid-column:span 2" onclick="sendCmd({cmd:(snap && snap.panic_active)?'resume_panic':'trigger_panic'})">GLOBAL PANIC SHIELD (MUTE + BLACK + HIDE MAP)</button>
+        <button id="btnIrlAuto" class="btn big-btn active" onclick="sendCmd({cmd:'irl_toggle_auto_switch'})">AUTO-SWITCH: ON</button>
+        <button id="btnHideMap" class="btn big-btn" onclick="sendCmd({cmd:'toggle_hide_map'})">HIDE MAP</button>
+        <button id="btnGpsMap" class="btn big-btn" onclick="toggleLiveGps()">SHARE LIVE GPS TO MAP</button>
+        <button id="btnBleHr" class="btn big-btn" onclick="connectBleHeartRate()">HEART RATE (BLE)</button>
+        <button class="btn big-btn" onclick="sendCmd({cmd:'toggle_mute'})">MUTE MIC</button>
+        <button class="btn big-btn" onclick="sendCmd({cmd:'skip_tts'})">SKIP TTS</button>
+        <button class="btn big-btn primary" onclick="sendCmd({cmd:'save_clip'})">SAVE CLIP (9:16)</button>
+        <button class="btn big-btn" onclick="toggleOutdoorFont()">BIG CHAT FONT</button>
+      </div>
+    </div>
+  </main>
+  <main id="chatView" class="hidden chat-wrap">
+    <div id="chatList" class="chat-list"></div>
+    <div class="composer">
+      <input id="chatInput" placeholder="Send a chat message..." onkeydown="if(event.key==='Enter')sendChat()" />
+      <button class="btn primary" style="padding:10px 16px" onclick="sendChat()">Send</button>
+    </div>
+  </main>
+  <div id="toast" class="toast hidden"></div>
+  <div id="modalBg" class="modal-bg hidden" onclick="closeModal()">
+    <div class="modal" onclick="event.stopPropagation()" id="modalBody"></div>
+  </div>
+<script>
+const token = new URLSearchParams(location.search).get('token') || '';
+let ws, snap = null, outdoorBig = false, irlBrbForced = false, gpsWatchId = null, bleDevice = null;
+const ALL_CATS = ["Just Chatting","IRL","Travel & Outdoors","I'm Only Sleeping","Food & Drink","Fitness & Health","Counter-Strike 2","VALORANT","League of Legends","Grand Theft Auto V","Minecraft","Fortnite","Rust","Apex Legends","World of Warcraft","Dota 2","Software & Game Development","Art","Music","Talk Shows & Podcasts","Special Events"];
+function filterMobileCats(){
+  const q = (document.getElementById('catSearch').value||'').trim().toLowerCase();
+  const sel = document.getElementById('catSel');
+  const filtered = q ? ALL_CATS.filter(c=>c.toLowerCase().includes(q)) : ALL_CATS;
+  sel.innerHTML = filtered.map(c=>`<option>${c}</option>`).join('') || `<option>${document.getElementById('catSearch').value.trim()}</option>`;
+}
+function syncMobileCat(){
+  const custom = (document.getElementById('catSearch').value||'').trim();
+  const val = document.getElementById('catSel').value || custom;
+  if(val){ sendCmd({cmd:'set_category', category:val}); showToast('Category -> ' + val); }
+}
+
+function fmtTime(s){ const h=String(Math.floor(s/3600)).padStart(2,'0'), m=String(Math.floor((s%3600)/60)).padStart(2,'0'), sec=String(s%60).padStart(2,'0'); return `${h}:${m}:${sec}`; }
+function showToast(txt){ const el=document.getElementById('toast'); el.textContent=txt; el.classList.remove('hidden'); clearTimeout(el._t); el._t=setTimeout(()=>el.classList.add('hidden'),2600); }
+function setTab(t){
+  document.getElementById('deckView').classList.toggle('hidden', t!=='deck');
+  document.getElementById('irlView').classList.toggle('hidden', t!=='irl');
+  document.getElementById('chatView').classList.toggle('hidden', t!=='chat');
+  document.getElementById('tDeck').classList.toggle('active', t==='deck');
+  document.getElementById('tIrl').classList.toggle('active', t==='irl');
+  document.getElementById('tChat').classList.toggle('active', t==='chat');
+}
+function toggleOutdoorFont(){ outdoorBig = !outdoorBig; render(); showToast(outdoorBig ? 'Big Outdoor Font ON' : 'Normal Font'); }
+function toggleIrlBrb(){ irlBrbForced = !irlBrbForced; sendCmd({cmd:'irl_force_brb',active:irlBrbForced}); }
+function toggleLiveGps(){
+  const btn = document.getElementById('btnGpsMap');
+  if(gpsWatchId !== null){
+    navigator.geolocation.clearWatch(gpsWatchId);
+    gpsWatchId = null;
+    btn.classList.remove('active');
+    btn.textContent = 'SHARE LIVE GPS TO MAP';
+    showToast('Stopped live GPS sharing');
+    return;
+  }
+  if(!navigator.geolocation){ showToast('GPS not supported on this browser'); return; }
+  gpsWatchId = navigator.geolocation.watchPosition((pos)=>{
+    const kmh = pos.coords.speed ? Math.max(0, pos.coords.speed * 3.6) : 0;
+    sendCmd({cmd:'irl_gps_update', lat: pos.coords.latitude, lon: pos.coords.longitude, speed_kmh: kmh, city: 'IRL Live'});
+  }, ()=>showToast('Location permission denied'), {enableHighAccuracy:true, maximumAge:2000});
+  btn.classList.add('active');
+  btn.textContent = 'GPS LIVE: SHARING';
+  showToast('Sharing live GPS to StreamOx Map (Home Safe Zone active)');
+}
+async function connectBleHeartRate(){
+  const btn = document.getElementById('btnBleHr');
+  if(!navigator.bluetooth){ showToast('Web Bluetooth requires Chrome/Edge over HTTPS or localhost'); return; }
+  try {
+    bleDevice = await navigator.bluetooth.requestDevice({ filters: [{ services: [0x180D] }] });
+    const server = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(0x180D);
+    const ch = await service.getCharacteristic(0x2A37);
+    await ch.startNotifications();
+    ch.addEventListener('characteristicvaluechanged', (ev) => {
+      const dv = ev.target.value;
+      const flags = dv.getUint8(0);
+      const bpm = (flags & 0x01) ? dv.getUint16(1, true) : dv.getUint8(1);
+      if(bpm >= 30 && bpm <= 240){
+        btn.textContent = `BLE HR: ${bpm} BPM`;
+        sendCmd({cmd:'heart_rate_sample', bpm, source: bleDevice.name || 'BLE Sensor'});
+      }
+    });
+    btn.classList.add('active');
+    btn.textContent = 'BLE HR: CONNECTED';
+    showToast('Heart Rate Sensor Connected!');
+  } catch(e){
+    showToast('BLE connect canceled or unavailable');
+  }
+}
+function openPollModal(){
+  openModal(`<h3 style="margin:0 0 8px">Launch Unified Poll</h3>
+    <input id="pQ" placeholder="Question (e.g. Next game?)" style="width:100%;margin-bottom:8px;padding:8px;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:6px"/>
+    <input id="pO1" placeholder="Option 1 (!1)" style="width:100%;margin-bottom:6px;padding:8px;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:6px"/>
+    <input id="pO2" placeholder="Option 2 (!2)" style="width:100%;margin-bottom:6px;padding:8px;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:6px"/>
+    <input id="pO3" placeholder="Option 3 (!3 optional)" style="width:100%;margin-bottom:10px;padding:8px;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:6px"/>
+    <div class="grid"><button class="btn" onclick="closeModal()">Cancel</button>
+    <button class="btn primary" onclick="launchPoll()">Start 60s Poll</button></div>`);
+}
+function launchPoll(){
+  const q = document.getElementById('pQ').value.trim();
+  const opts = [document.getElementById('pO1').value, document.getElementById('pO2').value, document.getElementById('pO3').value].map(s=>s.trim()).filter(Boolean);
+  if(q && opts.length>=2){ sendCmd({cmd:'start_poll',question:q,options:opts,duration_secs:60}); closeModal(); }
+}
+function sendCmd(obj){ if(ws && ws.readyState===1) ws.send(JSON.stringify(obj)); }
+function sendChat(){ const i=document.getElementById('chatInput'); const t=i.value.trim(); if(!t)return; sendCmd({cmd:'send_chat',text:t}); i.value=''; }
+function closeModal(){ document.getElementById('modalBg').classList.add('hidden'); }
+function openModal(html){ document.getElementById('modalBody').innerHTML=html; document.getElementById('modalBg').classList.remove('hidden'); }
+
+function confirmStream(){
+  if(!snap) return;
+  const live = snap.is_live;
+  openModal(`<h3 style="margin:0 0 8px">${live?'Stop Stream?':'Start Stream?'}</h3>
+    <p style="color:var(--muted);font-size:13px;margin:0 0 14px">${live?'This will end your live broadcast on Twitch.':'Confirm starting broadcast from your PC.'}</p>
+    <div class="grid"><button class="btn" onclick="closeModal()">Cancel</button>
+    <button class="btn ${live?'danger':'primary'}" onclick="sendCmd({cmd:'${live?'stop_stream':'start_stream'}'});closeModal()">${live?'Stop':'Go Live'}</button></div>`);
+}
+
+function openMod(idx){
+  if(!snap || !snap.recent_chat[idx]) return;
+  const m = snap.recent_chat[idx];
+  const u = m.user.replace(/'/g,"\\'");
+  const uid = (m.user_id||'').replace(/'/g,"\\'");
+  const mid = (m.id||'').replace(/'/g,"\\'");
+  openModal(`<h3 style="margin:0 0 6px">Moderate ${m.user}</h3>
+    <p style="color:var(--muted);font-size:13px;margin:0 0 14px;word-break:break-word">"${m.text.replace(/</g,'&lt;')}"</p>
+    <div class="grid">
+      <button class="btn" onclick="sendCmd({cmd:'moderate',mod_action:{action:'delete',msg_id:'${mid}',username:'${u}'}});closeModal()">Delete</button>
+      <button class="btn" onclick="sendCmd({cmd:'moderate',mod_action:{action:'timeout',user_id:'${uid}',username:'${u}',duration_secs:60}});closeModal()">Timeout 60s</button>
+      <button class="btn" onclick="sendCmd({cmd:'moderate',mod_action:{action:'timeout',user_id:'${uid}',username:'${u}',duration_secs:600}});closeModal()">Timeout 10m</button>
+      <button class="btn danger" onclick="sendCmd({cmd:'moderate',mod_action:{action:'ban',user_id:'${uid}',username:'${u}'}});closeModal()">Ban User</button>
+    </div>`);
+}
+
+function render(){
+  if(!snap) return;
+  const dot = document.getElementById('dot');
+  dot.className = 'dot ' + (snap.is_live ? (snap.is_test ? 'test' : 'live') : '');
+  document.getElementById('statusText').textContent = snap.state_label;
+  document.getElementById('sUptime').textContent = fmtTime(snap.uptime_secs||0);
+  document.getElementById('sBitrate').textContent = `${Math.round(snap.bitrate_kbps||0)} kbps`;
+  document.getElementById('sFps').textContent = `${Math.round(snap.fps||0)} fps`;
+  document.getElementById('sDrop').textContent = `${snap.dropped_frames||0} dropped`;
+
+  const bs = document.getElementById('btnStream');
+  bs.textContent = snap.is_live ? 'Stop Stream' : 'Start Stream';
+  bs.className = 'btn ' + (snap.is_live ? 'danger' : 'primary');
+  const br = document.getElementById('btnRec');
+  if(br){ br.textContent = snap.is_recording ? 'Stop Rec' : 'Record (Rec)'; br.className = 'btn ' + (snap.is_recording ? 'danger' : ''); }
+  document.getElementById('btnMute').className = 'btn ' + (snap.mic_muted ? 'danger' : '');
+  document.getElementById('btnMute').textContent = snap.mic_muted ? 'Unmute Mic' : 'Mute Mic';
+  document.getElementById('btnBrb').className = 'btn ' + (snap.brb_active ? 'active' : '');
+  document.getElementById('btnPriv').className = 'btn ' + (snap.privacy_masks_active ? 'active' : '');
+
+  // IRL telemetry health bar
+  document.getElementById('irlSig').textContent = `${snap.irl_signal_quality||0}%`;
+  document.getElementById('irlRate').textContent = `${Math.round(snap.irl_bitrate_kbps||0)} kbps`;
+  document.getElementById('irlPc').textContent = snap.state_label;
+  document.getElementById('irlMode').textContent = snap.irl_fallback_active ? 'AUTO-BRB' : (snap.irl_connected ? 'LIVE CAM' : 'WAITING');
+  const bia = document.getElementById('btnIrlAuto');
+  if(bia){ bia.textContent = snap.irl_auto_switch ? 'AUTO-SWITCH: ON' : 'AUTO-SWITCH: OFF'; bia.className = 'btn big-btn ' + (snap.irl_auto_switch ? 'active' : ''); }
+  const bhm = document.getElementById('btnHideMap');
+  if(bhm){ bhm.textContent = snap.map_hidden ? 'SHOW MAP' : 'HIDE MAP'; bhm.className = 'btn big-btn ' + (snap.map_hidden ? 'danger' : ''); }
+
+  const mc = document.getElementById('macroCard');
+  const mg = document.getElementById('macroGrid');
+  const macros = snap.macros || [];
+  if(mc && mg){
+    mc.classList.toggle('hidden', macros.length === 0);
+    mg.innerHTML = macros.map(m => `<button class="btn" onclick="sendCmd({cmd:'run_macro',macro_id:'${m.id}'})">${m.name.replace(/</g,'&lt;')}</button>`).join('');
+  }
+
+  const sg = document.getElementById('scenesGrid');
+  sg.innerHTML = (snap.scenes||[]).map(s =>
+    `<button class="btn ${s.id===snap.active_scene_id?'active':''}" onclick="sendCmd({cmd:'switch_scene',scene_id:'${s.id}'})">${s.name}</button>`
+  ).join('');
+
+  const sndCard = document.getElementById('soundCard');
+  const sndGrid = document.getElementById('soundGrid');
+  const clips = snap.sound_clips || [];
+  sndCard.classList.toggle('hidden', clips.length === 0);
+  sndGrid.innerHTML = clips.map(c =>
+    `<button class="btn" onclick="sendCmd({cmd:'trigger_sound',id_or_name:'${c.id}'})">${c.name.replace(/</g,'&lt;')}</button>`
+  ).join('');
+
+  const cl = document.getElementById('chatList');
+  const nearBottom = cl.scrollHeight - cl.scrollTop - cl.clientHeight < 60;
+  cl.innerHTML = (snap.recent_chat||[]).map((m,i) => {
+    const plat = m.platform === 'kick'
+      ? '<span class="badge kick">K</span>'
+      : (m.platform === 'you_tube' || m.platform === 'youtube')
+        ? '<span class="badge youtube">YT</span>'
+        : '<span class="badge twitch">T</span>';
+    const badges = (m.badges||[]).map(b => `<span class="badge">${b.toUpperCase()}</span>`).join('');
+    const col = m.color || '#3B82F6';
+    return `<div class="msg ${m.deleted?'del':''} ${outdoorBig?'outdoor':''}" onclick="openMod(${i})">${plat}${badges}<strong style="color:${col}">${m.user}</strong>: ${m.text.replace(/</g,'&lt;')}</div>`;
+  }).join('');
+  if(nearBottom) cl.scrollTop = cl.scrollHeight;
+}
+
+function connect(){
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if(msg.type === 'snapshot'){ snap = msg.data; render(); }
+    else if(msg.type === 'notice'){ showToast(msg.text); }
+  };
+  ws.onclose = () => setTimeout(connect, 1500);
+}
+filterMobileCats();
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+# Rust
+/target
+target/
+**/*.rs.bk
+*.pdb
+
+# Local secrets & user state -- NEVER commit (stream keys, OAuth tokens, recordings)
+config.toml
+*.local.toml
+scene.json
+bot.toml
+soundboard.toml
+points.json
+pet_state.toml
+producer.toml
+alert_studio.toml
+alerts.json
+*.soxpatch
+*.soxpack
+clips/
+recordings/
+packs/
+sounds/
+assets/
+portable.txt
+.env
+
+# Logs / OS / editors
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<meta name="theme-color" content="#050608" />
+<title>StreamOx Moderator Producer</title>
+<style>
+  :root{--bg:#050608;--card:#0B0E14;--surf:#121620;--border:#1E2536;--accent:#2563EB;--accent2:#3B82F6;--red:#EF4444;--green:#10B981;--amber:#F59E0B;--txt:#F3F6FC;--muted:#8894AC;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh}
+  header{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 18px;background:var(--card);border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:16px}
+  .brand span{color:var(--accent2)}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--surf);border:1px solid var(--border);font-size:12px;font-weight:700}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .dot.live{background:var(--red)} .dot.ok{background:var(--green)}
+  .wrap{max-width:1180px;margin:0 auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px}
+  .card-title{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:800;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .btn{border:1px solid var(--border);background:var(--surf);color:var(--txt);padding:10px 10px;border-radius:7px;font-weight:700;font-size:13px;cursor:pointer;text-align:center}
+  .btn:hover{border-color:var(--accent2)}
+  .btn.active{background:rgba(37,99,235,.22);border-color:var(--accent2);color:#fff}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+  .btn.warn{background:rgba(245,158,11,.18);border-color:var(--amber);color:var(--amber)}
+  .btn:disabled{opacity:.38;cursor:not-allowed}
+  input,select{width:100%;background:var(--surf);color:var(--txt);border:1px solid var(--border);border-radius:7px;padding:9px 10px;font-size:13px}
+  .cat-list{max-height:170px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{padding:5px 9px;border-radius:6px;border:1px solid var(--border);background:var(--surf);color:var(--txt);font-size:12px;font-weight:600;cursor:pointer}
+  .chip.active{background:var(--accent);border-color:var(--accent)}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+  .stat-row{display:flex;flex-wrap:wrap;gap:8px}
+  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--card);border:1px solid var(--accent);padding:10px 16px;border-radius:999px;font-size:13px;font-weight:700;z-index:50}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Stream<span>Ox</span> Producer <span class="pill" id="modBadge">@Mod</span></div>
+  <div class="stat-row">
+    <span class="pill"><span class="dot" id="liveDot"></span><span id="liveTxt">CONNECTING</span></span>
+    <span class="pill" id="irlPill">IRL: 0k</span>
+    <span class="pill" id="bpmPill">BPM: --</span>
+    <span class="pill" id="catPill">Category: --</span>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <div class="card-title">Scenes &amp; Emergency Safety <span id="activeSceneLbl"></span></div>
+    <div class="grid" id="scenesGrid"></div>
+    <hr style="border:0;border-top:1px solid var(--border);margin:12px 0" />
+    <div class="grid">
+      <button id="btnBrb" class="btn warn" onclick="sendCmd({cmd:'toggle_brb'})">Instant BRB</button>
+      <button id="btnHideMap" class="btn warn" onclick="sendCmd({cmd:'toggle_hide_map'})">Hide IRL Map</button>
+      <button id="btnPanic" class="btn danger" onclick="sendCmd({cmd: (snap && snap.panic_active) ? 'resume_panic' : 'trigger_panic'})">PANIC SHIELD</button>
+      <button id="btnMute" class="btn" onclick="sendCmd({cmd:'toggle_mute'})">Mute Mic</button>
+      <button id="btnSkipTts" class="btn" onclick="sendCmd({cmd:'skip_tts'})">Skip TTS</button>
+      <button id="btnClip" class="btn primary" onclick="sendCmd({cmd:'save_clip'})">Save Clip</button>
+    </div>
+    <div id="streamPowerRow" class="hidden" style="margin-top:10px">
+      <button id="btnPower" class="btn danger" style="width:100%" onclick="toggleStreamPower()">Start / Stop Stream</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">Live Category &amp; Title Editor</div>
+    <input id="titleInput" placeholder="Stream Title..." style="margin-bottom:8px" />
+    <input id="tagsInput" placeholder="Tags (comma separated)..." style="margin-bottom:8px" />
+    <div class="row">
+      <input id="catSearch" placeholder="Search Kick / Twitch categories or type custom..." oninput="renderCats()" />
+      <button class="btn primary" style="white-space:nowrap" onclick="applyStreamInfo()">Update Live</button>
+    </div>
+    <div class="row" style="gap:5px;flex-wrap:wrap;margin-bottom:4px">
+      <button class="chip active" id="ctAll" onclick="setCatTab('all')">All</button>
+      <button class="chip" id="ctIrl" onclick="setCatTab('irl')">IRL &amp; Lifestyle</button>
+      <button class="chip" id="ctGames" onclick="setCatTab('games')">Top Games</button>
+      <button class="chip" id="ctTech" onclick="setCatTab('tech')">Creative &amp; Tech</button>
+    </div>
+    <div class="cat-list" id="catList"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">Live Overlays, Counters &amp; Timers</div>
+    <div class="grid" style="margin-bottom:10px">
+      <button class="btn" onclick="sendCmd({cmd:'counter_step',delta:1})">Counter +1</button>
+      <button class="btn" onclick="sendCmd({cmd:'counter_step',delta:-1})">Counter -1</button>
+      <button class="btn primary" onclick="sendCmd({cmd:'timer_toggle'})">Timer Start / Pause</button>
+      <button class="btn" onclick="sendCmd({cmd:'timer_reset'})">Timer Reset</button>
+      <button class="btn" onclick="sendCmd({cmd:'timer_add_secs',secs:60})">Timer +1m</button>
+      <button class="btn" onclick="sendCmd({cmd:'timer_add_secs',secs:300})">Timer +5m</button>
+    </div>
+    <div class="card-title" style="margin-top:8px">Edit Text Widget</div>
+    <div class="row">
+      <select id="txtWidgetSel" style="flex:0.45"></select>
+      <input id="txtWidgetVal" placeholder="New text..." style="flex:0.55" />
+      <button class="btn primary" onclick="updateTextWidget()">Set</button>
+    </div>
+    <div class="card-title" style="margin-top:10px">Giveaway &amp; Alerts</div>
+    <div class="grid3">
+      <button class="btn" onclick="sendCmd({cmd:'giveaway_action',action:'open'})">Open Entries</button>
+      <button class="btn primary" onclick="sendCmd({cmd:'giveaway_action',action:'draw'})">Draw Winner</button>
+      <button class="btn" onclick="sendCmd({cmd:'giveaway_action',action:'reroll'})">Reroll</button>
+      <button class="btn" onclick="sendCmd({cmd:'test_alert',kind:'follow'})">Test Follow</button>
+      <button class="btn" onclick="sendCmd({cmd:'test_alert',kind:'sub'})">Test Sub</button>
+      <button class="btn" onclick="sendCmd({cmd:'add_marker'})">Add Marker</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">Live Poll &amp; Soundboard</div>
+    <input id="pollQ" placeholder="Poll question..." style="margin-bottom:6px" />
+    <div class="grid" style="margin-bottom:8px">
+      <input id="pollO1" placeholder="Option 1 (!1)" />
+      <input id="pollO2" placeholder="Option 2 (!2)" />
+      <input id="pollO3" placeholder="Option 3 (opt)" />
+      <input id="pollO4" placeholder="Option 4 (opt)" />
+    </div>
+    <div class="grid" style="margin-bottom:12px">
+      <button class="btn primary" onclick="startPoll()">Start 60s Poll</button>
+      <button class="btn danger" onclick="sendCmd({cmd:'end_poll'})">End Poll</button>
+    </div>
+    <div class="card-title">Soundboard</div>
+    <div class="grid" id="soundGrid"></div>
+    <hr style="border:0;border-top:1px solid var(--border);margin:12px 0" />
+    <div class="card-title">Offline-PC Mod Draft (.soxpatch)</div>
+    <button class="btn" style="width:100%" onclick="exportOfflinePatch()">Export Offline Draft (.soxpatch)</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const token = new URLSearchParams(location.search).get('token') || '';
+const CATS = {
+  irl: ["IRL","Travel & Outdoors","Just Chatting","I'm Only Sleeping","Food & Drink","Fitness & Health"],
+  games: ["Counter-Strike 2","VALORANT","League of Legends","Grand Theft Auto V","Minecraft","Fortnite","Rust","Apex Legends","World of Warcraft","Dota 2"],
+  tech: ["Software & Game Development","Art","Music","Talk Shows & Podcasts","Special Events"]
+};
+let ws, snap = null, perms = null, modName = 'Mod', catTab = 'all', selectedCat = '';
+
+function toast(t){ const el=document.getElementById('toast'); el.textContent=t; el.classList.remove('hidden'); clearTimeout(el._t); el._t=setTimeout(()=>el.classList.add('hidden'),2600); }
+function sendCmd(obj){ if(ws && ws.readyState===1){ ws.send(JSON.stringify(obj)); } else { toast('Not connected to StreamOx PC'); } }
+
+function setCatTab(t){
+  catTab = t;
+  ['All','Irl','Games','Tech'].forEach(k => document.getElementById('ct'+k).classList.toggle('active', k.toLowerCase()===t));
+  renderCats();
+}
+function renderCats(){
+  const q = (document.getElementById('catSearch').value || '').trim().toLowerCase();
+  let list = catTab==='all' ? [...CATS.irl,...CATS.games,...CATS.tech] : (CATS[catTab]||[]);
+  if(q) list = list.filter(c => c.toLowerCase().includes(q));
+  const box = document.getElementById('catList');
+  box.innerHTML = list.map(c => `<button class="chip ${c===selectedCat?'active':''}" onclick="pickCat('${c.replace(/'/g,"\\'")}')">${c}</button>`).join('');
+}
+function pickCat(c){ selectedCat = c; document.getElementById('catSearch').value = c; renderCats(); sendCmd({cmd:'set_category', category:c}); }
+
+function applyStreamInfo(){
+  const title = document.getElementById('titleInput').value.trim();
+  const tags = document.getElementById('tagsInput').value.trim();
+  const cat = (document.getElementById('catSearch').value || selectedCat || '').trim();
+  sendCmd({cmd:'set_stream_info', title: title||null, category: cat||null, tags: tags||null});
+}
+
+function updateTextWidget(){
+  const id = document.getElementById('txtWidgetSel').value;
+  const text = document.getElementById('txtWidgetVal').value;
+  if(id) sendCmd({cmd:'update_text_widget', widget_id:id, text});
+}
+
+function startPoll(){
+  const q = document.getElementById('pollQ').value.trim();
+  const opts = ['pollO1','pollO2','pollO3','pollO4'].map(i=>document.getElementById(i).value.trim()).filter(Boolean);
+  if(q && opts.length>=2) sendCmd({cmd:'start_poll', question:q, options:opts, duration_secs:60});
+}
+
+function toggleStreamPower(){
+  if(!snap) return;
+  if(confirm(snap.is_live ? 'STOP the live broadcast?' : 'START the live broadcast?')){
+    sendCmd({cmd: snap.is_live ? 'stop_stream' : 'start_stream'});
+  }
+}
+
+function exportOfflinePatch(){
+  const patch = {
+    format_version: 1,
+    patch_id: 'patch-' + Date.now(),
+    author_mod: modName,
+    created_at: new Date().toISOString(),
+    summary: 'Prepared from /mod Producer Console',
+    queued_title: document.getElementById('titleInput').value.trim() || null,
+    queued_category: (document.getElementById('catSearch').value || selectedCat || '').trim() || null,
+    queued_tags: document.getElementById('tagsInput').value.trim() || null,
+    scenes_json: null,
+    counter_updates: []
+  };
+  const blob = new Blob([JSON.stringify(patch, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `streamox_draft_${modName.toLowerCase()}.soxpatch`;
+  a.click();
+  toast('Downloaded .soxpatch draft!');
+}
+
+function render(){
+  if(!snap) return;
+  document.getElementById('modBadge').textContent = '@' + modName;
+  document.getElementById('liveDot').className = 'dot ' + (snap.is_live ? 'live' : 'ok');
+  document.getElementById('liveTxt').textContent = snap.state_label || 'OFFLINE';
+  document.getElementById('irlPill').textContent = snap.irl_connected ? `IRL: ${Math.round(snap.irl_bitrate_kbps)}k` : 'IRL: Idle';
+  document.getElementById('bpmPill').textContent = snap.heart_rate_bpm > 0 ? `BPM: ${snap.heart_rate_bpm}` : 'BPM: --';
+  document.getElementById('catPill').textContent = 'Cat: ' + (snap.active_category || 'None');
+  if(!selectedCat && snap.active_category) selectedCat = snap.active_category;
+
+  const ti = document.getElementById('titleInput');
+  if(document.activeElement !== ti && snap.stream_title && !ti.value) ti.value = snap.stream_title;
+
+  document.getElementById('btnBrb').classList.toggle('active', !!snap.brb_active);
+  document.getElementById('btnHideMap').textContent = snap.map_hidden ? 'Show IRL Map' : 'Hide IRL Map';
+  document.getElementById('btnHideMap').classList.toggle('danger', !!snap.map_hidden);
+  document.getElementById('btnMute').textContent = snap.mic_muted ? 'Unmute Mic' : 'Mute Mic';
+  document.getElementById('btnMute').classList.toggle('danger', !!snap.mic_muted);
+
+  if(perms){
+    document.getElementById('streamPowerRow').classList.toggle('hidden', !perms.start_stop_stream);
+    const bp = document.getElementById('btnPower');
+    bp.textContent = snap.is_live ? 'STOP LIVE STREAM' : 'START LIVE STREAM';
+    bp.className = 'btn ' + (snap.is_live ? 'danger' : 'primary');
+  }
+
+  document.getElementById('scenesGrid').innerHTML = (snap.scenes||[]).map(s =>
+    `<button class="btn ${s.id===snap.active_scene_id?'active':''}" onclick="sendCmd({cmd:'switch_scene',scene_id:'${s.id}'})">${s.name.replace(/</g,'&lt;')}</button>`
+  ).join('');
+
+  document.getElementById('soundGrid').innerHTML = (snap.sound_clips||[]).map(c =>
+    `<button class="btn" onclick="sendCmd({cmd:'trigger_sound',id_or_name:'${c.id}'})">${c.name.replace(/</g,'&lt;')}</button>`
+  ).join('');
+
+  const sel = document.getElementById('txtWidgetSel');
+  const prev = sel.value;
+  sel.innerHTML = (snap.text_widgets||[]).map(w => `<option value="${w.id}">${w.name.replace(/</g,'&lt;')}</option>`).join('');
+  if(prev) sel.value = prev;
+  renderCats();
+}
+
+function connect(){
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/mod?token=${encodeURIComponent(token)}`);
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if(msg.type === 'mod_snapshot'){ snap = msg.data; perms = msg.permissions; modName = msg.mod_name || 'Mod'; render(); }
+    else if(msg.type === 'notice'){ toast(msg.text); }
+    else if(msg.type === 'error'){ toast('Denied: ' + msg.text); }
+  };
+  ws.onclose = () => setTimeout(connect, 1800);
+}
+renderCats();
+connect();
+</script>
+</body>
+</html>

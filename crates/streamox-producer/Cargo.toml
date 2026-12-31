@@ -1,0 +1,17 @@
+[package]
+name = "streamox-producer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+streamox-core.workspace = true
+streamox-overlay.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true

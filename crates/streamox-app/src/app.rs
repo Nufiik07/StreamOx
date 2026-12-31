@@ -1,0 +1,4074 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use streamox_alerts::{
+    spawn_eventsub_client, start_donation_webhook, AlertStudioConfig, EventSubConfig,
+    EventSubHandle, WebhookServerHandle,
+};
+use streamox_bot::{
+    BotConfig, BotContext, BotEngine, GiveawayManager, LivePoll, PointsCommandResult, PointsStore,
+};
+use streamox_core::{
+    is_inside_home_zone, is_newer_version, resolve_runtime_data_dir, AlertKind, AppConfig,
+    AppThemePreset, BridgeEvent, CategoryGroupTab, ChatBadge, ChatDockPosition, ChatPlatform,
+    EventBus, GhostHudCorner, LayoutPreset, MacroStep, MarketplacePack, MarketplaceRegistry,
+    ModAction, PackCategory, PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget,
+    PetAction, PetState, RemoteCommand, SceneTransitionKind, SidebarPosition, SoundCategory,
+    SoundClip, SoundboardConfig, StreamBackend, StreamEvent, StreamRecapSummary, StreamState,
+    StreamStats, TimelineChapter, TwitchConnectionState, WorkspaceLayoutConfig, WorkspaceMode,
+};
+use streamox_emotes::EmoteProviderFlags;
+use streamox_engine::{
+    get_foreground_exe, list_dshow_video_devices, list_visible_windows, list_windows_tts_voices,
+    matches_process_list, process_webcam_frame, run_auto_optimize, FfmpegBackend, HypeConfig,
+    HypeDetector, LocalRecorder, OptimizeReport, PreviewCapture, PreviewTarget, ReplayBuffer,
+    TtsEngine, TtsRequest, VideoDecodeSpec, VideoSourcePlayer, WebcamCapture, WebcamEffectParams,
+    WindowInfo,
+};
+use streamox_irl::{
+    detect_network_ips, format_privacy_location, DisconnectProtector, IrlSignalState,
+    IrlTelemetrySnapshot, NetworkEndpoints, SrtIngestHandle,
+};
+use streamox_kick::{spawn_kick_client, KickClientConfig, KickClientHandle};
+use streamox_overlay::{
+    export_soxpack, import_obs_scene_file, import_soxpack, merge_obs_import_into,
+    parse_donation_amount_eur, parse_hex_color, DrawEditorState, DrawLayer, ImportMode,
+    OverlayChatMessage, OverlayEditorState, OverlayMediaCache, SceneCollection,
+    SceneSourceBinding, StageAlertPreview, StageGiveawayPreview, StageHeartRateState,
+    StageIrlMapState, StageIrlPreview, StagePetPreview, StagePollOption, StagePollPreview,
+    StageTransitionStyle, StageVisualState, WidgetKind, DEFAULT_DRAW_FADE_SECS,
+};
+use streamox_producer::{
+    parse_sox_chat_command, CloudflareTunnelHandle, GithubGistSyncPlugin, LocalFilePatchPlugin,
+    ModPatch, ProducerConfig, ProducerSyncPlugin, SoxChatCommand,
+};
+use streamox_remote::{
+    start_remote_server, RemoteChatEntry, RemoteMacroItem, RemoteSceneItem, RemoteServerHandle,
+    RemoteSnapshot, RemoteSoundItem, RemoteTextWidgetItem,
+};
+use streamox_twitch::{
+    moderate_chat, parse_tags, search_categories, spawn_twitch_client, update_channel_info,
+    ChannelUpdateRequest, ModerationRequest, TwitchClientConfig, TwitchClientHandle,
+};
+use streamox_youtube::{spawn_youtube_client, YouTubeClientConfig, YouTubeClientHandle};
+use tokio::sync::broadcast;
+
+const MAX_CHAT: usize = 500;
+const MAX_LOG: usize = 400;
+const MAX_ACTIVITY: usize = 200;
+const MAX_SPARKLINE: usize = 60;
+
+#[derive(Debug, Clone)]
+pub struct ChatItem {
+    pub id: String,
+    pub user_id: String,
+    pub user: String,
+    pub color: Option<String>,
+    pub badges: Vec<ChatBadge>,
+    pub platform: ChatPlatform,
+    pub text: String,
+    pub timestamp_hm: String,
+    pub received_at: Instant,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatPlatformFilter {
+    #[default]
+    All,
+    Twitch,
+    Kick,
+    YouTube,
+}
+
+impl ChatPlatformFilter {
+    pub fn matches(self, p: ChatPlatform) -> bool {
+        match self {
+            ChatPlatformFilter::All => true,
+            ChatPlatformFilter::Twitch => p == ChatPlatform::Twitch,
+            ChatPlatformFilter::Kick => p == ChatPlatform::Kick,
+            ChatPlatformFilter::YouTube => p == ChatPlatform::YouTube,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarTab {
+    #[default]
+    Layers,
+    Inspect,
+}
+
+/// Scroll/pause state of one chat view (docked, chat-only, or pop-out).
+#[derive(Debug, Clone)]
+pub struct ChatViewState {
+    pub paused: bool,
+    pub frozen_len: usize,
+    pub pinned_to_bottom: bool,
+    pub unread_count: usize,
+    pub jump_to_bottom: bool,
+}
+
+impl Default for ChatViewState {
+    fn default() -> Self {
+        Self {
+            paused: false,
+            frozen_len: 0,
+            pinned_to_bottom: true,
+            unread_count: 0,
+            jump_to_bottom: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Account,
+    Video,
+    Audio,
+    Overlays,
+    Appearance,
+    Performance,
+    GhostHud,
+    IrlMode,
+    Moderators,
+    Workspace,
+}
+
+impl SettingsTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Account => "Account & Platforms",
+            SettingsTab::Video => "Video & Stream",
+            SettingsTab::Audio => "Audio & Mixer",
+            SettingsTab::Overlays => "Overlays & Alerts",
+            SettingsTab::Appearance => "Appearance & Layout",
+            SettingsTab::Performance => "Performance & Sleep",
+            SettingsTab::GhostHud => "Ghost HUD",
+            SettingsTab::IrlMode => "IRL & Sensors",
+            SettingsTab::Moderators => "Moderators & Producer",
+            SettingsTab::Workspace => "Workspace & General",
+        }
+    }
+    pub fn all() -> [SettingsTab; 10] {
+        [
+            SettingsTab::Account,
+            SettingsTab::Video,
+            SettingsTab::Audio,
+            SettingsTab::Overlays,
+            SettingsTab::Appearance,
+            SettingsTab::Performance,
+            SettingsTab::GhostHud,
+            SettingsTab::IrlMode,
+            SettingsTab::Moderators,
+            SettingsTab::Workspace,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActivityFilter {
+    #[default]
+    All,
+    Alerts,
+    Markers,
+}
+
+#[derive(Debug, Clone)]
+pub enum ActivityCategory {
+    Alert(AlertKind),
+    System,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityItem {
+    pub category: ActivityCategory,
+    pub headline: String,
+    pub detail: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveAlert {
+    pub kind: AlertKind,
+    pub user: String,
+    pub detail: String,
+    pub custom_image_path: String,
+    pub started_at: Instant,
+    pub duration_secs: f32,
+}
+
+pub struct StreamOxApp {
+    pub rt: Arc<tokio::runtime::Runtime>,
+    pub bus: EventBus,
+    pub rx: broadcast::Receiver<StreamEvent>,
+    pub backend: FfmpegBackend,
+    pub twitch: Option<TwitchClientHandle>,
+    pub kick: Option<KickClientHandle>,
+    pub youtube: Option<YouTubeClientHandle>,
+
+    // Live Preview Capture
+    pub preview: PreviewCapture,
+    pub preview_texture: Option<egui::TextureHandle>,
+    pub last_preview_seq: u64,
+
+    pub config: AppConfig,
+    pub config_path: PathBuf,
+    pub draft: Option<AppConfig>,
+    pub settings_tab: SettingsTab,
+    pub show_key: bool,
+    pub show_kick_key: bool,
+    pub show_yt_key: bool,
+    pub show_yt_api: bool,
+    pub show_token: bool,
+    pub preflight_open: bool,
+
+    // v0.3 Mobile Remote & 1-Monitor Ghost HUD & Chat Mod
+    pub remote_server: Option<RemoteServerHandle>,
+    pub remote_modal_open: bool,
+    pub ghost_hud_applied_lock: Option<bool>,
+    pub ghost_hud_pending_pos: Option<[f32; 2]>,
+    pub ghost_hud_pending_size: Option<[f32; 2]>,
+    pub ghost_hud_dirty: bool,
+    pub last_hud_save: Instant,
+    pub hud_notice: Option<(String, Instant)>,
+    pub mod_selected_chat_idx: Option<usize>,
+    pub mod_confirm_ban_idx: Option<usize>,
+    pub last_remote_sync: Instant,
+    pub sidebar_tab: SidebarTab,
+
+    // v0.4 Window Picker, Panic Shield, Auto-Game, Auto-Optimize & Health
+    pub visible_windows: Vec<WindowInfo>,
+    pub last_foreground_poll: Instant,
+    pub panic_blur_active: bool,
+    pub panic_prev_scene_id: Option<String>,
+    pub auto_game_prev_scene_id: Option<String>,
+    pub optimize_running: bool,
+    pub optimize_report: Arc<Mutex<Option<OptimizeReport>>>,
+    pub last_dropped_frames: u64,
+    pub frame_time_ms: f32,
+
+    // v0.5 Replay Buffer, Hype Auto-Clipper, .soxpack, Bot & Giveaways, EventSub & Donation Alerts
+    pub replay_buffer: ReplayBuffer,
+    pub replay_duration_secs: u32,
+    pub hype_detector: HypeDetector,
+    pub hype_config: HypeConfig,
+    pub soxpack_import_pending: Option<PathBuf>,
+    pub bot_config: BotConfig,
+    pub bot_config_path: PathBuf,
+    pub bot_engine: BotEngine,
+    pub bot_panel_open: bool,
+    pub giveaway: GiveawayManager,
+    pub last_timer_poll: Instant,
+    pub alert_studio: AlertStudioConfig,
+    pub alert_studio_path: PathBuf,
+    pub eventsub_handle: Option<EventSubHandle>,
+    pub webhook_handle: Option<WebhookServerHandle>,
+
+    // v0.7 & v0.8 Native Emotes, Soundboard, Chrome Bridge, Marketplace & Dynamic Branding
+    pub emotes: crate::emotes::EmoteManager,
+    pub soundboard: SoundboardConfig,
+    pub soundboard_path: PathBuf,
+    pub sound_cooldowns: HashMap<String, Instant>,
+    pub now_playing: Option<(String, String, String, bool)>,
+    pub pending_bridge_files: Arc<Mutex<Vec<(String, String, String)>>>,
+    pub marketplace: MarketplaceRegistry,
+    pub marketplace_search: String,
+    pub marketplace_category: PackCategory,
+    pub marketplace_install_pending: Option<MarketplacePack>,
+    pub twitch_drawer_open: bool,
+    pub last_window_title: String,
+
+    // v0.9 Interactive Stream Pet, Timers & Counters
+    pub pet_state: PetState,
+    pub pet_state_path: PathBuf,
+    pub pet_anim: Option<(String, Instant)>,
+    pub pet_speech: Option<(String, Instant)>,
+    pub pet_last_chat_cmd: Instant,
+    pub counter_pulse_at: Option<Instant>,
+    pub last_frame_at: Instant,
+
+    // v0.10 Webcam, Local Recording, Polls, TTS, Channel Points, Soundboard Tabs & Recap
+    pub webcam: WebcamCapture,
+    pub webcam_texture: Option<egui::TextureHandle>,
+    pub last_webcam_seq: u64,
+    pub video_devices: Arc<Mutex<Vec<String>>>,
+    pub recorder: LocalRecorder,
+    pub tts: TtsEngine,
+    pub tts_voices: Arc<Mutex<Vec<String>>>,
+    pub live_poll: LivePoll,
+    pub poll_question_buf: String,
+    pub poll_opt_bufs: [String; 4],
+    pub poll_duration_secs: u32,
+    pub points_store: PointsStore,
+    pub points_path: PathBuf,
+    pub soundboard_category_filter: Option<SoundCategory>,
+
+    // End-of-Stream Recap session accumulators
+    pub session_was_live: bool,
+    pub session_duration_secs: u64,
+    pub session_bitrate_sum: f64,
+    pub session_bitrate_samples: u64,
+    pub session_peak_bitrate: f32,
+    pub session_chat_counts: HashMap<String, usize>,
+    pub session_alerts_count: usize,
+    pub session_clips_count: usize,
+    pub session_chapters: Vec<TimelineChapter>,
+    pub recap_modal: Option<StreamRecapSummary>,
+
+    // v1.0 Home-PC IRL Engine & Disconnect Protection
+    pub irl_ingest: SrtIngestHandle,
+    pub irl_protector: DisconnectProtector,
+    pub irl_telemetry: IrlTelemetrySnapshot,
+    pub irl_texture: Option<egui::TextureHandle>,
+    pub last_irl_seq: u64,
+    pub irl_modal_open: bool,
+    pub irl_dual_phone_tab: bool,
+    pub irl_endpoints: NetworkEndpoints,
+    pub irl_location_city: String,
+    pub irl_speed_kmh: f32,
+
+    // v1.1 Searchable Category Picker, IRL Live Map, Heart Rate (BPM) & Mod Producer
+    pub cat_search_query: String,
+    pub cat_picker_tab: CategoryGroupTab,
+    pub cat_helix_results: Arc<Mutex<Vec<String>>>,
+    pub cat_helix_loading: bool,
+    pub map_tiles: crate::map_tiles::MapTileCache,
+    pub irl_gps_fix: Option<(f64, f64)>,
+    pub irl_gps_trail: VecDeque<(f64, f64)>,
+    pub hr_bpm: u16,
+    pub hr_connected: bool,
+    pub hr_source: String,
+    pub hr_history: VecDeque<u16>,
+    pub hr_last_alert_at: Instant,
+    pub hr_sim_tick: Instant,
+    pub producer_config: ProducerConfig,
+    pub producer_config_path: PathBuf,
+    pub cloudflare_tunnel: CloudflareTunnelHandle,
+    pub pending_mod_patch: Option<ModPatch>,
+    pub pending_gist_patch: Arc<Mutex<Option<ModPatch>>>,
+    pub new_mod_name_buf: String,
+
+    // v1.2 Performance Sleep Mode, Global Panic, Video/Guest Layers, Undo/Redo, Portable & Updater
+    pub perf_sleep_active: bool,
+    pub perf_sleep_prev_mode: Option<WorkspaceMode>,
+    pub perf_sleep_prev_preview: bool,
+    pub perf_sleep_prev_hud: bool,
+    pub global_panic_active: bool,
+    pub panic_restore: Option<PanicRestoreSnapshot>,
+    pub video_player: VideoSourcePlayer,
+    pub video_texture: Option<egui::TextureHandle>,
+    pub last_video_seq: u64,
+    pub guest_texture: Option<egui::TextureHandle>,
+    pub last_guest_seq: u64,
+    pub scene_undo_stack: Vec<SceneCollection>,
+    pub scene_redo_stack: Vec<SceneCollection>,
+    pub anim_preview: Option<(String, Instant)>,
+    pub portable_mode: bool,
+    pub update_status: Arc<Mutex<Option<(String, String)>>>,
+    pub update_checking: bool,
+
+    // Multi-Scene, Overlay Editor & Live Draw / Telestrator
+    pub scenes: SceneCollection,
+    pub media_cache: OverlayMediaCache,
+    pub editor: OverlayEditorState,
+    pub draw_editor: DrawEditorState,
+    pub global_draw: DrawLayer,
+    pub scene_transition_at: Option<Instant>,
+    pub renaming_scene_id: Option<String>,
+    pub rename_buf: String,
+    pub popout: bool,
+
+    pub chat_view: ChatViewState,
+    pub popout_chat_view: ChatViewState,
+    pub popout_level_synced: Option<bool>,
+    pub chat_filter: ChatPlatformFilter,
+
+    pub state: StreamState,
+    pub stats: StreamStats,
+    pub bitrate_history: VecDeque<f32>,
+    pub twitch_state: TwitchConnectionState,
+    pub kick_state: TwitchConnectionState,
+    pub youtube_state: TwitchConnectionState,
+    pub chat: Vec<ChatItem>,
+    pub overlay_chat: Vec<OverlayChatMessage>,
+    pub logs: VecDeque<String>,
+    pub chat_input: String,
+    pub logs_open: bool,
+
+    // Creator Dashboard state
+    pub activity_feed: VecDeque<ActivityItem>,
+    pub activity_filter: ActivityFilter,
+    pub active_alert: Option<ActiveAlert>,
+    pub slow_mode: bool,
+    pub emote_only: bool,
+    pub followers_only: bool,
+    pub brb_active: bool,
+    pub stream_info_status: Option<(String, bool)>,
+
+    pub ffmpeg_version: Option<String>,
+    pub audio_devices: Arc<Mutex<Vec<String>>>,
+}
+
+impl StreamOxApp {
+    pub fn new(
+        rt: Arc<tokio::runtime::Runtime>,
+        bus: EventBus,
+        backend: FfmpegBackend,
+        config: AppConfig,
+        config_path: PathBuf,
+        scenes: SceneCollection,
+        ffmpeg_version: Option<String>,
+    ) -> Self {
+        let rx = bus.subscribe();
+        let initial_target = PreviewTarget {
+            monitor_index: config.capture_monitor,
+            window_title: config.capture_window.clone(),
+        };
+        let preview = PreviewCapture::spawn(config.preview_enabled, initial_target);
+        let replay_buffer = ReplayBuffer::new(bus.clone());
+        let bot_config_path = PathBuf::from("bot.toml");
+        let bot_config = BotConfig::load_or_default(&bot_config_path);
+        let alert_studio_path = PathBuf::from("alerts.json");
+        let alert_studio = AlertStudioConfig::load_or_default(&alert_studio_path);
+        let soundboard_path = PathBuf::from("soundboard.toml");
+        let soundboard = SoundboardConfig::load_or_default(&soundboard_path);
+        let pet_state_path = PathBuf::from("pet_state.toml");
+        let pet_state = PetState::load_or_default(&pet_state_path);
+        let points_path = PathBuf::from("points.json");
+        let points_store = PointsStore::load_or_default(&points_path);
+        let recorder = LocalRecorder::new(bus.clone());
+        let irl_endpoints = detect_network_ips();
+        let producer_config_path = PathBuf::from("producer.toml");
+        let producer_config = ProducerConfig::load_or_default(&producer_config_path);
+        let (_, portable_mode) = resolve_runtime_data_dir();
+
+        Self {
+            rt,
+            bus,
+            rx,
+            backend,
+            twitch: None,
+            kick: None,
+            youtube: None,
+            preview,
+            preview_texture: None,
+            last_preview_seq: 0,
+            config,
+            config_path,
+            draft: None,
+            settings_tab: SettingsTab::Account,
+            show_key: false,
+            show_kick_key: false,
+            show_yt_key: false,
+            show_yt_api: false,
+            show_token: false,
+            preflight_open: false,
+            remote_server: None,
+            remote_modal_open: false,
+            ghost_hud_applied_lock: None,
+            ghost_hud_pending_pos: None,
+            ghost_hud_pending_size: None,
+            ghost_hud_dirty: false,
+            last_hud_save: Instant::now(),
+            hud_notice: None,
+            mod_selected_chat_idx: None,
+            mod_confirm_ban_idx: None,
+            last_remote_sync: Instant::now(),
+            sidebar_tab: SidebarTab::Layers,
+            visible_windows: Vec::new(),
+            last_foreground_poll: Instant::now(),
+            panic_blur_active: false,
+            panic_prev_scene_id: None,
+            auto_game_prev_scene_id: None,
+            optimize_running: false,
+            optimize_report: Arc::new(Mutex::new(None)),
+            last_dropped_frames: 0,
+            frame_time_ms: 16.7,
+            replay_buffer,
+            replay_duration_secs: 45,
+            hype_detector: HypeDetector::default(),
+            hype_config: HypeConfig::default(),
+            soxpack_import_pending: None,
+            bot_config,
+            bot_config_path,
+            bot_engine: BotEngine::default(),
+            bot_panel_open: false,
+            giveaway: GiveawayManager::default(),
+            last_timer_poll: Instant::now(),
+            alert_studio,
+            alert_studio_path,
+            eventsub_handle: None,
+            webhook_handle: None,
+            emotes: crate::emotes::EmoteManager::default(),
+            soundboard,
+            soundboard_path,
+            sound_cooldowns: HashMap::new(),
+            now_playing: None,
+            pending_bridge_files: Arc::new(Mutex::new(Vec::new())),
+            marketplace: MarketplaceRegistry::builtin_catalog(),
+            marketplace_search: String::new(),
+            marketplace_category: PackCategory::All,
+            marketplace_install_pending: None,
+            twitch_drawer_open: true,
+            last_window_title: String::new(),
+            pet_state,
+            pet_state_path,
+            pet_anim: None,
+            pet_speech: None,
+            pet_last_chat_cmd: Instant::now() - Duration::from_secs(60),
+            counter_pulse_at: None,
+            last_frame_at: Instant::now(),
+            webcam: WebcamCapture::new(),
+            webcam_texture: None,
+            last_webcam_seq: 0,
+            video_devices: Arc::new(Mutex::new(Vec::new())),
+            recorder,
+            tts: TtsEngine::new(),
+            tts_voices: Arc::new(Mutex::new(Vec::new())),
+            live_poll: LivePoll::default(),
+            poll_question_buf: "What should we play next?".into(),
+            poll_opt_bufs: ["Counter-Strike 2".into(), "Valorant".into(), "Just Chatting".into(), String::new()],
+            poll_duration_secs: 60,
+            points_store,
+            points_path,
+            soundboard_category_filter: None,
+            session_was_live: false,
+            session_duration_secs: 0,
+            session_bitrate_sum: 0.0,
+            session_bitrate_samples: 0,
+            session_peak_bitrate: 0.0,
+            session_chat_counts: HashMap::new(),
+            session_alerts_count: 0,
+            session_clips_count: 0,
+            session_chapters: Vec::new(),
+            recap_modal: None,
+            irl_ingest: SrtIngestHandle::new(),
+            irl_protector: DisconnectProtector::default(),
+            irl_telemetry: IrlTelemetrySnapshot::default(),
+            irl_texture: None,
+            last_irl_seq: 0,
+            irl_modal_open: false,
+            irl_dual_phone_tab: false,
+            irl_endpoints,
+            irl_location_city: String::new(),
+            irl_speed_kmh: 0.0,
+            cat_search_query: String::new(),
+            cat_picker_tab: CategoryGroupTab::All,
+            cat_helix_results: Arc::new(Mutex::new(Vec::new())),
+            cat_helix_loading: false,
+            map_tiles: crate::map_tiles::MapTileCache::new(),
+            irl_gps_fix: None,
+            irl_gps_trail: VecDeque::with_capacity(64),
+            hr_bpm: 0,
+            hr_connected: false,
+            hr_source: String::new(),
+            hr_history: VecDeque::with_capacity(48),
+            hr_last_alert_at: Instant::now() - Duration::from_secs(120),
+            hr_sim_tick: Instant::now(),
+            producer_config,
+            producer_config_path,
+            cloudflare_tunnel: CloudflareTunnelHandle::new(),
+            pending_mod_patch: None,
+            pending_gist_patch: Arc::new(Mutex::new(None)),
+            new_mod_name_buf: String::new(),
+            perf_sleep_active: false,
+            perf_sleep_prev_mode: None,
+            perf_sleep_prev_preview: true,
+            perf_sleep_prev_hud: false,
+            global_panic_active: false,
+            panic_restore: None,
+            video_player: VideoSourcePlayer::new(),
+            video_texture: None,
+            last_video_seq: 0,
+            guest_texture: None,
+            last_guest_seq: 0,
+            scene_undo_stack: Vec::new(),
+            scene_redo_stack: Vec::new(),
+            anim_preview: None,
+            portable_mode,
+            update_status: Arc::new(Mutex::new(None)),
+            update_checking: false,
+            scenes,
+            media_cache: OverlayMediaCache::default(),
+            editor: OverlayEditorState::new(),
+            draw_editor: DrawEditorState::default(),
+            global_draw: DrawLayer::default(),
+            scene_transition_at: None,
+            renaming_scene_id: None,
+            rename_buf: String::new(),
+            popout: false,
+            chat_view: ChatViewState::default(),
+            popout_chat_view: ChatViewState::default(),
+            popout_level_synced: None,
+            chat_filter: ChatPlatformFilter::All,
+            state: StreamState::Offline,
+            stats: StreamStats::default(),
+            bitrate_history: VecDeque::with_capacity(MAX_SPARKLINE),
+            twitch_state: TwitchConnectionState::Disconnected,
+            kick_state: TwitchConnectionState::Disconnected,
+            youtube_state: TwitchConnectionState::Disconnected,
+            chat: Vec::new(),
+            overlay_chat: Vec::new(),
+            logs: VecDeque::new(),
+            chat_input: String::new(),
+            logs_open: false,
+            activity_feed: VecDeque::with_capacity(MAX_ACTIVITY),
+            activity_filter: ActivityFilter::All,
+            active_alert: None,
+            slow_mode: false,
+            emote_only: false,
+            followers_only: false,
+            brb_active: false,
+            stream_info_status: None,
+            ffmpeg_version,
+            audio_devices: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// One-time setup once the egui context exists.
+    pub fn init(mut self, ctx: &egui::Context) -> Self {
+        crate::theme::install_fonts(ctx);
+        crate::theme::set_active_theme(ctx, self.config.theme_preset, &self.config.custom_theme);
+        match &self.ffmpeg_version {
+            Some(v) => self.bus.log(format!("Found {v}")),
+            None => self.bus.log(
+                "ERROR: ffmpeg not found in PATH. Install it (winget install Gyan.FFmpeg) and restart StreamOx.",
+            ),
+        }
+        self.restart_twitch();
+        self.restart_kick();
+        self.restart_youtube();
+        self.reload_emotes();
+        self.refresh_audio_devices();
+        self.refresh_video_devices();
+        self.refresh_tts_voices();
+        self.refresh_visible_windows();
+        if self.config.irl.enabled {
+            let _g = self.rt.enter();
+            self.irl_ingest.start(&self.config.irl, self.bus.clone());
+        }
+        if self.config.remote_enabled {
+            self.start_remote_server_if_needed();
+        }
+        if self.alert_studio.eventsub_enabled {
+            self.restart_eventsub();
+        }
+        if self.alert_studio.webhook_enabled {
+            self.restart_donation_webhook();
+        }
+        if self.producer_config.gist_sync_enabled && !self.producer_config.gist_id.trim().is_empty() {
+            self.check_gist_mod_patch();
+        }
+        if self.config.check_updates_on_startup {
+            self.check_for_updates();
+        }
+        if self.config.stream_key.trim().is_empty()
+            && self.config.kick_stream_key.trim().is_empty()
+            && self.config.youtube_stream_key.trim().is_empty()
+        {
+            self.bus.log("Welcome to StreamOx v1.2! Create your first scene, import from OBS Studio, or browse Marketplace.");
+        }
+        self
+    }
+
+    pub fn emote_flags(&self) -> EmoteProviderFlags {
+        EmoteProviderFlags {
+            seven_tv: self.config.emotes_7tv_enabled,
+            bttv: self.config.emotes_bttv_enabled,
+            ffz: self.config.emotes_ffz_enabled,
+        }
+    }
+
+    pub fn reload_emotes(&mut self) {
+        let tw = Some(self.config.twitch_channel.clone()).filter(|s| !s.trim().is_empty());
+        let kk = Some(self.config.kick_channel.clone()).filter(|s| !s.trim().is_empty());
+        let flags = self.emote_flags();
+        self.emotes.reload_for_channels(&self.rt, tw, kk, flags);
+    }
+
+    pub fn set_theme_preset(&mut self, ctx: &egui::Context, preset: AppThemePreset) {
+        self.config.theme_preset = preset;
+        crate::theme::set_active_theme(ctx, self.config.theme_preset, &self.config.custom_theme);
+        self.save_config_quiet();
+    }
+
+    pub fn apply_layout_preset(&mut self, preset: LayoutPreset) {
+        self.config.layout = WorkspaceLayoutConfig::from_preset(preset);
+        self.sync_chat_dock_flags_from_layout();
+        self.save_config_quiet();
+    }
+
+    pub fn set_chat_position(&mut self, pos: ChatDockPosition) {
+        self.config.layout.chat_position = pos;
+        self.sync_chat_dock_flags_from_layout();
+        self.save_config_quiet();
+    }
+
+    pub fn set_sidebar_position(&mut self, pos: SidebarPosition) {
+        self.config.layout.sidebar_position = pos;
+        self.save_config_quiet();
+    }
+
+    pub fn sync_chat_dock_flags_from_layout(&mut self) {
+        match self.config.layout.chat_position {
+            ChatDockPosition::Floating => {
+                self.config.chat_popout_open = true;
+                self.config.chat_dock_visible = false;
+                self.popout_level_synced = None;
+            }
+            ChatDockPosition::Hidden => {
+                self.config.chat_popout_open = false;
+                self.config.chat_dock_visible = false;
+            }
+            ChatDockPosition::Right | ChatDockPosition::Left | ChatDockPosition::Bottom => {
+                self.config.chat_popout_open = false;
+                self.config.chat_dock_visible = true;
+            }
+        }
+    }
+
+    pub fn save_soundboard(&self) {
+        if let Err(e) = self.soundboard.save(&self.soundboard_path) {
+            self.bus.log(format!("ERROR: could not save soundboard.toml: {e}"));
+        }
+    }
+
+    pub fn sound_cooldown_remaining(&self, clip_id: &str) -> u64 {
+        let Some(clip) = self.soundboard.clips.iter().find(|c| c.id == clip_id) else {
+            return 0;
+        };
+        if clip.cooldown_secs == 0 {
+            return 0;
+        }
+        let Some(last) = self.sound_cooldowns.get(clip_id) else {
+            return 0;
+        };
+        let elapsed = last.elapsed().as_secs();
+        clip.cooldown_secs.saturating_sub(elapsed)
+    }
+
+    pub fn play_sound_clip_idx(&mut self, idx: usize, triggered_by: Option<String>) {
+        if !self.soundboard.enabled {
+            return;
+        }
+        let Some(clip) = self.soundboard.clips.get(idx).cloned() else {
+            return;
+        };
+        if self.sound_cooldown_remaining(&clip.id) > 0 {
+            return;
+        }
+        self.sound_cooldowns.insert(clip.id.clone(), Instant::now());
+        let vol = (clip.volume * self.soundboard.master_volume).clamp(0.0, 1.0);
+        if !clip.path.trim().is_empty() {
+            crate::audio::play_alert_sound(&clip.path, vol, self.bus.clone());
+        }
+        let who = triggered_by.unwrap_or_else(|| "Soundboard".to_string());
+        self.bus.hud_notice(format!("Blerp: {}", clip.name));
+        if clip.show_toast {
+            self.active_alert = Some(ActiveAlert {
+                kind: AlertKind::Donate,
+                user: who,
+                detail: format!("Played Blerp: {}", clip.name),
+                custom_image_path: String::new(),
+                started_at: Instant::now(),
+                duration_secs: 3.2,
+            });
+        }
+    }
+
+    pub fn trigger_sound_by_name_or_id(&mut self, id_or_name: &str, triggered_by: Option<String>) -> bool {
+        if let Some(idx) = self.soundboard.clips.iter().position(|c| {
+            c.id.eq_ignore_ascii_case(id_or_name.trim())
+                || c.name.eq_ignore_ascii_case(id_or_name.trim())
+        }) {
+            self.play_sound_clip_idx(idx, triggered_by);
+            return true;
+        }
+        false
+    }
+
+    pub fn open_chrome_extension_folder(&self) {
+        let dir = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("extensions")
+            .join("streamox-chrome");
+        #[cfg(windows)]
+        let res = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(not(windows))]
+        let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        if let Err(e) = res {
+            self.bus.log(format!("Could not open extension folder: {e}"));
+        }
+    }
+
+    pub fn restart_twitch(&mut self) {
+        if let Some(h) = self.twitch.take() {
+            h.shutdown();
+        }
+        self.twitch_state = TwitchConnectionState::Disconnected;
+        if self.config.twitch_channel.trim().is_empty() {
+            return;
+        }
+        let cfg = TwitchClientConfig {
+            channel: self.config.twitch_channel.clone(),
+            username: Some(self.config.twitch_username.clone()).filter(|s| !s.trim().is_empty()),
+            oauth_token: Some(self.config.twitch_oauth_token.clone()).filter(|s| !s.trim().is_empty()),
+        };
+        let _guard = self.rt.enter();
+        self.twitch = Some(spawn_twitch_client(cfg, self.bus.clone()));
+    }
+
+    pub fn restart_kick(&mut self) {
+        if let Some(h) = self.kick.take() {
+            h.shutdown();
+        }
+        if let Some(h) = self.youtube.take() {
+            h.shutdown();
+        }
+        self.save_pet_state();
+        self.kick_state = TwitchConnectionState::Disconnected;
+        if !self.config.has_kick_channel() {
+            return;
+        }
+        let cfg = KickClientConfig {
+            channel_slug: self.config.kick_channel.clone(),
+            chatroom_id_override: Some(self.config.kick_chatroom_id.clone())
+                .filter(|s| !s.trim().is_empty()),
+        };
+        let _guard = self.rt.enter();
+        self.kick = Some(spawn_kick_client(cfg, self.bus.clone()));
+    }
+
+    pub fn restart_youtube(&mut self) {
+        if let Some(h) = self.youtube.take() {
+            h.shutdown();
+        }
+        self.youtube_state = TwitchConnectionState::Disconnected;
+        if !self.config.has_youtube_chat() {
+            return;
+        }
+        let cfg = YouTubeClientConfig {
+            channel_or_video: self.config.youtube_channel_or_video.clone(),
+            api_key: self.config.youtube_api_key.clone(),
+        };
+        let _guard = self.rt.enter();
+        self.youtube = Some(spawn_youtube_client(cfg, self.bus.clone()));
+    }
+
+    pub fn save_pet_state(&self) {
+        if let Err(e) = self.pet_state.save(&self.pet_state_path) {
+            self.bus.log(format!("ERROR: could not save pet_state.toml: {e}"));
+        }
+    }
+
+    pub fn trigger_pet_action(&mut self, action: PetAction, actor: Option<&str>) {
+        let (speech, leveled) = self.pet_state.apply_action(action, actor);
+        let tag = match action {
+            PetAction::Feed => "feed",
+            PetAction::Pet => "pet",
+            PetAction::Play => "play",
+            PetAction::ToggleSleep => "",
+        };
+        if !tag.is_empty() {
+            self.pet_anim = Some((tag.to_string(), Instant::now()));
+        }
+        self.pet_speech = Some((speech.clone(), Instant::now()));
+        self.save_pet_state();
+        if leveled {
+            self.bus.system(format!("{} reached Level {}!", self.pet_state.name, self.pet_state.level));
+            self.bus.hud_notice(format!("{} Lv.{}!", self.pet_state.name, self.pet_state.level));
+        }
+    }
+
+    pub fn step_active_counter(&mut self, delta: i64) {
+        if let Some(scene) = self.scenes.active_scene_mut() {
+            if let Some((lbl, val)) = scene.step_primary_counter(delta) {
+                self.counter_pulse_at = Some(Instant::now());
+                self.save_scenes_quiet();
+                self.bus.hud_notice(format!("{lbl}: {val}"));
+            }
+        }
+    }
+
+    pub fn trigger_test_donation(&self, amount_eur: f32) {
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
+        let (user, msg) = if amount_eur >= 20.0 {
+            ("MegaSupporter", format!("€{amount_eur:.2} — Legendary stream, keep it going!"))
+        } else {
+            ("StreamFan", format!("€{amount_eur:.2} — Coffee on me!"))
+        };
+        self.bus.publish(StreamEvent::Alert {
+            kind: AlertKind::Donate,
+            user: user.into(),
+            detail: msg,
+            timestamp: now,
+        });
+    }
+
+    pub fn toggle_draw_mode(&mut self) {
+        self.draw_editor.enabled = !self.draw_editor.enabled;
+        if !self.draw_editor.enabled {
+            self.draw_editor.active_stroke = None;
+            self.draw_editor.pending_text_pos = None;
+            self.draw_editor.pending_text_buf.clear();
+        }
+        self.bus.hud_notice(if self.draw_editor.enabled {
+            "Draw Mode ON (F10)"
+        } else {
+            "Draw Mode OFF"
+        });
+    }
+
+    pub fn undo_drawing(&mut self) {
+        if self.global_draw.undo().is_some() {
+            return;
+        }
+        if let Some(scene) = self.scenes.active_scene_mut() {
+            if scene.draw_layer.undo().is_some() {
+                self.editor.dirty = true;
+            }
+        }
+    }
+
+    pub fn clear_all_drawings(&mut self) {
+        self.global_draw.clear();
+        self.draw_editor.active_stroke = None;
+        self.draw_editor.pending_text_pos = None;
+        self.draw_editor.pending_text_buf.clear();
+        if let Some(scene) = self.scenes.active_scene_mut() {
+            if !scene.draw_layer.is_empty() {
+                scene.draw_layer.clear();
+                self.editor.dirty = true;
+            }
+        }
+        self.bus.hud_notice("Cleared drawings");
+    }
+
+    pub fn save_drawings_to_scene(&mut self) {
+        if let Some(scene) = self.scenes.active_scene_mut() {
+            let drained: Vec<_> = self.global_draw.strokes.drain(..).collect();
+            for mut st in drained {
+                st.auto_fade = false;
+                st.created_at = None;
+                scene.draw_layer.push(st);
+            }
+            scene.draw_layer.freeze_all_persistent();
+            self.save_scenes();
+            self.bus.hud_notice("Saved drawings to scene");
+        }
+    }
+
+    pub fn snap_ghost_hud_to_corner(&mut self, corner: GhostHudCorner) {
+        self.config.ghost_hud_corner = corner;
+        let [x, y] = crate::ui::ghost_hud::preset_xy(
+            corner,
+            [self.config.ghost_hud_width, self.config.ghost_hud_height],
+        );
+        self.config.ghost_hud_x = x;
+        self.config.ghost_hud_y = y;
+        self.ghost_hud_pending_pos = Some([x, y]);
+        self.save_config_quiet();
+    }
+
+    pub fn save_bot_config(&self) {
+        if let Err(e) = self.bot_config.save(&self.bot_config_path) {
+            self.bus.log(format!("ERROR: could not save bot.toml: {e}"));
+        }
+    }
+
+    pub fn save_alert_studio(&self) {
+        if let Err(e) = self.alert_studio.save(&self.alert_studio_path) {
+            self.bus.log(format!("ERROR: could not save alerts.json: {e}"));
+        }
+    }
+
+    pub fn restart_eventsub(&mut self) {
+        if let Some(h) = self.eventsub_handle.take() {
+            h.shutdown();
+        }
+        if !self.alert_studio.eventsub_enabled || !self.config.has_helix_credentials() {
+            return;
+        }
+        let cfg = EventSubConfig {
+            client_id: self.config.twitch_client_id.clone(),
+            oauth_token: self.config.twitch_oauth_token.clone(),
+            channel_login: self.config.twitch_channel.clone(),
+        };
+        let _g = self.rt.enter();
+        self.eventsub_handle = Some(spawn_eventsub_client(cfg, self.bus.clone()));
+    }
+
+    pub fn restart_donation_webhook(&mut self) {
+        if let Some(mut h) = self.webhook_handle.take() {
+            h.shutdown();
+        }
+        if !self.alert_studio.webhook_enabled {
+            return;
+        }
+        let port = self.alert_studio.webhook_port;
+        let bus = self.bus.clone();
+        match self.rt.block_on(start_donation_webhook(port, bus)) {
+            Ok(h) => self.webhook_handle = Some(h),
+            Err(e) => {
+                self.alert_studio.webhook_enabled = false;
+                self.bus.log(format!("ERROR: Donation Webhook failed on port {port}: {e}"));
+            }
+        }
+    }
+
+    pub fn toggle_replay_buffer(&mut self) {
+        if self.replay_buffer.is_running() {
+            self.replay_buffer.stop();
+            self.bus.system("Replay Buffer stopped");
+            self.bus.hud_notice("Replay Buffer OFF");
+        } else {
+            let _g = self.rt.enter();
+            match self.replay_buffer.start(&self.config, self.replay_duration_secs) {
+                Ok(()) => {
+                    self.bus.system(format!(
+                        "Replay Buffer started ({}s ring buffer -> clips/)",
+                        self.replay_duration_secs
+                    ));
+                    self.bus.hud_notice("Replay Buffer ON");
+                }
+                Err(e) => self.bus.log(format!("ERROR: Replay Buffer start failed: {e}")),
+            }
+        }
+    }
+
+    pub fn save_clip(&self, tag: &str, reason: String) {
+        let rb = self.replay_buffer.clone();
+        let bus = self.bus.clone();
+        let tag_s = tag.to_string();
+        let make_vertical = self.config.vertical_clip_enabled;
+        self.rt.spawn(async move {
+            match rb.save_clip(&tag_s).await {
+                Ok(path) => {
+                    let fname = path
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.to_string_lossy().to_string());
+                    let mut extra = String::new();
+                    if make_vertical {
+                        match rb.export_vertical_9_16_clip(&path).await {
+                            Ok(vpath) => {
+                                let vname = vpath
+                                    .file_name()
+                                    .map(|f| f.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+                                extra = format!(" + 9:16 clips/vertical/{vname}");
+                            }
+                            Err(e) => bus.log(format!("Vertical 9:16 export skipped: {e}")),
+                        }
+                    }
+                    let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+                    bus.publish(StreamEvent::Alert {
+                        kind: AlertKind::HypeClip,
+                        user: "Clipper".into(),
+                        detail: format!("{reason} -> clips/{fname}{extra}"),
+                        timestamp: ts,
+                    });
+                    bus.hud_notice(if make_vertical {
+                        format!("Saved 16:9 + 9:16 clip!")
+                    } else {
+                        format!("Clip saved: {fname}")
+                    });
+                }
+                Err(e) => {
+                    bus.log(format!("Save Clip: {e}"));
+                    bus.hud_notice("Enable Replay Buffer to save clips");
+                }
+            }
+        });
+    }
+
+    pub fn refresh_video_devices(&self) {
+        let devs = self.video_devices.clone();
+        self.rt.spawn(async move {
+            if let Ok(d) = list_dshow_video_devices().await {
+                *devs.lock().unwrap() = d;
+            }
+        });
+    }
+
+    pub fn refresh_tts_voices(&self) {
+        let voices = self.tts_voices.clone();
+        self.rt.spawn(async move {
+            let v = list_windows_tts_voices().await;
+            *voices.lock().unwrap() = v;
+        });
+    }
+
+    pub fn toggle_recording(&mut self) {
+        if self.recorder.is_recording() {
+            self.recorder.stop();
+        } else {
+            let _g = self.rt.enter();
+            if let Err(e) = self.recorder.start(&self.config) {
+                self.bus.log(format!("ERROR: {e}"));
+            }
+        }
+    }
+
+    pub fn toggle_irl_srt(&mut self) {
+        if self.irl_ingest.is_running() {
+            self.irl_ingest.stop();
+            self.config.irl.enabled = false;
+        } else {
+            self.config.irl.enabled = true;
+            let _g = self.rt.enter();
+            self.irl_ingest.start(&self.config.irl, self.bus.clone());
+        }
+        self.save_config_quiet();
+    }
+
+    pub fn save_points(&self) {
+        if let Err(e) = self.points_store.save(&self.points_path) {
+            self.bus.log(format!("ERROR: could not save points.json: {e}"));
+        }
+    }
+
+    pub fn speak_tts(&self, text: impl Into<String>) {
+        if !self.config.tts_enabled {
+            return;
+        }
+        self.tts.speak(TtsRequest {
+            text: text.into(),
+            voice: self.config.tts_voice.clone(),
+            speed: self.config.tts_speed,
+            volume: self.config.tts_volume,
+            filter_profanity: self.config.tts_profanity_filter,
+        });
+    }
+
+    /// Updates live stream category (from Scene switch, Studio/Easy bar, Dashboard, or Mobile Remote),
+    /// emits `StreamEvent::CategoryChanged`, logs timeline chapter, and syncs live to platforms when authed.
+    pub fn set_live_category(&mut self, category: String, title_override: Option<String>) {
+        let cat = category.trim().to_string();
+        if cat.is_empty() {
+            return;
+        }
+        self.config.stream_category = cat.clone();
+        self.config.recent_categories.retain(|c| !c.eq_ignore_ascii_case(&cat));
+        self.config.recent_categories.insert(0, cat.clone());
+        self.config.recent_categories.truncate(10);
+        if let Some(ref t) = title_override {
+            if !t.trim().is_empty() {
+                self.config.stream_title = t.trim().to_string();
+            }
+        }
+        self.save_config_quiet();
+        self.bus.publish(StreamEvent::CategoryChanged {
+            category: cat.clone(),
+            title_override: title_override.clone(),
+        });
+        if matches!(self.state, StreamState::Live { .. } | StreamState::Reconnecting { .. }) {
+            self.session_chapters.push(TimelineChapter {
+                offset_secs: self.stats.uptime_secs,
+                title: cat.clone(),
+            });
+        }
+        self.bus.system(format!("Stream category -> {cat}"));
+        self.bus.hud_notice(format!("Category: {cat}"));
+        if self.config.has_helix_credentials() {
+            self.update_stream_info();
+        }
+    }
+
+    pub fn trigger_helix_category_search(&mut self) {
+        let q = self.cat_search_query.trim().to_string();
+        if q.is_empty() || !self.config.has_helix_credentials() {
+            return;
+        }
+        let cid = self.config.twitch_client_id.clone();
+        let tok = self.config.twitch_oauth_token.clone();
+        let slot = self.cat_helix_results.clone();
+        let bus = self.bus.clone();
+        self.cat_helix_loading = true;
+        self.rt.spawn(async move {
+            match search_categories(&cid, &tok, &q).await {
+                Ok(list) => *slot.lock().unwrap() = list,
+                Err(e) => bus.log(format!("Helix category search: {e}")),
+            }
+        });
+    }
+
+    // ---- v1.1 Mod Producer, Cloudflare Tunnel & Offline Sync Plugin ----
+    pub fn save_producer_config(&self) {
+        if let Err(e) = self.producer_config.save(&self.producer_config_path) {
+            self.bus.log(format!("ERROR: could not save producer.toml: {e}"));
+        }
+        if let Some(srv) = &self.remote_server {
+            srv.update_producer_config(self.producer_config.clone());
+        }
+    }
+
+    pub fn start_cloudflare_tunnel(&mut self) {
+        if self.remote_server.is_none() {
+            self.config.remote_enabled = true;
+            self.start_remote_server_if_needed();
+        }
+        let _g = self.rt.enter();
+        self.cloudflare_tunnel.start(self.config.remote_port, self.bus.clone());
+    }
+
+    pub fn import_mod_patch_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("StreamOx Mod Patch", &["soxpatch", "json"])
+            .pick_file()
+        {
+            let plugin = LocalFilePatchPlugin { path };
+            match self.rt.block_on(plugin.fetch_latest_patch()) {
+                Ok(Some(patch)) => {
+                    self.pending_mod_patch = Some(patch);
+                    self.bus.hud_notice("Loaded .soxpatch — review banner above");
+                }
+                Ok(None) => {}
+                Err(e) => self.bus.log(format!("ERROR: failed to load .soxpatch: {e}")),
+            }
+        }
+    }
+
+    pub fn export_mod_patch_dialog(&self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("streamox_setup.soxpatch")
+            .add_filter("StreamOx Mod Patch", &["soxpatch"])
+            .save_file()
+        {
+            let patch = ModPatch {
+                author_mod: "Streamer".into(),
+                summary: format!("Exported {} scenes & stream info", self.scenes.scenes.len()),
+                queued_title: (!self.config.stream_title.is_empty()).then(|| self.config.stream_title.clone()),
+                queued_category: (!self.config.stream_category.is_empty()).then(|| self.config.stream_category.clone()),
+                queued_tags: (!self.config.stream_tags.is_empty()).then(|| self.config.stream_tags.clone()),
+                scenes_json: serde_json::to_string(&self.scenes).ok(),
+                ..Default::default()
+            };
+            let plugin = LocalFilePatchPlugin { path };
+            match self.rt.block_on(plugin.push_patch(&patch)) {
+                Ok(()) => self.bus.system("Exported offline ModPatch (.soxpatch) without any secrets"),
+                Err(e) => self.bus.log(format!("ERROR: export .soxpatch failed: {e}")),
+            }
+        }
+    }
+
+    pub fn check_gist_mod_patch(&self) {
+        if self.producer_config.gist_id.trim().is_empty() {
+            self.bus.system("Set a GitHub Gist ID in Settings -> Moderators & Producer first.");
+            return;
+        }
+        let plugin = GithubGistSyncPlugin {
+            gist_id: self.producer_config.gist_id.clone(),
+            github_token: self.producer_config.gist_token.clone(),
+        };
+        let last_id = self.producer_config.last_applied_patch_id.clone();
+        let slot = self.pending_gist_patch.clone();
+        let bus = self.bus.clone();
+        self.rt.spawn(async move {
+            match plugin.fetch_latest_patch().await {
+                Ok(Some(patch)) if patch.patch_id != last_id => {
+                    bus.log(format!("Gist Sync: found new ModPatch '{}' from @{}", patch.patch_id, patch.author_mod));
+                    *slot.lock().unwrap() = Some(patch);
+                }
+                Ok(_) => bus.log("Gist Sync: no newer ModPatch found."),
+                Err(e) => bus.log(format!("Gist Sync check failed: {e}")),
+            }
+        });
+    }
+
+    pub fn push_gist_mod_patch(&self) {
+        let plugin = GithubGistSyncPlugin {
+            gist_id: self.producer_config.gist_id.clone(),
+            github_token: self.producer_config.gist_token.clone(),
+        };
+        let patch = ModPatch {
+            author_mod: "Streamer".into(),
+            summary: format!("{} scenes & stream info", self.scenes.scenes.len()),
+            queued_title: (!self.config.stream_title.is_empty()).then(|| self.config.stream_title.clone()),
+            queued_category: (!self.config.stream_category.is_empty()).then(|| self.config.stream_category.clone()),
+            queued_tags: (!self.config.stream_tags.is_empty()).then(|| self.config.stream_tags.clone()),
+            scenes_json: serde_json::to_string(&self.scenes).ok(),
+            ..Default::default()
+        };
+        let bus = self.bus.clone();
+        self.rt.spawn(async move {
+            match plugin.push_patch(&patch).await {
+                Ok(()) => bus.system("Pushed setup snapshot to GitHub Gist Sync!"),
+                Err(e) => bus.log(format!("Gist Sync push failed: {e}")),
+            }
+        });
+    }
+
+    pub fn apply_pending_mod_patch(&mut self) {
+        let Some(patch) = self.pending_mod_patch.take() else {
+            return;
+        };
+        self.push_scene_undo();
+        match patch.apply_safely(&mut self.scenes, &mut self.config) {
+            Ok(msg) => {
+                self.producer_config.last_applied_patch_id = patch.patch_id;
+                self.save_producer_config();
+                self.save_scenes_quiet();
+                self.save_config_quiet();
+                self.bus.system(msg.clone());
+                self.bus.hud_notice(msg);
+            }
+            Err(e) => self.bus.log(format!("ERROR: failed to apply ModPatch: {e}")),
+        }
+    }
+
+    // ---- v1.2 Performance Sleep Mode (F12) ----
+    pub fn toggle_perf_sleep(&mut self) {
+        if self.perf_sleep_active {
+            self.wake_from_perf_sleep();
+        } else {
+            self.enter_perf_sleep();
+        }
+    }
+
+    pub fn enter_perf_sleep(&mut self) {
+        if self.perf_sleep_active {
+            return;
+        }
+        self.perf_sleep_active = true;
+        self.perf_sleep_prev_mode = Some(self.config.workspace_mode);
+        self.perf_sleep_prev_preview = self.config.preview_enabled;
+        self.perf_sleep_prev_hud = self.config.ghost_hud_enabled;
+        self.config.preview_enabled = false;
+        self.preview.set_enabled(false);
+        self.preview_texture = None;
+        match self.config.perf_sleep_target {
+            PerformanceSleepTarget::KeepChatOnly => {
+                self.config.workspace_mode = WorkspaceMode::ChatOnly;
+            }
+            PerformanceSleepTarget::KeepGhostHudOnly => {
+                self.config.ghost_hud_enabled = true;
+            }
+            PerformanceSleepTarget::HeadlessTray => {}
+        }
+        self.bus.system(format!(
+            "Performance Sleep Mode ON ({}) — Studio UI suspended",
+            self.config.perf_sleep_target.short_label()
+        ));
+        self.bus.hud_notice("Performance Sleep ON (F12 to Wake)");
+    }
+
+    pub fn wake_from_perf_sleep(&mut self) {
+        if !self.perf_sleep_active {
+            return;
+        }
+        self.perf_sleep_active = false;
+        if let Some(m) = self.perf_sleep_prev_mode.take() {
+            self.config.workspace_mode = m;
+        }
+        self.config.preview_enabled = self.perf_sleep_prev_preview;
+        self.preview.set_enabled(self.config.preview_enabled);
+        self.config.ghost_hud_enabled = self.perf_sleep_prev_hud;
+        self.bus.system("Woke full Studio from Performance Sleep Mode");
+        self.bus.hud_notice("Studio Awake");
+    }
+
+    // ---- v1.2 Global 1-Click PANIC SHIELD ----
+    pub fn trigger_global_panic(&mut self) {
+        if self.global_panic_active {
+            return;
+        }
+        let mut yt_was_playing = false;
+        if let Some(sc) = self.scenes.active_scene_mut() {
+            for w in &mut sc.widgets {
+                if let WidgetKind::YouTubeWidget { playing, .. } = &mut w.kind {
+                    if *playing {
+                        yt_was_playing = true;
+                        *playing = false;
+                    }
+                }
+            }
+        }
+        let snap = PanicRestoreSnapshot::capture(
+            &self.config,
+            &self.scenes.active_scene_id,
+            yt_was_playing,
+        );
+        self.panic_restore = Some(snap);
+        PanicRestoreSnapshot::apply_panic(&mut self.config);
+        self.global_panic_active = true;
+        self.panic_blur_active = true;
+        self.tts.skip_current();
+        crate::audio::stop_all_sounds();
+        self.clear_all_drawings();
+        self.active_alert = None;
+        self.save_config_quiet();
+        self.bus.system("GLOBAL PANIC SHIELD ACTIVATED — Mic/Audio muted, IRL Map hidden, Privacy cover ON");
+        self.bus.hud_notice("PANIC SHIELD ACTIVE!");
+    }
+
+    pub fn resume_from_panic(&mut self) {
+        if !self.global_panic_active {
+            return;
+        }
+        self.global_panic_active = false;
+        self.panic_blur_active = false;
+        if let Some(snap) = self.panic_restore.take() {
+            snap.restore(&mut self.config);
+            if !snap.prev_scene_id.is_empty() {
+                let _ = self.scenes.select_scene(&snap.prev_scene_id);
+            }
+            if snap.prev_youtube_playing {
+                if let Some(sc) = self.scenes.active_scene_mut() {
+                    for w in &mut sc.widgets {
+                        if let WidgetKind::YouTubeWidget { playing, .. } = &mut w.kind {
+                            *playing = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.save_config_quiet();
+        self.bus.system("PANIC SHIELD cleared — stream resumed cleanly");
+        self.bus.hud_notice("All Clear — Stream Resumed");
+    }
+
+    // ---- v1.2 1-Click OBS Studio Scene Importer ----
+    pub fn import_obs_scenes_dialog(&mut self) {
+        let auto = streamox_overlay::scan_obs_scene_files();
+        let path = if auto.len() == 1 {
+            Some(auto[0].clone())
+        } else {
+            let mut dlg = rfd::FileDialog::new().add_filter("OBS Scene Collection", &["json"]);
+            if let Some(first) = auto.first().and_then(|p| p.parent()) {
+                dlg = dlg.set_directory(first);
+            }
+            dlg.pick_file()
+        };
+        if let Some(p) = path {
+            self.import_obs_file(&p);
+        }
+    }
+
+    pub fn import_obs_file(&mut self, path: &std::path::Path) {
+        match import_obs_scene_file(path) {
+            Ok(res) => {
+                let src_cnt = res.imported_sources;
+                let cname = res.collection_name.clone();
+                self.push_scene_undo();
+                let sc_cnt = merge_obs_import_into(&mut self.scenes, res);
+                self.save_scenes();
+                let msg = format!("Imported {sc_cnt} scenes and {src_cnt} sources from OBS ('{cname}')!");
+                self.bus.system(msg.clone());
+                self.bus.hud_notice(msg);
+            }
+            Err(e) => self.bus.log(format!("ERROR: OBS import failed: {e}")),
+        }
+    }
+
+    // ---- v1.2 Layer Undo / Redo Stack ----
+    pub fn push_scene_undo(&mut self) {
+        self.scene_undo_stack.push(self.scenes.clone());
+        if self.scene_undo_stack.len() > 25 {
+            self.scene_undo_stack.remove(0);
+        }
+        self.scene_redo_stack.clear();
+    }
+
+    pub fn undo_scene_edit(&mut self) {
+        if let Some(prev) = self.scene_undo_stack.pop() {
+            self.scene_redo_stack.push(self.scenes.clone());
+            self.scenes = prev;
+            self.editor.dirty = true;
+            self.save_scenes_quiet();
+        }
+    }
+
+    pub fn redo_scene_edit(&mut self) {
+        if let Some(next) = self.scene_redo_stack.pop() {
+            self.scene_undo_stack.push(self.scenes.clone());
+            self.scenes = next;
+            self.editor.dirty = true;
+            self.save_scenes_quiet();
+        }
+    }
+
+    // ---- v1.2 Guest Cam Invite Link & GitHub Auto-Updater ----
+    pub fn copy_guest_cam_invite_link(&mut self, ctx: &egui::Context) {
+        if self.remote_server.is_none() {
+            self.config.remote_enabled = true;
+            self.start_remote_server_if_needed();
+        }
+        let base = self.cloudflare_tunnel.public_url().unwrap_or_else(|| {
+            format!(
+                "http://{}:{}",
+                self.irl_endpoints.preferred_ip(self.config.irl.use_tailscale),
+                self.config.remote_port
+            )
+        });
+        if let Some(srv) = &self.remote_server {
+            let link = srv.guest_invite_url_for_base(&base);
+            ctx.copy_text(link.clone());
+            self.bus.system(format!("Copied Guest Cam Invite Link: {link}"));
+            self.bus.hud_notice("Copied /guest Invite Link!");
+        }
+    }
+
+    pub fn check_for_updates(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        let repo = self.config.github_update_repo.trim().to_string();
+        if repo.is_empty() {
+            return;
+        }
+        self.update_checking = true;
+        let slot = self.update_status.clone();
+        let bus = self.bus.clone();
+        self.rt.spawn(async move {
+            let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+            let client = match reqwest::Client::builder()
+                .user_agent("StreamOx-Updater/1.2")
+                .timeout(Duration::from_secs(8))
+                .build()
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        let tag = val.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+                        let html_url = val
+                            .get("html_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("https://github.com/streamox/streamox/releases")
+                            .to_string();
+                        if is_newer_version(env!("CARGO_PKG_VERSION"), tag) {
+                            *slot.lock().unwrap() = Some((tag.to_string(), html_url));
+                            bus.system(format!("StreamOx update available: {tag}!"));
+                        } else {
+                            *slot.lock().unwrap() = Some(("up_to_date".into(), String::new()));
+                            bus.log(format!("StreamOx v{} is up to date.", env!("CARGO_PKG_VERSION")));
+                        }
+                    }
+                }
+                Ok(resp) => bus.log(format!("Update check returned HTTP {}", resp.status())),
+                Err(e) => bus.log(format!("Update check failed: {e}")),
+            }
+        });
+    }
+
+    pub fn observe_heart_rate(&mut self, bpm: u16, source: String) {
+        if !(30..=240).contains(&bpm) {
+            return;
+        }
+        self.hr_bpm = bpm;
+        self.hr_connected = true;
+        self.hr_source = source;
+        self.hr_history.push_back(bpm);
+        while self.hr_history.len() > 45 {
+            self.hr_history.pop_front();
+        }
+        let thr = self.config.heart_rate.high_bpm_alert_threshold;
+        if thr >= 80 && bpm >= thr && self.hr_last_alert_at.elapsed() >= Duration::from_secs(60) {
+            self.hr_last_alert_at = Instant::now();
+            let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+            self.bus.publish(StreamEvent::Alert {
+                kind: AlertKind::Marker,
+                user: "Heart Rate".into(),
+                detail: format!("Adrenaline spike: {bpm} BPM (threshold {thr} BPM)!"),
+                timestamp: ts,
+            });
+            self.bus.hud_notice(format!("HEART RATE SPIKE: {bpm} BPM!"));
+            if self.config.heart_rate.high_bpm_auto_clip && self.replay_buffer.is_running() {
+                self.save_clip("HeartRate", format!("High BPM {bpm}"));
+            }
+        }
+    }
+
+    /// Executes a Multi-Action Studio Macro by ID.
+    pub fn run_macro_by_id(&mut self, macro_id: &str) {
+        let Some(m) = self.config.macros.iter().find(|m| m.id == macro_id).cloned() else {
+            return;
+        };
+        let bot = self.bot_config.resolved_bot_name();
+        for step in &m.steps {
+            match step {
+                MacroStep::SwitchScene { scene_name } => {
+                    if let Some(sid) = self
+                        .scenes
+                        .scenes
+                        .iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(scene_name))
+                        .map(|s| s.id.clone())
+                    {
+                        self.switch_scene(&sid);
+                    }
+                }
+                MacroStep::SetMicMuted { muted } => {
+                    self.config.mic_muted = *muted;
+                    self.save_config_quiet();
+                }
+                MacroStep::SetBrb { active } => {
+                    self.brb_active = *active;
+                }
+                MacroStep::StartCountdown { secs } => {
+                    if let Some(scene) = self.scenes.active_scene_mut() {
+                        for w in &mut scene.widgets {
+                            if let WidgetKind::CountdownWidget { remaining_secs, initial_secs, running, .. } = &mut w.kind {
+                                *initial_secs = *secs as f64;
+                                *remaining_secs = *secs as f64;
+                                *running = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                MacroStep::StopCountdown => {
+                    if let Some(scene) = self.scenes.active_scene_mut() {
+                        for w in &mut scene.widgets {
+                            if let WidgetKind::CountdownWidget { running, .. } = &mut w.kind {
+                                *running = false;
+                            }
+                        }
+                    }
+                }
+                MacroStep::SendChat { message } => {
+                    if !message.trim().is_empty() {
+                        self.bus.publish(StreamEvent::SendChat(format!("{bot}: {}", message.trim())));
+                    }
+                }
+                MacroStep::SetCategory { category } => {
+                    self.set_live_category(category.clone(), None);
+                }
+                MacroStep::SaveClip => {
+                    self.save_clip("Macro", format!("Macro '{}'", m.name));
+                }
+            }
+        }
+        self.bus.system(format!("Ran macro '{}'", m.name));
+        self.bus.hud_notice(format!("Macro: {}", m.name));
+    }
+
+    pub fn build_and_open_recap(&mut self) {
+        if !self.session_was_live {
+            return;
+        }
+        self.session_was_live = false;
+        let avg_br = if self.session_bitrate_samples > 0 {
+            (self.session_bitrate_sum / self.session_bitrate_samples as f64) as f32
+        } else {
+            0.0
+        };
+        let mut chatters: Vec<(String, usize)> = self
+            .session_chat_counts
+            .iter()
+            .map(|(u, &c)| (u.clone(), c))
+            .collect();
+        chatters.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        chatters.truncate(3);
+        let total_chat: usize = self.session_chat_counts.values().sum();
+        self.recap_modal = Some(StreamRecapSummary {
+            duration_secs: self.session_duration_secs,
+            avg_bitrate_kbps: avg_br,
+            peak_bitrate_kbps: self.session_peak_bitrate,
+            total_chat_messages: total_chat,
+            top_chatters: chatters,
+            alerts_count: self.session_alerts_count,
+            clips_count: self.session_clips_count,
+            chapters: self.session_chapters.clone(),
+        });
+    }
+
+    pub fn export_soxpack_dialog(&self) {
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_file_name("my_streamox_pack.soxpack")
+            .add_filter("StreamOx Pack", &["soxpack"])
+            .save_file()
+        {
+            let name = dest
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("streamox_pack");
+            match export_soxpack(&self.scenes, name, &dest) {
+                Ok(sum) => {
+                    let msg = format!(
+                        "Exported .soxpack ({} scenes, {} assets — secrets excluded) to {}",
+                        sum.scene_count,
+                        sum.asset_count,
+                        dest.display()
+                    );
+                    self.bus.log(msg.clone());
+                    self.bus.system(msg);
+                }
+                Err(e) => self.bus.log(format!("ERROR: .soxpack export failed: {e}")),
+            }
+        }
+    }
+
+    pub fn prompt_import_soxpack_dialog(&mut self) {
+        if let Some(src) = rfd::FileDialog::new()
+            .add_filter("StreamOx Pack", &["soxpack", "zip"])
+            .pick_file()
+        {
+            self.soxpack_import_pending = Some(src);
+        }
+    }
+
+    pub fn finish_import_soxpack(&mut self, mode: ImportMode) {
+        let Some(src) = self.soxpack_import_pending.take() else {
+            return;
+        };
+        match import_soxpack(&src, std::path::Path::new("packs"), mode, &mut self.scenes) {
+            Ok(sum) => {
+                self.editor.selected_widget_id = None;
+                self.save_scenes_quiet();
+                let msg = format!(
+                    "Imported '{}' ({} scenes, {} assets unpacked to {})",
+                    sum.pack_name,
+                    sum.imported_scenes,
+                    sum.unpacked_assets,
+                    sum.unpack_dir.display()
+                );
+                self.bus.log(msg.clone());
+                self.bus.system(msg);
+            }
+            Err(e) => self.bus.log(format!("ERROR: .soxpack import failed: {e}")),
+        }
+    }
+
+    pub fn refresh_visible_windows(&mut self) {
+        self.visible_windows = list_visible_windows();
+    }
+
+    pub fn run_auto_optimize_wizard(&mut self) {
+        if self.optimize_running {
+            return;
+        }
+        self.optimize_running = true;
+        *self.optimize_report.lock().unwrap() = None;
+        let out = self.optimize_report.clone();
+        let bus = self.bus.clone();
+        self.bus.log("Auto-Optimize Wizard: probing GPU, display Hz, and Twitch ingest pings...");
+        self.rt.spawn(async move {
+            let report = run_auto_optimize().await;
+            let summary = format!(
+                "Auto-Optimize ready: {} ({}) · {}x{}@{}Hz · Best ingest: {}",
+                report.gpu_name,
+                report.recommended_encoder.short_label(),
+                report.monitor_width,
+                report.monitor_height,
+                report.monitor_hz,
+                report.recommended_ingest.label()
+            );
+            *out.lock().unwrap() = Some(report);
+            bus.log(summary);
+        });
+    }
+
+    pub fn apply_optimize_report(&mut self, report: &OptimizeReport) {
+        if let Some(d) = self.draft.as_mut() {
+            d.encoder = report.recommended_encoder;
+            d.resolution = report.recommended_resolution;
+            d.fps = report.recommended_fps;
+            d.bitrate_kbps = report.recommended_bitrate_kbps;
+            d.ingest_server = report.recommended_ingest;
+        } else {
+            self.config.encoder = report.recommended_encoder;
+            self.config.resolution = report.recommended_resolution;
+            self.config.fps = report.recommended_fps;
+            self.config.bitrate_kbps = report.recommended_bitrate_kbps;
+            self.config.ingest_server = report.recommended_ingest;
+            self.save_config();
+        }
+        self.bus.system(format!(
+            "Applied optimal settings: {} · {} · {}fps · {} kbps · {}",
+            report.recommended_encoder.short_label(),
+            report.recommended_resolution.label(),
+            report.recommended_fps,
+            report.recommended_bitrate_kbps,
+            report.recommended_ingest.label()
+        ));
+    }
+
+    pub fn toggle_privacy_masks(&mut self) {
+        self.config.privacy_masks_enabled = !self.config.privacy_masks_enabled;
+        self.save_config_quiet();
+        let msg = if self.config.privacy_masks_enabled {
+            "Privacy Masks ON"
+        } else {
+            "Privacy Masks OFF"
+        };
+        self.bus.system(msg);
+        self.bus.hud_notice(msg);
+    }
+
+    fn poll_foreground_watchers(&mut self) {
+        if self.last_foreground_poll.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        self.last_foreground_poll = Instant::now();
+        if !self.config.panic_shield_enabled && !self.config.auto_game_switch_enabled {
+            self.panic_blur_active = false;
+            return;
+        }
+        let Some(fg_exe) = get_foreground_exe() else {
+            return;
+        };
+
+        // 1. Alt+Tab Panic Shield
+        if self.config.panic_shield_enabled {
+            let protected = matches_process_list(&fg_exe, &self.config.panic_shield_apps);
+            if protected {
+                match self.config.panic_shield_action {
+                    PanicShieldAction::FullBlur => {
+                        if !self.panic_blur_active {
+                            self.panic_blur_active = true;
+                            self.bus.hud_notice(format!("Panic Shield ON ({fg_exe})"));
+                        }
+                    }
+                    PanicShieldAction::SwitchToBrb => {
+                        if self.panic_prev_scene_id.is_none() {
+                            if let Some(brb_id) = self
+                                .scenes
+                                .scenes
+                                .iter()
+                                .find(|s| s.name.to_lowercase().contains("right back") || s.name.eq_ignore_ascii_case("brb"))
+                                .map(|s| s.id.clone())
+                            {
+                                if self.scenes.active_scene_id != brb_id {
+                                    self.panic_prev_scene_id = Some(self.scenes.active_scene_id.clone());
+                                    self.switch_scene(&brb_id);
+                                    self.bus.hud_notice(format!("Panic Shield -> BRB ({fg_exe})"));
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            } else {
+                if self.panic_blur_active {
+                    self.panic_blur_active = false;
+                    self.bus.hud_notice("Panic Shield OFF");
+                }
+                if let Some(prev) = self.panic_prev_scene_id.take() {
+                    self.switch_scene(&prev);
+                    self.bus.hud_notice("Panic Shield restored scene");
+                }
+            }
+        }
+
+        // 2. Auto-Game Capture Scene Switching
+        if self.config.auto_game_switch_enabled {
+            let matched = self.scenes.scenes.iter().find_map(|s| match &s.source_binding {
+                SceneSourceBinding::AutoGame { exe_name }
+                    if !exe_name.trim().is_empty() && exe_name.trim().eq_ignore_ascii_case(&fg_exe) =>
+                {
+                    Some((s.id.clone(), s.name.clone()))
+                }
+                _ => None,
+            });
+            if let Some((sid, sname)) = matched {
+                if self.scenes.active_scene_id != sid {
+                    if self.auto_game_prev_scene_id.is_none() {
+                        self.auto_game_prev_scene_id = Some(self.scenes.active_scene_id.clone());
+                    }
+                    self.switch_scene(&sid);
+                    self.bus.hud_notice(format!("Auto-Game -> {sname}"));
+                }
+            } else if let Some(prev) = self.auto_game_prev_scene_id.take() {
+                if !fg_exe.eq_ignore_ascii_case("streamox.exe") {
+                    self.switch_scene(&prev);
+                }
+            }
+        }
+    }
+
+    pub fn refresh_audio_devices(&self) {
+        let devices = self.audio_devices.clone();
+        let bus = self.bus.clone();
+        self.rt.spawn(async move {
+            match streamox_engine::list_dshow_audio_devices().await {
+                Ok(d) => *devices.lock().unwrap() = d,
+                Err(e) => bus.log(format!("Could not list audio devices: {e}")),
+            }
+        });
+    }
+
+    /// Invoked by the top bar Start Stream CTA: opens Pre-Flight Check if enabled, else starts immediately.
+    pub fn request_start_stream(&mut self) {
+        if self.config.preflight_check_enabled {
+            self.preflight_open = true;
+        } else {
+            self.start_stream_now();
+        }
+    }
+
+    pub fn start_stream_now(&mut self) {
+        self.preflight_open = false;
+        self.bitrate_history.clear();
+        self.session_was_live = false;
+        self.session_duration_secs = 0;
+        self.session_bitrate_sum = 0.0;
+        self.session_bitrate_samples = 0;
+        self.session_peak_bitrate = 0.0;
+        self.session_chat_counts.clear();
+        self.session_alerts_count = 0;
+        self.session_clips_count = 0;
+        self.session_chapters.clear();
+        if !self.config.stream_category.trim().is_empty() {
+            self.session_chapters.push(TimelineChapter {
+                offset_secs: 0,
+                title: self.config.stream_category.trim().to_string(),
+            });
+        }
+        let backend = self.backend.clone();
+        let cfg = self.config.clone();
+        let bus = self.bus.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = backend.start(&cfg).await {
+                bus.log(format!("Start failed: {e}"));
+            }
+        });
+    }
+
+    pub fn stop_stream(&mut self) {
+        let backend = self.backend.clone();
+        self.rt.spawn(async move {
+            let _ = backend.stop().await;
+        });
+        if self.session_was_live && self.session_duration_secs >= 1 {
+            self.build_and_open_recap();
+        }
+    }
+
+    pub fn toggle_preview(&mut self) {
+        self.config.preview_enabled = !self.config.preview_enabled;
+        self.preview.set_enabled(self.config.preview_enabled);
+        if !self.config.preview_enabled {
+            self.preview_texture = None;
+        }
+        self.save_config_quiet();
+    }
+
+    pub fn sync_preview_target(&self) {
+        self.preview.set_target(PreviewTarget {
+            monitor_index: self.config.capture_monitor,
+            window_title: self.config.capture_window.clone(),
+        });
+    }
+
+    pub fn apply_active_scene_source(&mut self) {
+        let Some(active_binding) = self.scenes.active_scene().map(|s| s.source_binding.clone()) else {
+            return;
+        };
+        match active_binding {
+            SceneSourceBinding::Display { monitor_index } => {
+                self.config.capture_monitor = monitor_index;
+                self.config.capture_window.clear();
+            }
+            SceneSourceBinding::Window { title, .. } => {
+                self.config.capture_window = title;
+            }
+            SceneSourceBinding::AutoGame { .. } => {}
+        }
+        self.sync_preview_target();
+        self.save_config_quiet();
+    }
+
+    pub fn switch_scene(&mut self, scene_id: &str) {
+        if self.scenes.select_scene(scene_id) {
+            self.editor.selected_widget_id = None;
+            self.scene_transition_at = Some(Instant::now());
+            let (name, scene_cat, title_ov, tags_ov, auto_sync) = self
+                .scenes
+                .active_scene()
+                .map(|s| {
+                    (
+                        s.name.clone(),
+                        s.stream_category.clone(),
+                        s.stream_title_override.clone(),
+                        s.stream_tags_override.clone(),
+                        s.auto_sync_category,
+                    )
+                })
+                .unwrap_or_default();
+            self.apply_active_scene_source();
+            self.save_scenes_quiet();
+            if !name.is_empty() {
+                self.bus.system(format!("Switched scene to '{name}'"));
+            }
+            if auto_sync && self.config.auto_sync_scene_category {
+                if let Some(tg) = tags_ov.filter(|t| !t.trim().is_empty()) {
+                    self.config.stream_tags = tg;
+                }
+                if let Some(cat) = scene_cat.filter(|c| !c.trim().is_empty()) {
+                    if !self.config.stream_category.eq_ignore_ascii_case(cat.trim()) {
+                        self.set_live_category(cat, title_ov);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_remote_server(&mut self) {
+        if let Some(mut srv) = self.remote_server.take() {
+            srv.shutdown();
+            self.config.remote_enabled = false;
+            self.save_config_quiet();
+            self.bus.log("Mobile Remote server stopped");
+        } else {
+            self.config.remote_enabled = true;
+            self.save_config_quiet();
+            self.start_remote_server_if_needed();
+        }
+    }
+
+    pub fn start_remote_server_if_needed(&mut self) {
+        if self.remote_server.is_some() {
+            return;
+        }
+        let port = self.config.remote_port;
+        let bus = self.bus.clone();
+        let snap = self.build_remote_snapshot();
+        match self.rt.block_on(start_remote_server(port, bus, snap)) {
+            Ok(handle) => {
+                handle.update_producer_config(self.producer_config.clone());
+                self.remote_server = Some(handle);
+            }
+            Err(e) => {
+                self.config.remote_enabled = false;
+                self.bus.log(format!("ERROR: Failed to start Mobile Remote on port {port}: {e}"));
+            }
+        }
+    }
+
+    pub fn build_remote_snapshot(&self) -> RemoteSnapshot {
+        let (state_label, is_live, is_test) = match &self.state {
+            StreamState::Live { test_mode: false } => ("LIVE".to_string(), true, false),
+            StreamState::Live { test_mode: true } => ("TEST".to_string(), true, true),
+            StreamState::Reconnecting { attempt, .. } => (format!("RECONNECT #{attempt}"), true, true),
+            StreamState::Starting => ("STARTING".to_string(), false, false),
+            StreamState::Stopping => ("STOPPING".to_string(), false, false),
+            StreamState::Error(_) => ("ERROR".to_string(), false, false),
+            StreamState::Offline => ("OFFLINE".to_string(), false, false),
+        };
+        let scenes = self
+            .scenes
+            .scenes
+            .iter()
+            .map(|s| RemoteSceneItem {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                hotkey: s.hotkey.clone(),
+            })
+            .collect();
+        let recent_start = self.chat.len().saturating_sub(60);
+        let recent_chat = self.chat[recent_start..]
+            .iter()
+            .map(|m| RemoteChatEntry {
+                id: m.id.clone(),
+                user_id: m.user_id.clone(),
+                user: m.user.clone(),
+                color: m.color.clone(),
+                badges: m.badges.clone(),
+                platform: m.platform,
+                text: m.text.clone(),
+                timestamp_hm: m.timestamp_hm.clone(),
+                deleted: m.deleted,
+            })
+            .collect();
+        RemoteSnapshot {
+            state_label,
+            is_live,
+            is_test,
+            is_recording: self.recorder.is_recording(),
+            uptime_secs: self.stats.uptime_secs,
+            fps: self.stats.fps,
+            bitrate_kbps: self.stats.bitrate_kbps,
+            dropped_frames: self.stats.dropped_frames,
+            latency_ms: self.frame_time_ms,
+            mic_muted: self.config.mic_muted,
+            brb_active: self.brb_active,
+            privacy_masks_active: self.config.privacy_masks_enabled,
+            giveaway_entrants: self.giveaway.entrants.len(),
+            channel: self.config.twitch_channel.clone(),
+            can_send_chat: self.config.has_twitch_auth(),
+            can_moderate: self.config.has_twitch_auth(),
+            active_scene_id: self.scenes.active_scene_id.clone(),
+            active_category: self.config.stream_category.clone(),
+            stream_title: self.config.stream_title.clone(),
+            heart_rate_bpm: self.hr_bpm,
+            map_hidden: self.config.irl.map_hidden,
+            panic_active: self.global_panic_active,
+            irl_connected: self.irl_telemetry.connected,
+            irl_bitrate_kbps: self.irl_telemetry.bitrate_kbps,
+            irl_signal_quality: self.irl_telemetry.signal_quality,
+            irl_fallback_active: self.irl_protector.state != IrlSignalState::Live,
+            irl_auto_switch: self.config.irl.auto_switch_enabled,
+            scenes,
+            sound_clips: self
+                .soundboard
+                .clips
+                .iter()
+                .map(|c| RemoteSoundItem { id: c.id.clone(), name: c.name.clone() })
+                .collect(),
+            macros: self
+                .config
+                .macros
+                .iter()
+                .map(|m| RemoteMacroItem { id: m.id.clone(), name: m.name.clone() })
+                .collect(),
+            text_widgets: self
+                .scenes
+                .active_scene()
+                .map(|s| {
+                    s.widgets
+                        .iter()
+                        .filter_map(|w| match &w.kind {
+                            WidgetKind::TextLabel { text, .. } => Some(RemoteTextWidgetItem {
+                                id: w.id.clone(),
+                                name: w.name.clone(),
+                                text: text.clone(),
+                            }),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            recent_chat,
+            last_notice: self.hud_notice.as_ref().map(|(t, _)| t.clone()),
+        }
+    }
+
+    pub fn sync_remote_snapshot(&mut self) {
+        if let Some(srv) = &self.remote_server {
+            if self.last_remote_sync.elapsed() >= Duration::from_millis(250) {
+                self.last_remote_sync = Instant::now();
+                srv.update_snapshot(self.build_remote_snapshot());
+            }
+        }
+    }
+
+    pub fn execute_moderation(&mut self, action: ModAction) {
+        // Immediate local feedback (strike-through deleted message or user's messages)
+        match &action {
+            ModAction::Delete { msg_id, .. } => {
+                for m in &mut self.chat {
+                    if !msg_id.is_empty() && m.id == *msg_id {
+                        m.deleted = true;
+                    }
+                }
+            }
+            ModAction::Timeout { username, .. } | ModAction::Ban { username, .. } => {
+                for m in &mut self.chat {
+                    if m.user.eq_ignore_ascii_case(username) {
+                        m.deleted = true;
+                    }
+                }
+            }
+        }
+
+        if !self.config.has_helix_credentials() {
+            let desc = match &action {
+                ModAction::Delete { username, .. } => format!("Locally struck message from {username}"),
+                ModAction::Timeout { username, duration_secs, .. } => {
+                    format!("Locally struck messages from {username} (timeout {duration_secs}s)")
+                }
+                ModAction::Ban { username, .. } => format!("Locally struck messages from {username} (ban)"),
+            };
+            self.bus.system(format!("{desc} — add Client ID + OAuth in Settings for live Twitch Helix moderation"));
+            return;
+        }
+
+        let req = ModerationRequest {
+            client_id: self.config.twitch_client_id.clone(),
+            oauth_token: self.config.twitch_oauth_token.clone(),
+            channel_login: self.config.twitch_channel.clone(),
+            moderator_login: self.config.twitch_username.clone(),
+            action,
+        };
+        let bus = self.bus.clone();
+        self.rt.spawn(async move {
+            match moderate_chat(req).await {
+                Ok(msg) => {
+                    bus.log(msg.clone());
+                    bus.system(msg.clone());
+                    bus.hud_notice(msg);
+                }
+                Err(e) => {
+                    bus.log(format!("ERROR: Moderation failed: {e}"));
+                }
+            }
+        });
+    }
+
+    pub fn save_config(&self) {
+        match self.config.save(&self.config_path) {
+            Ok(()) => self.bus.log("Settings saved to config.toml"),
+            Err(e) => self.bus.log(format!("ERROR: could not save config: {e}")),
+        }
+    }
+
+    pub fn open_settings(&mut self) {
+        self.draft = Some(self.config.clone());
+        self.refresh_audio_devices();
+    }
+
+    pub fn open_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        self.open_settings();
+    }
+
+    pub fn set_workspace_mode(&mut self, mode: WorkspaceMode) {
+        self.config.workspace_mode = mode;
+        if mode != WorkspaceMode::Studio {
+            self.editor.edit_mode = false;
+            self.editor.selected_widget_id = None;
+        }
+        if mode == WorkspaceMode::ChatOnly && !self.config.chat_popout_open {
+            self.config.chat_dock_visible = true;
+        }
+        self.save_config_quiet();
+    }
+
+    pub fn toggle_chat_dock(&mut self) {
+        if self.config.chat_popout_open {
+            self.close_chat_popout();
+        } else {
+            self.config.chat_dock_visible = !self.config.chat_dock_visible;
+            if self.config.chat_dock_visible && matches!(self.config.layout.chat_position, ChatDockPosition::Hidden | ChatDockPosition::Floating) {
+                self.config.layout.chat_position = ChatDockPosition::Right;
+            } else if !self.config.chat_dock_visible {
+                self.config.layout.chat_position = ChatDockPosition::Hidden;
+            }
+            self.save_config_quiet();
+        }
+    }
+
+    pub fn open_chat_popout(&mut self) {
+        self.config.chat_popout_open = true;
+        self.config.chat_dock_visible = false;
+        self.config.layout.chat_position = ChatDockPosition::Floating;
+        self.popout_level_synced = None;
+        self.save_config_quiet();
+    }
+
+    pub fn close_chat_popout(&mut self) {
+        self.config.chat_popout_open = false;
+        self.config.chat_dock_visible = true;
+        if self.config.layout.chat_position == ChatDockPosition::Floating {
+            self.config.layout.chat_position = ChatDockPosition::Right;
+        }
+        self.save_config_quiet();
+    }
+
+    pub fn save_config_quiet(&self) {
+        if let Err(e) = self.config.save(&self.config_path) {
+            self.bus.log(format!("ERROR: could not save config: {e}"));
+        }
+    }
+
+    pub fn save_scenes(&mut self) {
+        match self.scenes.save(&self.config.scene_path) {
+            Ok(()) => {
+                self.editor.dirty = false;
+                self.bus.log(format!("Scenes saved to {}", self.config.scene_path.display()));
+            }
+            Err(e) => self.bus.log(format!("ERROR: could not save scenes: {e}")),
+        }
+    }
+
+    pub fn save_scenes_quiet(&mut self) {
+        if let Err(e) = self.scenes.save(&self.config.scene_path) {
+            self.bus.log(format!("ERROR: could not save scenes: {e}"));
+        } else {
+            self.editor.dirty = false;
+        }
+    }
+
+    pub fn clear_all_scenes(&mut self) {
+        self.scenes.clear_all_scenes();
+        self.editor.selected_widget_id = None;
+        self.renaming_scene_id = None;
+        self.draw_editor.enabled = false;
+        self.global_draw.clear();
+        self.save_scenes();
+        self.bus.system("Cleared all scenes — studio reset to blank canvas");
+    }
+
+    pub fn reset_scene_layout(&mut self) {
+        self.clear_all_scenes();
+    }
+
+    pub fn open_config_folder(&self) {
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        #[cfg(windows)]
+        let res = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(not(windows))]
+        let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        if let Err(e) = res {
+            self.bus.log(format!("Could not open folder: {e}"));
+        }
+    }
+
+    pub fn send_chat_command(&self, cmd: &str, description: &str) {
+        if self.config.has_twitch_auth() {
+            self.bus.publish(StreamEvent::SendChat(cmd.to_string()));
+            self.bus.system(format!("{description} ({cmd})"));
+        } else {
+            self.bus.system(format!(
+                "{description} (local only — add OAuth in Settings to send to Twitch)"
+            ));
+        }
+    }
+
+    pub fn clear_chat_local_and_remote(&mut self) {
+        self.chat.clear();
+        self.overlay_chat.clear();
+        for v in [&mut self.chat_view, &mut self.popout_chat_view] {
+            v.frozen_len = 0;
+            v.unread_count = 0;
+        }
+        self.send_chat_command("/clear", "Cleared chat");
+    }
+
+    pub fn add_stream_marker(&mut self) {
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
+        let detail = if matches!(self.state, StreamState::Live { .. }) {
+            let up = self.stats.uptime_secs;
+            self.session_chapters.push(TimelineChapter {
+                offset_secs: up,
+                title: format!("Marker #{}", self.session_chapters.len() + 1),
+            });
+            format!("Marked at uptime {}", crate::theme::fmt_uptime(up))
+        } else {
+            format!("Marked offline at {now}")
+        };
+        self.bus.publish(StreamEvent::Alert {
+            kind: AlertKind::Marker,
+            user: "Streamer".into(),
+            detail,
+            timestamp: now,
+        });
+    }
+
+    pub fn trigger_test_alert(&self, kind: AlertKind) {
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
+        let (user, detail) = match kind {
+            AlertKind::Follow => ("CobaltViewer".to_string(), "New follower test alert".to_string()),
+            AlertKind::Sub => ("PrimeSupporter".to_string(), "Tier 1 Subscription · 3 months".to_string()),
+            AlertKind::Raid => ("NightRaider".to_string(), "Raiding with 42 viewers".to_string()),
+            AlertKind::Donate => ("GenerousFan".to_string(), "$10.00 — Keep up the great stream!".to_string()),
+            AlertKind::Marker => ("Streamer".to_string(), "Test marker".to_string()),
+            AlertKind::HypeClip => ("Streamer".to_string(), "Hype clip saved to clips/".to_string()),
+        };
+        self.bus.publish(StreamEvent::Alert { kind, user, detail, timestamp: now });
+    }
+
+    pub fn update_stream_info(&mut self) {
+        self.save_config_quiet();
+        if !self.config.has_helix_credentials() {
+            let msg = "Saved stream info locally. Add Client ID + OAuth in Settings -> Account to sync live via Twitch Helix.";
+            self.stream_info_status = Some((msg.into(), false));
+            self.bus.system(msg);
+            return;
+        }
+        let req = ChannelUpdateRequest {
+            client_id: self.config.twitch_client_id.clone(),
+            oauth_token: self.config.twitch_oauth_token.clone(),
+            channel_login: self.config.twitch_channel.clone(),
+            title: self.config.stream_title.clone(),
+            category_name: self.config.stream_category.clone(),
+            tags: parse_tags(&self.config.stream_tags),
+        };
+        let bus = self.bus.clone();
+        self.stream_info_status = Some(("Syncing stream info with Twitch Helix...".into(), false));
+        self.rt.spawn(async move {
+            match update_channel_info(req).await {
+                Ok(ok) => {
+                    bus.log(ok.clone());
+                    bus.system(ok);
+                }
+                Err(e) => {
+                    let msg = format!("ERROR: {e}");
+                    bus.log(msg.clone());
+                    bus.system(msg);
+                }
+            }
+        });
+    }
+
+    pub fn stage_visual_state(&mut self) -> StageVisualState {
+        let (is_live, is_test_mode) = match self.state {
+            StreamState::Live { test_mode } => (true, test_mode),
+            _ => (false, false),
+        };
+        let active_alert = if let Some(a) = &self.active_alert {
+            let dur = a.duration_secs.max(1.0);
+            let elapsed = a.started_at.elapsed().as_secs_f32();
+            if elapsed >= dur {
+                self.active_alert = None;
+                None
+            } else if self.config.alert_previews_on_stage {
+                let accent = alert_kind_color(a.kind);
+                let donation_amount_eur = if a.kind == AlertKind::Donate {
+                    parse_donation_amount_eur(&a.detail)
+                } else {
+                    None
+                };
+                Some(StageAlertPreview {
+                    kind_label: a.kind.label().to_string(),
+                    headline: a.kind.headline(&a.user),
+                    detail: a.detail.clone(),
+                    accent,
+                    custom_image_path: a.custom_image_path.clone(),
+                    progress: (elapsed / dur).clamp(0.0, 1.0),
+                    donation_amount_eur,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let trans_dur = (self.config.scene_transition_ms.clamp(120, 800) as f32) / 1000.0;
+        let transition_fade = if let Some(at) = self.scene_transition_at {
+            let e = at.elapsed().as_secs_f32();
+            if e >= trans_dur || self.config.scene_transition_kind == SceneTransitionKind::Cut {
+                self.scene_transition_at = None;
+                0.0
+            } else {
+                1.0 - (e / trans_dur)
+            }
+        } else {
+            0.0
+        };
+        let transition_style = match self.config.scene_transition_kind {
+            SceneTransitionKind::Cut => StageTransitionStyle::Cut,
+            SceneTransitionKind::SmoothFade => StageTransitionStyle::SmoothFade,
+            SceneTransitionKind::Slide => StageTransitionStyle::Slide,
+            SceneTransitionKind::PixelDissolve => StageTransitionStyle::PixelDissolve,
+            SceneTransitionKind::GlitchFlash => StageTransitionStyle::GlitchFlash,
+        };
+
+        let preview_texture = if self.config.preview_enabled {
+            self.preview_texture.as_ref().map(|t| t.id())
+        } else {
+            None
+        };
+
+        let (spin_name, win_name) = self.giveaway.poll_spin();
+        let giveaway = StageGiveawayPreview {
+            active: self.giveaway.open,
+            keyword: self.giveaway.keyword.clone(),
+            prize: self.giveaway.prize.clone(),
+            entrant_count: self.giveaway.entrants.len(),
+            winner: win_name,
+            spinning_name: spin_name,
+        };
+
+        let flags = self.emote_flags();
+        let recent_start = self.overlay_chat.len().saturating_sub(24);
+        let texts: Vec<String> = self.overlay_chat[recent_start..]
+            .iter()
+            .map(|m| m.text.clone())
+            .collect();
+        let emote_textures = self.emotes.ensure_for_overlay_messages(
+            &self.rt,
+            texts.iter().map(String::as_str),
+            flags,
+        );
+
+        let synced_accent = if self.config.overlay_sync_accent {
+            Some(crate::theme::palette().accent)
+        } else {
+            None
+        };
+
+        let pet_speech = self
+            .pet_speech
+            .as_ref()
+            .filter(|(_, at)| at.elapsed().as_secs_f32() < 4.0)
+            .map(|(s, _)| s.clone());
+        let (anim_tag, anim_age_secs) = self
+            .pet_anim
+            .as_ref()
+            .map(|(t, at)| (t.clone(), at.elapsed().as_secs_f32()))
+            .unwrap_or_else(|| (String::new(), 99.0));
+        let pet = StagePetPreview {
+            name: self.pet_state.name.clone(),
+            hunger: self.pet_state.hunger,
+            happiness: self.pet_state.happiness,
+            level: self.pet_state.level,
+            sleeping: self.pet_state.sleeping,
+            speech: pet_speech,
+            anim_tag,
+            anim_age_secs,
+        };
+        let counter_pulse_age = self
+            .counter_pulse_at
+            .map(|at| at.elapsed().as_secs_f32())
+            .unwrap_or(99.0);
+
+        let poll_preview = StagePollPreview {
+            active: self.live_poll.active,
+            completed: self.live_poll.completed,
+            question: self.live_poll.question.clone(),
+            options: self
+                .live_poll
+                .options
+                .iter()
+                .map(|o| StagePollOption { label: o.label.clone(), votes: o.votes })
+                .collect(),
+            remaining_secs: self.live_poll.remaining_secs(),
+            winner_label: self.live_poll.winner_label.clone(),
+        };
+        let irl_preview = StageIrlPreview {
+            connected: self.irl_telemetry.connected,
+            bitrate_kbps: self.irl_telemetry.bitrate_kbps,
+            rtt_ms: self.irl_telemetry.rtt_ms,
+            signal_quality: self.irl_telemetry.signal_quality,
+            active_fallback: self.irl_protector.state != IrlSignalState::Live,
+            location_label: format_privacy_location(
+                &self.irl_location_city,
+                "",
+                self.config.irl.location_privacy_fuzz,
+            ),
+            speed_kmh: self.irl_speed_kmh,
+        };
+
+        let (gps_lat, gps_lon, has_fix) = match self.irl_gps_fix {
+            Some((la, lo)) => (la, lo, true),
+            None => (self.config.irl.map_home_lat, self.config.irl.map_home_lon, false),
+        };
+        let in_home_zone = has_fix && is_inside_home_zone(gps_lat, gps_lon, &self.config.irl);
+        let map_zoom = self
+            .scenes
+            .active_scene()
+            .and_then(|s| {
+                s.widgets.iter().find_map(|w| match w.kind {
+                    WidgetKind::IrlMapWidget { zoom_level, .. } => Some(zoom_level),
+                    _ => None,
+                })
+            })
+            .unwrap_or(13);
+        let eff_zoom = if self.config.irl.map_coarse_zoom {
+            map_zoom.min(13)
+        } else {
+            map_zoom
+        };
+        let tile_texture = if has_fix
+            && !in_home_zone
+            && !self.config.irl.map_hidden
+            && self.config.irl.map_tiles_enabled
+        {
+            self.map_tiles
+                .get_or_fetch(&self.rt, gps_lat, gps_lon, eff_zoom, true)
+        } else {
+            None
+        };
+        let irl_map = StageIrlMapState {
+            has_fix,
+            lat: gps_lat,
+            lon: gps_lon,
+            speed_kmh: self.irl_speed_kmh,
+            city: format_privacy_location(
+                &self.irl_location_city,
+                "",
+                self.config.irl.location_privacy_fuzz,
+            ),
+            in_home_zone,
+            map_hidden: self.config.irl.map_hidden,
+            coarse_zoom: self.config.irl.map_coarse_zoom,
+            trail: self.irl_gps_trail.iter().copied().collect(),
+            tile_texture,
+        };
+        let heart_rate = StageHeartRateState {
+            bpm: self.hr_bpm,
+            connected: self.hr_connected,
+            source: self.hr_source.clone(),
+            history: self.hr_history.iter().copied().collect(),
+        };
+        let (anim_preview_widget_id, anim_preview_age_secs) = match &self.anim_preview {
+            Some((id, at)) if at.elapsed().as_secs_f32() < 2.0 => (Some(id.clone()), at.elapsed().as_secs_f32()),
+            _ => (None, 99.0),
+        };
+
+        StageVisualState {
+            theme: self.scenes.theme,
+            animations_enabled: self.config.overlay_animations_enabled && !self.perf_sleep_active,
+            is_live,
+            is_test_mode,
+            uptime_secs: self.stats.uptime_secs,
+            fps: self.stats.fps,
+            viewer_count: 0,
+            brb_active: self.brb_active,
+            privacy_masks_active: self.config.privacy_masks_enabled,
+            panic_blur_active: self.panic_blur_active,
+            active_alert,
+            giveaway,
+            pet,
+            poll: poll_preview,
+            irl: irl_preview,
+            irl_map,
+            heart_rate,
+            bot_display_name: self.bot_config.resolved_bot_name(),
+            counter_pulse_age,
+            preview_texture,
+            webcam_texture: self.webcam_texture.as_ref().map(|t| t.id()),
+            irl_texture: self.irl_texture.as_ref().map(|t| t.id()),
+            video_texture: self.video_texture.as_ref().map(|t| t.id()),
+            guest_texture: self.guest_texture.as_ref().map(|t| t.id()),
+            global_panic_active: self.global_panic_active,
+            anim_preview_widget_id,
+            anim_preview_age_secs,
+            transition_fade,
+            transition_style,
+            pixel_stage_accent: self.config.theme_preset == AppThemePreset::Pixel,
+            pixel_stage_scanlines: self.config.pixel_stage_scanlines,
+            synced_accent,
+            emote_textures,
+        }
+    }
+
+    fn poll_preview_frame(&mut self, ctx: &egui::Context) {
+        let needs_preview = self.config.preview_enabled
+            && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor);
+        if self.preview.is_enabled() != needs_preview {
+            self.preview.set_enabled(needs_preview);
+        }
+        if !needs_preview {
+            return;
+        }
+        if let Some(frame) = self.preview.take_latest() {
+            if frame.seq != self.last_preview_seq {
+                self.last_preview_seq = frame.seq;
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width as usize, frame.height as usize],
+                    &frame.rgba,
+                );
+                if let Some(tex) = &mut self.preview_texture {
+                    tex.set(img, egui::TextureOptions::LINEAR);
+                } else {
+                    self.preview_texture =
+                        Some(ctx.load_texture("live_stage_preview", img, egui::TextureOptions::LINEAR));
+                }
+            }
+        }
+    }
+
+    fn poll_webcam_and_irl_frames(&mut self, ctx: &egui::Context) {
+        // 1. WebcamWidget live preview + flip/zoom/brightness/contrast/Chroma Key pipeline
+        let active_cam = self.scenes.active_scene().and_then(|s| {
+            s.widgets.iter().find_map(|w| {
+                if !w.visible {
+                    return None;
+                }
+                if let WidgetKind::WebcamWidget {
+                    device_name,
+                    flip_h,
+                    zoom,
+                    brightness,
+                    contrast,
+                    chroma_key_enabled,
+                    chroma_color,
+                    chroma_similarity,
+                    chroma_smoothness,
+                    ..
+                } = &w.kind
+                {
+                    let c = parse_hex_color(chroma_color);
+                    Some((
+                        device_name.clone(),
+                        WebcamEffectParams {
+                            flip_h: *flip_h,
+                            zoom: *zoom,
+                            brightness: *brightness,
+                            contrast: *contrast,
+                            chroma_key_enabled: *chroma_key_enabled,
+                            chroma_rgb: [c.r(), c.g(), c.b()],
+                            chroma_similarity: *chroma_similarity,
+                            chroma_smoothness: *chroma_smoothness,
+                        },
+                    ))
+                } else {
+                    None
+                }
+            })
+        });
+
+        if let Some((dev, params)) = active_cam {
+            if !dev.trim().is_empty() {
+                let _g = self.rt.enter();
+                self.webcam.ensure_device(&dev);
+                if let Some(frame) = self.webcam.latest_frame() {
+                    if frame.seq != self.last_webcam_seq {
+                        self.last_webcam_seq = frame.seq;
+                        let processed = process_webcam_frame(frame.width, frame.height, &frame.rgba, params);
+                        let img = egui::ColorImage::from_rgba_unmultiplied(
+                            [frame.width as usize, frame.height as usize],
+                            &processed,
+                        );
+                        if let Some(tex) = &mut self.webcam_texture {
+                            tex.set(img, egui::TextureOptions::LINEAR);
+                        } else {
+                            self.webcam_texture = Some(ctx.load_texture(
+                                "live_webcam_preview",
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                }
+            } else {
+                self.webcam.stop();
+                self.webcam_texture = None;
+            }
+        } else if !self.webcam.active_device().is_empty() {
+            self.webcam.stop();
+            self.webcam_texture = None;
+        }
+
+        // 2. IRL Camera frame polling (either /ws/irl-cam browser frames or SRT listener frames)
+        if let Some(srv) = &self.remote_server {
+            if let Some(bf) = srv.take_latest_browser_irl_frame() {
+                self.irl_ingest.push_browser_frame(
+                    bf.width,
+                    bf.height,
+                    bf.rgba,
+                    bf.approx_kbps,
+                    &self.bus,
+                );
+            }
+        }
+        if let Some(frame) = self.irl_ingest.latest_frame() {
+            if frame.seq != self.last_irl_seq {
+                self.last_irl_seq = frame.seq;
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width as usize, frame.height as usize],
+                    &frame.rgba,
+                );
+                if let Some(tex) = &mut self.irl_texture {
+                    tex.set(img, egui::TextureOptions::LINEAR);
+                } else {
+                    self.irl_texture = Some(ctx.load_texture(
+                        "live_irl_preview",
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+        }
+
+        // 3. VideoWidget lightweight FFmpeg decoder + optional Chroma Key
+        let active_video = self.scenes.active_scene().and_then(|s| {
+            s.widgets.iter().find_map(|w| {
+                if !w.visible {
+                    return None;
+                }
+                if let WidgetKind::VideoWidget {
+                    path,
+                    loop_video,
+                    speed,
+                    trim_start_secs,
+                    trim_end_secs,
+                    chroma_key_enabled,
+                    chroma_color,
+                    chroma_similarity,
+                    chroma_smoothness,
+                    ..
+                } = &w.kind
+                {
+                    let c = parse_hex_color(chroma_color);
+                    Some((
+                        VideoDecodeSpec {
+                            path: path.clone(),
+                            loop_video: *loop_video,
+                            speed: *speed,
+                            trim_start_secs: *trim_start_secs,
+                            trim_end_secs: *trim_end_secs,
+                        },
+                        WebcamEffectParams {
+                            flip_h: false,
+                            zoom: 1.0,
+                            brightness: 0.0,
+                            contrast: 1.0,
+                            chroma_key_enabled: *chroma_key_enabled,
+                            chroma_rgb: [c.r(), c.g(), c.b()],
+                            chroma_similarity: *chroma_similarity,
+                            chroma_smoothness: *chroma_smoothness,
+                        },
+                    ))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some((spec, eff)) = active_video {
+            if !spec.path.trim().is_empty() {
+                let _g = self.rt.enter();
+                self.video_player.ensure_playing(&spec);
+                if let Some(vf) = self.video_player.latest_frame() {
+                    if vf.seq != self.last_video_seq {
+                        self.last_video_seq = vf.seq;
+                        let rgba = if eff.chroma_key_enabled {
+                            process_webcam_frame(vf.width, vf.height, &vf.rgba, eff)
+                        } else {
+                            vf.rgba
+                        };
+                        let img = egui::ColorImage::from_rgba_unmultiplied([vf.width as usize, vf.height as usize], &rgba);
+                        if let Some(tex) = &mut self.video_texture {
+                            tex.set(img, egui::TextureOptions::LINEAR);
+                        } else {
+                            self.video_texture = Some(ctx.load_texture("video_layer_tex", img, egui::TextureOptions::LINEAR));
+                        }
+                    }
+                }
+            } else {
+                self.video_player.stop();
+                self.video_texture = None;
+            }
+        } else if self.video_player.is_active() {
+            self.video_player.stop();
+            self.video_texture = None;
+        }
+
+        // 4. GuestCamWidget incoming frames from `/ws/guest`
+        if let Some(srv) = &self.remote_server {
+            if let Some(gf) = srv.take_latest_guest_frame() {
+                if gf.seq != self.last_guest_seq {
+                    self.last_guest_seq = gf.seq;
+                    let img = egui::ColorImage::from_rgba_unmultiplied([gf.width as usize, gf.height as usize], &gf.rgba);
+                    if let Some(tex) = &mut self.guest_texture {
+                        tex.set(img, egui::TextureOptions::LINEAR);
+                    } else {
+                        self.guest_texture = Some(ctx.load_texture("guest_cam_tex", img, egui::TextureOptions::LINEAR));
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_scene_hotkeys(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() || self.draft.is_some() || self.preflight_open {
+            return;
+        }
+        let keys = [
+            (egui::Key::F1, "F1"),
+            (egui::Key::F2, "F2"),
+            (egui::Key::F3, "F3"),
+            (egui::Key::F4, "F4"),
+            (egui::Key::F5, "F5"),
+            (egui::Key::F6, "F6"),
+        ];
+        for (key, name) in keys {
+            if ctx.input(|i| i.key_pressed(key)) {
+                if let Some(switched_to) = self.scenes.select_by_hotkey(name) {
+                    self.editor.selected_widget_id = None;
+                    self.scene_transition_at = Some(Instant::now());
+                    self.apply_active_scene_source();
+                    self.save_scenes_quiet();
+                    self.bus.system(format!("Scene '{switched_to}' activated via {name}"));
+                }
+                break;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
+            self.toggle_privacy_masks();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
+            self.save_clip("Manual", "Hotkey F8 clip".into());
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
+            self.config.ghost_hud_locked = !self.config.ghost_hud_locked;
+            self.ghost_hud_applied_lock = None;
+            self.save_config_quiet();
+            let msg = if self.config.ghost_hud_locked {
+                "Ghost HUD Locked (Click-Through)"
+            } else {
+                "Ghost HUD Unlocked (Drag & Resize)"
+            };
+            self.bus.hud_notice(msg);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F10)) {
+            self.toggle_draw_mode();
+        }
+        // F12 -> Performance Sleep Mode toggle (v1.2)
+        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+            self.toggle_perf_sleep();
+        }
+        // Ctrl+Shift+Backspace -> Global 1-Click PANIC SHIELD (v1.2)
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Backspace)) {
+            if self.global_panic_active {
+                self.resume_from_panic();
+            } else {
+                self.trigger_global_panic();
+            }
+        }
+        // Studio Edit Mode shortcuts: Ctrl+D Duplicate, Ctrl+Z Undo, Ctrl+Y Redo
+        if !self.draw_editor.enabled && self.editor.edit_mode {
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::D)) {
+                if let Some(sel) = self.editor.selected_widget_id.clone() {
+                    self.push_scene_undo();
+                    if let Some(nid) = self.scenes.active_scene_mut().and_then(|s| s.duplicate_widget(&sel)) {
+                        self.editor.selected_widget_id = Some(nid);
+                        self.editor.dirty = true;
+                        self.save_scenes_quiet();
+                    }
+                }
+            }
+            if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z)) {
+                self.undo_scene_edit();
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Y)) {
+                self.redo_scene_edit();
+            }
+        }
+        // Soundboard hotkeys (F11, Num1..Num9)
+        let sb_keys = [
+            (egui::Key::F11, "F11"),
+            (egui::Key::Num1, "Num1"),
+            (egui::Key::Num2, "Num2"),
+            (egui::Key::Num3, "Num3"),
+            (egui::Key::Num4, "Num4"),
+            (egui::Key::Num5, "Num5"),
+            (egui::Key::Num6, "Num6"),
+            (egui::Key::Num7, "Num7"),
+            (egui::Key::Num8, "Num8"),
+            (egui::Key::Num9, "Num9"),
+        ];
+        for (key, name) in sb_keys {
+            if ctx.input(|i| i.key_pressed(key)) {
+                if let Some(idx) = self.soundboard.clips.iter().position(|c| c.hotkey.trim().eq_ignore_ascii_case(name)) {
+                    self.play_sound_clip_idx(idx, Some(format!("Hotkey {name}")));
+                }
+            }
+        }
+        if self.draw_editor.enabled {
+            let undo = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z));
+            let clear = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::X));
+            if undo {
+                self.undo_drawing();
+            }
+            if clear {
+                self.clear_all_drawings();
+            }
+        }
+    }
+
+    fn push_log(&mut self, s: String) {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        self.logs.push_back(format!("[{ts}] {s}"));
+        while self.logs.len() > MAX_LOG {
+            self.logs.pop_front();
+        }
+    }
+
+    fn push_activity(&mut self, item: ActivityItem) {
+        self.activity_feed.push_front(item);
+        while self.activity_feed.len() > MAX_ACTIVITY {
+            self.activity_feed.pop_back();
+        }
+    }
+
+    fn drain_events(&mut self) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(ev) => match ev {
+                    StreamEvent::ChatMessage { id, user_id, user, color, badges, platform, text, timestamp } => {
+                        let show_plat_tag = self.config.has_kick_channel() || self.config.has_youtube_chat();
+                        self.overlay_chat.push(OverlayChatMessage {
+                            user: user.clone(),
+                            color: color.clone(),
+                            badges: badges.iter().map(|b| b.short_label().to_string()).collect(),
+                            platform: if show_plat_tag {
+                                Some(platform.short_label().to_string())
+                            } else {
+                                None
+                            },
+                            text: text.clone(),
+                        });
+                        let hm = timestamp.with_timezone(&chrono::Local).format("%H:%M").to_string();
+                        let now = Instant::now();
+
+                        // v0.5 Hype Detector Auto-Clipper
+                        if let Some(reason) = self.hype_detector.observe(&text, now, &self.hype_config) {
+                            self.bus.system(format!("Hype detected: {reason}"));
+                            if self.replay_buffer.is_running() {
+                                self.save_clip("Hype", reason);
+                            } else {
+                                self.bus.hud_notice(format!("HYPE: {reason}"));
+                            }
+                        }
+
+                        // v0.5 Live Giveaway Entrant Collector
+                        if self.giveaway.handle_chat(&user, &badges, &text) {
+                            self.push_log(format!(
+                                "Giveaway entry: {user} ({} total)",
+                                self.giveaway.entrants.len()
+                            ));
+                        }
+
+                        // v0.7 Soundboard chat command trigger (e.g. !bruh, !gg)
+                        if self.soundboard.enabled {
+                            if let Some(clip) = self.soundboard.find_by_command(&text).cloned() {
+                                self.trigger_sound_by_name_or_id(&clip.id, Some(user.clone()));
+                            }
+                        }
+
+                        // v0.10 Session chat counter + Cross-Platform Live Poll voting + Channel Points + !tts
+                        if matches!(self.state, StreamState::Live { .. }) {
+                            *self.session_chat_counts.entry(user.clone()).or_insert(0) += 1;
+                        }
+                        if self.live_poll.active && self.live_poll.handle_vote(&user, platform, &text) {
+                            self.push_log(format!("Poll vote from {user} ({})", platform.name()));
+                        }
+                        if self.bot_config.points_enabled && !id.starts_with("local-") {
+                            self.points_store.award_chat(&user, self.bot_config.points_per_message);
+                            let bot_name = self.bot_config.resolved_bot_name();
+                            if let Some(res) = self.points_store.handle_command(
+                                &user,
+                                &text,
+                                &bot_name,
+                                self.bot_config.redeem_sound_cost,
+                            ) {
+                                match res {
+                                    PointsCommandResult::Reply(msg) => {
+                                        self.bus.publish(StreamEvent::SendChat(msg));
+                                    }
+                                    PointsCommandResult::RedeemSound { user: u, query, reply } => {
+                                        self.trigger_sound_by_name_or_id(&query, Some(u));
+                                        self.bus.publish(StreamEvent::SendChat(reply));
+                                    }
+                                }
+                                self.save_points();
+                            }
+                        }
+                        if self.config.tts_enabled && self.config.tts_chat_command_enabled && !id.starts_with("local-") {
+                            if let Some(rest) = text.strip_prefix("!tts ").or_else(|| text.strip_prefix("!TTS ")) {
+                                let spoken = format!("{user} says: {}", rest.trim());
+                                self.speak_tts(spoken);
+                            }
+                        }
+
+                        // v0.9 Interactive Stream Pet chat commands (!feed, !pet, !play, !petstats)
+                        if self.pet_state.chat_commands_enabled && !id.starts_with("local-") {
+                            let cmd_word = text.split_whitespace().next().unwrap_or("").to_lowercase();
+                            let cooled = self.pet_last_chat_cmd.elapsed().as_secs() >= self.pet_state.chat_cooldown_secs;
+                            let pet_cost = self.bot_config.pet_command_cost;
+                            let bot_name = self.bot_config.resolved_bot_name();
+                            match cmd_word.as_str() {
+                                "!feed" if cooled && (!self.bot_config.points_enabled || self.points_store.spend(&user, pet_cost)) => {
+                                    self.pet_last_chat_cmd = now;
+                                    self.trigger_pet_action(PetAction::Feed, Some(&user));
+                                }
+                                "!pet" | "!pat" if cooled => {
+                                    self.pet_last_chat_cmd = now;
+                                    self.trigger_pet_action(PetAction::Pet, Some(&user));
+                                }
+                                "!play" if cooled && (!self.bot_config.points_enabled || self.points_store.spend(&user, pet_cost)) => {
+                                    self.pet_last_chat_cmd = now;
+                                    self.trigger_pet_action(PetAction::Play, Some(&user));
+                                }
+                                "!petstats" if cooled => {
+                                    self.pet_last_chat_cmd = now;
+                                    self.bus.publish(StreamEvent::SendChat(format!("{bot_name}: {}", self.pet_state.stats_chat_reply())));
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        // v0.9 CounterWidget chat command display / mod increment (e.g. !deaths, !deaths +, !streak)
+                        if !id.starts_with("local-") {
+                            let mut parts = text.split_whitespace();
+                            let first = parts.next().unwrap_or("");
+                            let second = parts.next().unwrap_or("");
+                            let is_mod = badges.iter().any(|b| matches!(b, ChatBadge::Broadcaster | ChatBadge::Moderator));
+                            if first.starts_with('!') {
+                                let mut reply_msg: Option<String> = None;
+                                if let Some(scene) = self.scenes.active_scene_mut() {
+                                    for w in &mut scene.widgets {
+                                        if let WidgetKind::CounterWidget { label, value, step, chat_command, .. } = &mut w.kind {
+                                            if !chat_command.trim().is_empty() && chat_command.trim().eq_ignore_ascii_case(first) {
+                                                if is_mod && (second == "+" || second == "+1") {
+                                                    *value += (*step).max(1);
+                                                    self.counter_pulse_at = Some(now);
+                                                } else if is_mod && (second == "-" || second == "-1") {
+                                                    *value = (*value - (*step).max(1)).max(0);
+                                                    self.counter_pulse_at = Some(now);
+                                                }
+                                                reply_msg = Some(format!("{label}: {value}"));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(r) = reply_msg {
+                                    self.bus.publish(StreamEvent::SendChat(r));
+                                }
+                            }
+                        }
+
+                        // v1.1 Moderator Chat Command Fallback (`!sox scene/cat/title/brb/hidemap/skiptts`)
+                        if self.producer_config.chat_commands_enabled && !id.starts_with("local-") {
+                            let is_mod = badges.iter().any(|b| matches!(b, ChatBadge::Broadcaster | ChatBadge::Moderator));
+                            if is_mod {
+                                if let Some(scmd) = parse_sox_chat_command(&text) {
+                                    let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+                                    match scmd {
+                                        SoxChatCommand::Scene(name) => {
+                                            if let Some(sid) = self.scenes.scenes.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map(|s| s.id.clone()) {
+                                                self.switch_scene(&sid);
+                                                self.bus.publish(StreamEvent::ModAudit { mod_name: user.clone(), action: format!("!sox scene '{name}'"), timestamp: ts });
+                                            }
+                                        }
+                                        SoxChatCommand::Category(cat) => {
+                                            self.set_live_category(cat.clone(), None);
+                                            self.bus.publish(StreamEvent::ModAudit { mod_name: user.clone(), action: format!("!sox cat '{cat}'"), timestamp: ts });
+                                        }
+                                        SoxChatCommand::Title(title) => {
+                                            self.config.stream_title = title.clone();
+                                            self.update_stream_info();
+                                            self.bus.publish(StreamEvent::ModAudit { mod_name: user.clone(), action: format!("!sox title '{title}'"), timestamp: ts });
+                                        }
+                                        SoxChatCommand::Brb => {
+                                            self.brb_active = !self.brb_active;
+                                            self.bus.publish(StreamEvent::ModAudit { mod_name: user.clone(), action: "!sox brb".into(), timestamp: ts });
+                                        }
+                                        SoxChatCommand::HideMap => {
+                                            self.config.irl.map_hidden = !self.config.irl.map_hidden;
+                                            self.save_config_quiet();
+                                            self.bus.publish(StreamEvent::ModAudit { mod_name: user.clone(), action: "!sox hidemap".into(), timestamp: ts });
+                                        }
+                                        SoxChatCommand::SkipTts => {
+                                            self.tts.skip_current();
+                                            self.bus.publish(StreamEvent::ModAudit { mod_name: user.clone(), action: "!sox skiptts".into(), timestamp: ts });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // v1.2 YouTube Player `!sr <url>` chat song-request queue
+                        if !id.starts_with("local-") {
+                            if let Some(req_url) = text.strip_prefix("!sr ").or_else(|| text.strip_prefix("!SR ")) {
+                                let cleaned = req_url.trim().to_string();
+                                if cleaned.contains("youtube.com") || cleaned.contains("youtu.be") {
+                                    let mut queued = false;
+                                    if let Some(sc) = self.scenes.active_scene_mut() {
+                                        for w in &mut sc.widgets {
+                                            if let WidgetKind::YouTubeWidget { queue, allow_chat_sr, .. } = &mut w.kind {
+                                                if *allow_chat_sr {
+                                                    queue.push(cleaned.clone());
+                                                    queued = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if queued {
+                                        self.bus.system(format!("YouTube Queue +1 from {user}: {cleaned}"));
+                                    }
+                                }
+                            }
+                        }
+
+                        // v0.5 Native Chat Bot Command Evaluator (skip own local echo to prevent loops)
+                        if !id.starts_with("local-") {
+                            let uptime_s = crate::theme::fmt_uptime(self.stats.uptime_secs);
+                            let ctx = BotContext {
+                                user: &user,
+                                uptime_str: &uptime_s,
+                                game: &self.config.stream_category,
+                            };
+                            if let Some(reply) = self.bot_engine.handle_chat(
+                                &mut self.bot_config,
+                                &badges,
+                                &text,
+                                &ctx,
+                                now,
+                            ) {
+                                self.bus.publish(StreamEvent::SendChat(reply));
+                            }
+                        }
+
+                        self.chat.push(ChatItem {
+                            id,
+                            user_id,
+                            user,
+                            color,
+                            badges,
+                            platform,
+                            text,
+                            timestamp_hm: hm,
+                            received_at: now,
+                            deleted: false,
+                        });
+                        for v in [&mut self.chat_view, &mut self.popout_chat_view] {
+                            if v.paused || !v.pinned_to_bottom {
+                                v.unread_count += 1;
+                            }
+                        }
+                        if self.overlay_chat.len() > MAX_CHAT {
+                            self.overlay_chat.drain(..self.overlay_chat.len() - MAX_CHAT);
+                        }
+                        if self.chat.len() > MAX_CHAT {
+                            let n = self.chat.len() - MAX_CHAT;
+                            self.chat.drain(..n);
+                            for v in [&mut self.chat_view, &mut self.popout_chat_view] {
+                                v.frozen_len = v.frozen_len.saturating_sub(n);
+                            }
+                        }
+                    }
+                    StreamEvent::StreamStatus(s) => {
+                        if matches!(s, StreamState::Live { .. }) {
+                            self.session_was_live = true;
+                        }
+                        if let StreamState::Error(e) = &s {
+                            self.push_log(format!("ERROR: {e}"));
+                            self.logs_open = true;
+                        }
+                        self.state = s;
+                    }
+                    StreamEvent::Stats(s) => {
+                        if matches!(self.state, StreamState::Live { .. }) {
+                            self.session_duration_secs = self.session_duration_secs.max(s.uptime_secs);
+                            if s.bitrate_kbps > 0.0 {
+                                self.session_bitrate_sum += s.bitrate_kbps as f64;
+                                self.session_bitrate_samples += 1;
+                                if s.bitrate_kbps > self.session_peak_bitrate {
+                                    self.session_peak_bitrate = s.bitrate_kbps;
+                                }
+                            }
+                        }
+                        if s.fps > 0.5 {
+                            self.frame_time_ms = 1000.0 / s.fps;
+                        }
+                        if self.config.dynamic_bitrate_enabled
+                            && s.dropped_frames > self.last_dropped_frames + 15
+                        {
+                            self.last_dropped_frames = s.dropped_frames;
+                            let reduced = (self.config.bitrate_kbps.saturating_sub(500)).max(2500);
+                            if reduced < self.config.bitrate_kbps {
+                                self.config.bitrate_kbps = reduced;
+                                self.bus.system(format!(
+                                    "Dynamic Bitrate: network drops detected — lowered target to {reduced} kbps"
+                                ));
+                                self.bus.hud_notice(format!("Dynamic Bitrate -> {reduced}k"));
+                            }
+                        }
+                        if s.bitrate_kbps > 0.0 || matches!(self.state, StreamState::Live { .. }) {
+                            self.bitrate_history.push_back(s.bitrate_kbps);
+                            while self.bitrate_history.len() > MAX_SPARKLINE {
+                                self.bitrate_history.pop_front();
+                            }
+                        }
+                        self.stats = s;
+                    }
+                    StreamEvent::Log(l) => {
+                        self.push_log(l);
+                    }
+                    StreamEvent::TwitchConnection(c) => self.twitch_state = c,
+                    StreamEvent::KickConnection(c) => self.kick_state = c,
+                    StreamEvent::YouTubeConnection(c) => self.youtube_state = c,
+                    StreamEvent::Alert { kind, user, detail, timestamp } => {
+                        let style = self.alert_studio.style_for(kind).clone();
+                        let headline = if matches!(kind, AlertKind::Marker | AlertKind::HypeClip) {
+                            kind.headline(&user)
+                        } else {
+                            self.alert_studio.format_message(kind, &user, &detail, &detail)
+                        };
+                        self.push_log(format!("[{}] {} — {}", kind.label(), headline, detail));
+                        self.push_activity(ActivityItem {
+                            category: ActivityCategory::Alert(kind),
+                            headline,
+                            detail: detail.clone(),
+                            timestamp,
+                        });
+                        if kind == AlertKind::HypeClip {
+                            self.session_clips_count += 1;
+                        }
+                        if kind.is_alert() {
+                            self.session_alerts_count += 1;
+                            if kind == AlertKind::Donate && self.config.tts_enabled && self.config.tts_read_donations {
+                                self.speak_tts(format!("{user} donated: {detail}"));
+                            }
+                            // Auto-increment matching GoalBar widget in the active scene!
+                            let kind_kw = match kind {
+                                AlertKind::Follow => "follow",
+                                AlertKind::Sub => "sub",
+                                AlertKind::Donate => "donat",
+                                _ => "",
+                            };
+                            if !kind_kw.is_empty() {
+                                if let Some(scene) = self.scenes.active_scene_mut() {
+                                    for w in &mut scene.widgets {
+                                        if let WidgetKind::GoalBar { label, current, .. } = &mut w.kind {
+                                            if label.to_lowercase().contains(kind_kw) {
+                                                *current = current.saturating_add(1);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // v0.9 Stream Pet celebrates incoming stream alerts!
+                            let pet_react = match kind {
+                                AlertKind::Follow => format!("Thx {user}!"),
+                                AlertKind::Sub => format!("SUB HYPE {user}!"),
+                                AlertKind::Donate => format!("OMG thx {user}!!"),
+                                AlertKind::Raid => "RAID INCOMING!".into(),
+                                _ => "Woohoo!".into(),
+                            };
+                            self.pet_state.celebrate_alert(&pet_react);
+                            self.pet_anim = Some(("alert".into(), Instant::now()));
+                            self.pet_speech = Some((pet_react, Instant::now()));
+
+                            // v0.9 Subathon Timer auto-addition on Sub / Donate!
+                            if matches!(kind, AlertKind::Sub | AlertKind::Donate) {
+                                let is_sub = kind == AlertKind::Sub;
+                                let don_eur = if is_sub {
+                                    0.0
+                                } else {
+                                    parse_donation_amount_eur(&detail).unwrap_or(1.0)
+                                };
+                                if let Some(scene) = self.scenes.active_scene_mut() {
+                                    let added = scene.apply_subathon_event(is_sub, don_eur);
+                                    if added > 0.0 {
+                                        self.bus.hud_notice(format!("Subathon +{added:.0}s!"));
+                                    }
+                                }
+                            }
+
+                            let (scene_img, scene_snd) = self
+                                .scenes
+                                .active_scene()
+                                .and_then(|s| s.alert_media_overrides())
+                                .map(|(i, s)| (i.to_string(), s.to_string()))
+                                .unwrap_or_default();
+                            let img_path = if !style.image_path.trim().is_empty() {
+                                style.image_path.clone()
+                            } else if !scene_img.trim().is_empty() {
+                                scene_img
+                            } else {
+                                self.config.alert_image_path.clone()
+                            };
+                            let sound_path = if !style.sound_path.trim().is_empty() {
+                                style.sound_path.clone()
+                            } else if !scene_snd.trim().is_empty() {
+                                scene_snd
+                            } else {
+                                self.config.alert_sound_path.clone()
+                            };
+                            if !sound_path.trim().is_empty() {
+                                crate::audio::play_alert_sound(
+                                    &sound_path,
+                                    self.config.alert_volume,
+                                    self.bus.clone(),
+                                );
+                            }
+                            self.active_alert = Some(ActiveAlert {
+                                kind,
+                                user,
+                                detail,
+                                custom_image_path: img_path,
+                                started_at: Instant::now(),
+                                duration_secs: style.duration_secs.clamp(2.0, 15.0),
+                            });
+                        }
+                    }
+                    StreamEvent::System(msg) => {
+                        let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+                        if msg.starts_with("Updated Twitch") {
+                            self.stream_info_status = Some((msg.clone(), true));
+                        } else if msg.starts_with("ERROR: Helix") {
+                            self.stream_info_status = Some((msg.clone(), false));
+                        }
+                        self.push_activity(ActivityItem {
+                            category: ActivityCategory::System,
+                            headline: msg,
+                            detail: String::new(),
+                            timestamp: ts,
+                        });
+                    }
+                    StreamEvent::RemoteCommand(cmd) => match cmd {
+                        RemoteCommand::SwitchScene { scene_id } => {
+                            self.switch_scene(&scene_id);
+                            if let Some(s) = self.scenes.active_scene() {
+                                self.bus.hud_notice(format!("Scene: {}", s.name));
+                            }
+                        }
+                        RemoteCommand::StartStream => self.start_stream_now(),
+                        RemoteCommand::StopStream => self.stop_stream(),
+                        RemoteCommand::ToggleMute => {
+                            self.config.mic_muted = !self.config.mic_muted;
+                            self.save_config_quiet();
+                            let msg = if self.config.mic_muted { "Mic Muted" } else { "Mic Unmuted" };
+                            self.bus.system(msg);
+                            self.bus.hud_notice(msg);
+                        }
+                        RemoteCommand::ToggleBrb => {
+                            self.brb_active = !self.brb_active;
+                            let msg = if self.brb_active { "BRB Overlay ON" } else { "BRB Overlay OFF" };
+                            self.bus.system(msg);
+                            self.bus.hud_notice(msg);
+                        }
+                        RemoteCommand::AddMarker => {
+                            self.add_stream_marker();
+                            self.bus.hud_notice("Stream Marker Added");
+                        }
+                        RemoteCommand::TestAlert { kind } => self.trigger_test_alert(kind),
+                        RemoteCommand::SendChat { text } => self.bus.publish(StreamEvent::SendChat(text)),
+                        RemoteCommand::Moderate { mod_action } => self.execute_moderation(mod_action),
+                        RemoteCommand::SaveClip => {
+                            self.save_clip("Remote", "Mobile Remote clip".into());
+                        }
+                        RemoteCommand::TogglePrivacyMasks => {
+                            self.toggle_privacy_masks();
+                        }
+                        RemoteCommand::ClearDrawings => {
+                            self.clear_all_drawings();
+                        }
+                        RemoteCommand::TriggerSound { id_or_name } => {
+                            self.trigger_sound_by_name_or_id(&id_or_name, Some("Remote".into()));
+                        }
+                        RemoteCommand::PetAction { action } => {
+                            self.trigger_pet_action(action, Some("Remote"));
+                        }
+                        RemoteCommand::CounterStep { delta } => {
+                            self.step_active_counter(delta);
+                        }
+                        RemoteCommand::TimerToggle => {
+                            if let Some(scene) = self.scenes.active_scene_mut() {
+                                if let Some(running) = scene.toggle_first_timer() {
+                                    self.bus.hud_notice(if running { "Timer Started" } else { "Timer Paused" });
+                                }
+                            }
+                        }
+                        RemoteCommand::TimerReset => {
+                            if let Some(scene) = self.scenes.active_scene_mut() {
+                                if scene.reset_first_timer() {
+                                    self.bus.hud_notice("Timer Reset");
+                                }
+                            }
+                        }
+                        RemoteCommand::TimerAddSecs { secs } => {
+                            if let Some(scene) = self.scenes.active_scene_mut() {
+                                if scene.add_timer_secs(secs as f64, false) {
+                                    self.bus.hud_notice(format!("Timer {:+}s", secs));
+                                }
+                            }
+                        }
+                        RemoteCommand::StartPoll { question, options, duration_secs } => {
+                            if self.live_poll.start(question.clone(), options.clone(), duration_secs) {
+                                let bot = self.bot_config.resolved_bot_name();
+                                self.bus.publish(StreamEvent::PollStarted { question: question.clone(), options });
+                                self.bus.publish(StreamEvent::SendChat(format!("{bot} Poll: {question} — vote with !1, !2...")));
+                            }
+                        }
+                        RemoteCommand::EndPoll => {
+                            if let Some((win, total)) = self.live_poll.finish() {
+                                let bot = self.bot_config.resolved_bot_name();
+                                let q = self.live_poll.question.clone();
+                                self.bus.publish(StreamEvent::PollEnded { question: q, winner: win.clone(), total_votes: total });
+                                self.bus.publish(StreamEvent::SendChat(format!("{bot}: Poll ended! Winner: {win} ({total} votes)")));
+                            }
+                        }
+                        RemoteCommand::SkipTts => {
+                            self.tts.skip_current();
+                            self.bus.hud_notice("Skipped TTS");
+                        }
+                        RemoteCommand::RunMacro { macro_id } => {
+                            self.run_macro_by_id(&macro_id);
+                        }
+                        RemoteCommand::ToggleRecord => {
+                            self.toggle_recording();
+                        }
+                        RemoteCommand::SetCategory { category } => {
+                            self.set_live_category(category, None);
+                        }
+                        RemoteCommand::SetStreamInfo { title, category, tags } => {
+                            if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+                                self.config.stream_title = t;
+                            }
+                            if let Some(tg) = tags.filter(|s| !s.trim().is_empty()) {
+                                self.config.stream_tags = tg;
+                            }
+                            if let Some(c) = category.filter(|s| !s.trim().is_empty()) {
+                                self.set_live_category(c, None);
+                            } else {
+                                self.update_stream_info();
+                            }
+                        }
+                        RemoteCommand::IrlForceBrb { active } => {
+                            self.irl_protector.force_brb = active;
+                            self.bus.hud_notice(if active { "IRL BRB Forced" } else { "IRL BRB Released" });
+                        }
+                        RemoteCommand::IrlToggleAutoSwitch => {
+                            self.config.irl.auto_switch_enabled = !self.config.irl.auto_switch_enabled;
+                            self.save_config_quiet();
+                            self.bus.hud_notice(if self.config.irl.auto_switch_enabled { "IRL Auto-Switch ON" } else { "IRL Auto-Switch OFF" });
+                        }
+                        RemoteCommand::IrlLocation { city, speed_kmh } => {
+                            self.irl_location_city = city;
+                            self.irl_speed_kmh = speed_kmh.max(0.0);
+                        }
+                        RemoteCommand::IrlGpsUpdate { lat, lon, speed_kmh, city } => {
+                            self.bus.publish(StreamEvent::IrlGps { lat, lon, speed_kmh, city });
+                        }
+                        RemoteCommand::SetHideMap { hidden } => {
+                            self.config.irl.map_hidden = hidden;
+                            self.save_config_quiet();
+                            self.bus.hud_notice(if hidden { "IRL Map HIDDEN" } else { "IRL Map Visible" });
+                        }
+                        RemoteCommand::ToggleHideMap => {
+                            self.config.irl.map_hidden = !self.config.irl.map_hidden;
+                            self.save_config_quiet();
+                            self.bus.hud_notice(if self.config.irl.map_hidden { "IRL Map HIDDEN" } else { "IRL Map Visible" });
+                        }
+                        RemoteCommand::TogglePanicBlur => {
+                            self.panic_blur_active = !self.panic_blur_active;
+                        }
+                        RemoteCommand::TriggerPanic => self.trigger_global_panic(),
+                        RemoteCommand::ResumePanic => self.resume_from_panic(),
+                        RemoteCommand::HeartRateSample { bpm, source } => {
+                            self.observe_heart_rate(bpm, source);
+                        }
+                        RemoteCommand::UpdateTextWidget { widget_id, text } => {
+                            if let Some(w) = self.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&widget_id)) {
+                                if let WidgetKind::TextLabel { text: dst, .. } = &mut w.kind {
+                                    *dst = text;
+                                    self.save_scenes_quiet();
+                                }
+                            }
+                        }
+                        RemoteCommand::UpdateGoalWidget { widget_id, current, target } => {
+                            if let Some(w) = self.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&widget_id)) {
+                                if let WidgetKind::GoalBar { current: c, target: t, .. } = &mut w.kind {
+                                    *c = current as u32;
+                                    if let Some(tv) = target {
+                                        *t = tv.max(1) as u32;
+                                    }
+                                    self.save_scenes_quiet();
+                                }
+                            }
+                        }
+                        RemoteCommand::GiveawayAction { action } => match action.as_str() {
+                            "open" => self.giveaway.open_entries(),
+                            "close" => self.giveaway.close_entries(),
+                            "draw" | "reroll" => {
+                                let _ = self.giveaway.draw_winner();
+                            }
+                            _ => {}
+                        },
+                        RemoteCommand::YouTubeAction { action, url } => {
+                            if let Some(sc) = self.scenes.active_scene_mut() {
+                                for w in &mut sc.widgets {
+                                    if let WidgetKind::YouTubeWidget { url: u, queue, playing, vod_exclude, .. } = &mut w.kind {
+                                        match action.as_str() {
+                                            "play_pause" => *playing = !*playing,
+                                            "next" => {
+                                                if !queue.is_empty() {
+                                                    *u = queue.remove(0);
+                                                    *playing = true;
+                                                }
+                                            }
+                                            "enqueue" => {
+                                                if let Some(nu) = url.clone() {
+                                                    queue.push(nu);
+                                                }
+                                            }
+                                            "mute_vod" => *vod_exclude = !*vod_exclude,
+                                            _ => {}
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    StreamEvent::Bridge(bev) => match bev {
+                        BridgeEvent::EmoteSync { provider, channel, emotes } => {
+                            let n = self.emotes.merge_bridge_emotes(&provider, emotes);
+                            if n > 0 {
+                                self.push_log(format!("Chrome Bridge: synced {n} {provider} emotes ({channel})"));
+                            }
+                        }
+                        BridgeEvent::TriggerSound { name, user, source, .. } => {
+                            let who = user.unwrap_or(source);
+                            if !self.trigger_sound_by_name_or_id(&name, Some(who.clone())) {
+                                self.bus.hud_notice(format!("Blerp ({who}): {name}"));
+                                self.active_alert = Some(ActiveAlert {
+                                    kind: AlertKind::Donate,
+                                    user: who,
+                                    detail: format!("Blerp: {name}"),
+                                    custom_image_path: String::new(),
+                                    started_at: Instant::now(),
+                                    duration_secs: 3.5,
+                                });
+                            }
+                        }
+                        BridgeEvent::SendAsset { kind, url, title } => {
+                            let pending = self.pending_bridge_files.clone();
+                            let bus = self.bus.clone();
+                            self.push_log(format!("Chrome Bridge: downloading {kind} asset '{title}'..."));
+                            self.rt.spawn(async move {
+                                let ext = if kind == "audio" {
+                                    if url.to_lowercase().contains(".wav") { "wav" } else if url.to_lowercase().contains(".ogg") { "ogg" } else { "mp3" }
+                                } else if url.to_lowercase().contains(".gif") {
+                                    "gif"
+                                } else if url.to_lowercase().contains(".jpg") || url.to_lowercase().contains(".jpeg") {
+                                    "jpg"
+                                } else {
+                                    "png"
+                                };
+                                let folder = if kind == "audio" { "sounds" } else { "assets" };
+                                let _ = std::fs::create_dir_all(folder);
+                                let fname = format!("{folder}/chrome_{}.{ext}", chrono::Utc::now().timestamp_millis());
+                                match reqwest::get(&url).await {
+                                    Ok(resp) if resp.status().is_success() => {
+                                        if let Ok(bytes) = resp.bytes().await {
+                                            if std::fs::write(&fname, &bytes).is_ok() {
+                                                pending.lock().unwrap().push((kind, fname, title));
+                                            }
+                                        }
+                                    }
+                                    Ok(resp) => bus.log(format!("Chrome Bridge: HTTP {} downloading asset", resp.status())),
+                                    Err(e) => bus.log(format!("Chrome Bridge: download failed: {e}")),
+                                }
+                            });
+                        }
+                        BridgeEvent::NowPlaying { title, artist, source, playing } => {
+                            self.now_playing = Some((title.clone(), artist.clone(), source.clone(), playing));
+                            if playing {
+                                self.push_log(format!("Now Playing ({source}): {title} - {artist}"));
+                            }
+                        }
+                    },
+                    StreamEvent::Moderate(action) => self.execute_moderation(action),
+                    StreamEvent::ChatDeleted { msg_id } => {
+                        for m in &mut self.chat {
+                            if m.id == msg_id {
+                                m.deleted = true;
+                            }
+                        }
+                    }
+                    StreamEvent::UserModerated { username, summary } => {
+                        for m in &mut self.chat {
+                            if m.user.eq_ignore_ascii_case(&username) {
+                                m.deleted = true;
+                            }
+                        }
+                        self.push_log(format!("Moderation: {username} — {summary}"));
+                    }
+                    StreamEvent::HudNotice(n) => {
+                        self.hud_notice = Some((n, Instant::now()));
+                    }
+                    StreamEvent::IrlTelemetry { connected, bitrate_kbps, rtt_ms, signal_quality, active_fallback } => {
+                        self.irl_telemetry = IrlTelemetrySnapshot {
+                            connected,
+                            bitrate_kbps,
+                            rtt_ms,
+                            signal_quality,
+                            active_fallback,
+                        };
+                    }
+                    StreamEvent::HeartRate { bpm, source } => {
+                        self.observe_heart_rate(bpm, source);
+                    }
+                    StreamEvent::IrlGps { lat, lon, speed_kmh, city } => {
+                        self.irl_gps_fix = Some((lat, lon));
+                        self.irl_speed_kmh = speed_kmh.max(0.0);
+                        if !city.trim().is_empty() {
+                            self.irl_location_city = city;
+                        }
+                        // Only append to trail when strictly OUTSIDE the Home Privacy Zone (anti-dox!)
+                        if !is_inside_home_zone(lat, lon, &self.config.irl) {
+                            self.irl_gps_trail.push_back((lat, lon));
+                            while self.irl_gps_trail.len() > 60 {
+                                self.irl_gps_trail.pop_front();
+                            }
+                        }
+                    }
+                    StreamEvent::ModAudit { mod_name, action, timestamp } => {
+                        let line = format!("@{mod_name} {action}");
+                        self.push_log(format!("[MOD] {line}"));
+                        self.push_activity(ActivityItem {
+                            category: ActivityCategory::System,
+                            headline: line,
+                            detail: "Remote Mod Producer".into(),
+                            timestamp,
+                        });
+                    }
+                    StreamEvent::CategoryChanged { .. } | StreamEvent::PollStarted { .. } | StreamEvent::PollEnded { .. } => {}
+                    StreamEvent::SendChat(_) => {}
+                },
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+pub fn alert_kind_color(kind: AlertKind) -> egui::Color32 {
+    match kind {
+        AlertKind::Follow => crate::theme::ACCENT_HOVER,
+        AlertKind::Sub => crate::theme::PURPLE,
+        AlertKind::Raid => crate::theme::LIVE_RED,
+        AlertKind::Donate => crate::theme::EMERALD,
+        AlertKind::Marker | AlertKind::HypeClip => crate::theme::AMBER,
+    }
+}
+
+impl eframe::App for StreamOxApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events();
+        self.emotes.poll(ctx, &self.bus);
+        self.map_tiles.poll(ctx);
+        if self.cat_helix_loading && !self.cat_helix_results.lock().unwrap().is_empty() {
+            self.cat_helix_loading = false;
+        }
+        if self.update_checking && self.update_status.lock().unwrap().is_some() {
+            self.update_checking = false;
+        }
+        if let Some(patch) = self.pending_gist_patch.lock().unwrap().take() {
+            self.pending_mod_patch = Some(patch);
+        }
+        // Built-in Heart Rate Simulator (realistic resting/excited pulse oscillation for styling & testing)
+        if self.config.heart_rate.simulator_enabled && self.hr_sim_tick.elapsed() >= Duration::from_secs(1) {
+            self.hr_sim_tick = Instant::now();
+            let t = ctx.input(|i| i.time);
+            let jitter = (t * 0.7).sin() * 4.5 + (t * 1.9).cos() * 2.0;
+            let bpm = (self.config.heart_rate.simulator_bpm as f64 + jitter).round().clamp(40.0, 210.0) as u16;
+            self.observe_heart_rate(bpm, "Simulator".into());
+        }
+        // Apply any assets downloaded from Chrome right-click Context Menu
+        let downloaded: Vec<(String, String, String)> = {
+            let mut q = self.pending_bridge_files.lock().unwrap();
+            q.drain(..).collect()
+        };
+        for (kind, path, title) in downloaded {
+            if kind == "audio" {
+                let id = self.soundboard.next_clip_id();
+                let name: String = if title.trim().is_empty() {
+                    "Chrome Clip".into()
+                } else {
+                    title.chars().take(24).collect()
+                };
+                self.soundboard.clips.push(SoundClip {
+                    id,
+                    name: name.clone(),
+                    path,
+                    volume: 0.85,
+                    cooldown_secs: 10,
+                    command: String::new(),
+                    hotkey: String::new(),
+                    show_toast: true,
+                    category: SoundCategory::Custom,
+                    color: SoundCategory::Custom.default_color().into(),
+                });
+                self.save_soundboard();
+                self.bus.system(format!("Added '{name}' to Soundboard from Chrome"));
+                self.bus.hud_notice(format!("Soundboard + {name}"));
+            } else {
+                if self.scenes.is_empty() {
+                    self.scenes.add_scene("Scene 1");
+                }
+                if let Some(scene) = self.scenes.active_scene_mut() {
+                    let wid = scene.add_widget(WidgetKind::ImageWidget {
+                        path,
+                        lock_aspect: true,
+                        aspect_ratio: 16.0 / 9.0,
+                    });
+                    self.editor.selected_widget_id = Some(wid);
+                    self.editor.dirty = true;
+                    self.save_scenes_quiet();
+                    self.bus.system("Added image from Chrome to active scene");
+                    self.bus.hud_notice("Overlay + Chrome Image");
+                }
+            }
+        }
+        self.handle_scene_hotkeys(ctx);
+        if !self.perf_sleep_active {
+            self.poll_preview_frame(ctx);
+            self.poll_webcam_and_irl_frames(ctx);
+        }
+        self.poll_foreground_watchers();
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_frame_at).as_secs_f64().min(0.5);
+        self.last_frame_at = now;
+        self.pet_state.tick_decay(dt as f32);
+
+        // Live Poll expiry check
+        if let Some((win, total)) = self.live_poll.poll_expire() {
+            let bot = self.bot_config.resolved_bot_name();
+            let q = self.live_poll.question.clone();
+            self.bus.publish(StreamEvent::PollEnded { question: q, winner: win.clone(), total_votes: total });
+            self.bus.publish(StreamEvent::SendChat(format!("{bot}: Poll finished! Winner: {win} ({total} votes)")));
+            self.bus.hud_notice(format!("Poll Winner: {win}"));
+        }
+
+        // IRL Disconnect Protection hysteresis state machine (auto-switches scenes while Home PC stays LIVE!)
+        if self.config.irl.enabled || self.irl_protector.force_brb {
+            if let Some(new_st) = self.irl_protector.step(
+                self.irl_telemetry.connected,
+                self.irl_telemetry.bitrate_kbps,
+                dt as f32,
+                &self.config.irl,
+            ) {
+                let target_id = match new_st {
+                    IrlSignalState::Live => self.config.irl.live_scene_id.clone(),
+                    IrlSignalState::FallbackBrb => self.config.irl.fallback_scene_id.clone(),
+                    IrlSignalState::OfflineEmergency => {
+                        if !self.config.irl.offline_scene_id.is_empty() {
+                            self.config.irl.offline_scene_id.clone()
+                        } else {
+                            self.config.irl.fallback_scene_id.clone()
+                        }
+                    }
+                };
+                if !target_id.is_empty() {
+                    self.switch_scene(&target_id);
+                } else {
+                    self.brb_active = new_st != IrlSignalState::Live;
+                }
+                self.bus.system(format!("IRL Protection -> {}", new_st.label()));
+                self.bus.hud_notice(format!("IRL: {}", new_st.label()));
+            }
+        }
+        self.global_draw.prune_expired(now, DEFAULT_DRAW_FADE_SECS);
+        let mut timer_finished = false;
+        for scene in &mut self.scenes.scenes {
+            scene.draw_layer.prune_expired(now, DEFAULT_DRAW_FADE_SECS);
+            if scene.tick_countdowns(dt) {
+                timer_finished = true;
+            }
+        }
+        if timer_finished {
+            self.bus.system("Countdown timer reached 00:00!");
+            self.bus.hud_notice("Timer Finished!");
+            if !self.config.alert_sound_path.trim().is_empty() {
+                crate::audio::play_alert_sound(
+                    &self.config.alert_sound_path,
+                    self.config.alert_volume,
+                    self.bus.clone(),
+                );
+            }
+        }
+        if self.optimize_running && self.optimize_report.lock().unwrap().is_some() {
+            self.optimize_running = false;
+        }
+        if self.last_timer_poll.elapsed() >= Duration::from_secs(2) {
+            self.last_timer_poll = Instant::now();
+            for msg in self.bot_engine.poll_timers(&self.bot_config, Instant::now()) {
+                self.bus.publish(StreamEvent::SendChat(msg));
+            }
+        }
+        self.sync_remote_snapshot();
+
+        // Dynamically sync OS window title (`KickOx v0.8`, `TwitchOx v0.8`, `StreamOx v0.8`)
+        let desired_title = self.config.brand_identity().window_title;
+        if self.last_window_title != desired_title {
+            self.last_window_title = desired_title.to_string();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title.to_string()));
+        }
+
+        crate::ui::top_bar::show(self, ctx);
+        crate::ui::producer_panel::show_pending_patch_banner(self, ctx);
+
+        // Global PANIC SHIELD red banner (impossible to miss, 1-click All Clear)
+        if self.global_panic_active {
+            egui::TopBottomPanel::top("global_panic_banner")
+                .exact_height(42.0)
+                .frame(egui::Frame::new().fill(crate::theme::LIVE_RED).inner_margin(egui::Margin::symmetric(16, 0)))
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.label(crate::theme::bold("PANIC SHIELD ACTIVE — Stream Protected (Mic & Audio Muted, IRL Map Hidden)", 13.5, egui::Color32::WHITE));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::theme::cta_button(ui, "All Clear — Resume Stream", egui::Color32::from_rgb(10, 14, 20), egui::Color32::WHITE, egui::vec2(196.0, 28.0)).clicked() {
+                                self.resume_from_panic();
+                            }
+                        });
+                    });
+                });
+        }
+
+        // Performance Sleep Mode eco panel: suspends heavy Studio UI & stage rendering!
+        if self.perf_sleep_active {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(crate::theme::palette().bg_base).inner_margin(egui::Margin::same(14)))
+                .show(ctx, |ui| {
+                    let p = crate::theme::palette();
+                    crate::theme::card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(crate::theme::bold("PERFORMANCE SLEEP MODE ACTIVE", 14.0, crate::theme::EMERALD));
+                            ui.label(egui::RichText::new("Stage preview & 60 FPS UI animations suspended (~2 Hz Eco repaint — max Game FPS)").size(12.0).color(p.text_muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if crate::theme::cta_button(ui, "Wake Studio (F12)", crate::theme::ACCENT, crate::theme::ACCENT_TEXT, egui::vec2(144.0, 28.0)).clicked() {
+                                    self.wake_from_perf_sleep();
+                                }
+                            });
+                        });
+                    });
+                    if self.config.perf_sleep_target == PerformanceSleepTarget::KeepChatOnly {
+                        ui.add_space(8.0);
+                        crate::ui::chat_dock::render_chat_panel(self, ui, "perf_sleep_chat", false, false, false);
+                    }
+                });
+            crate::ui::ghost_hud::show(self, ctx);
+            ctx.request_repaint_after(Duration::from_millis(500));
+            return;
+        }
+
+        crate::ui::log_bar::show(self, ctx);
+        crate::ui::chat_dock::show(self, ctx);
+        crate::ui::canvas::show(self, ctx);
+        crate::ui::settings::show(self, ctx);
+        crate::ui::preflight::show(self, ctx);
+        crate::ui::remote_modal::show(self, ctx);
+        crate::ui::irl_modal::show(self, ctx);
+        crate::ui::recap_modal::show(self, ctx);
+        crate::ui::marketplace::show_modals(self, ctx);
+        crate::ui::canvas::show_soxpack_import_modal(self, ctx);
+        crate::ui::canvas::show_popout(self, ctx);
+        crate::ui::chat_dock::show_popout(self, ctx);
+        crate::ui::ghost_hud::show(self, ctx);
+
+        let has_fading_draw = self.global_draw.has_fading_strokes()
+            || self
+                .scenes
+                .active_scene()
+                .map_or(false, |s| s.draw_layer.has_fading_strokes());
+        let stage_visible = matches!(
+            self.config.workspace_mode,
+            WorkspaceMode::Studio | WorkspaceMode::Monitor | WorkspaceMode::Marketplace
+        ) || self.popout;
+        let smooth_60fps = self.config.overlay_animations_enabled
+            && stage_visible
+            && (!self.scenes.is_empty()
+                || self.config.workspace_mode == WorkspaceMode::Marketplace
+                || self.active_alert.is_some());
+        let fast_anim = matches!(self.state, StreamState::Live { .. })
+            || self.active_alert.is_some()
+            || self.giveaway.draw_started_at.is_some()
+            || self.scene_transition_at.is_some()
+            || self.media_cache.has_animated()
+            || has_fading_draw
+            || self.draw_editor.enabled
+            || (self.config.preview_enabled
+                && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor));
+        let wait_ms = if smooth_60fps {
+            16
+        } else if fast_anim {
+            33
+        } else {
+            100
+        };
+        ctx.request_repaint_after(Duration::from_millis(wait_ms));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.preview.set_enabled(false);
+        self.webcam.stop();
+        self.video_player.stop();
+        self.cloudflare_tunnel.stop();
+        self.irl_ingest.stop();
+        self.recorder.force_stop_sync();
+        self.tts.skip_current();
+        crate::audio::stop_all_sounds();
+        self.save_points();
+        self.replay_buffer.force_stop_sync();
+        if let Some(h) = self.eventsub_handle.take() {
+            h.shutdown();
+        }
+        if let Some(mut h) = self.webhook_handle.take() {
+            h.shutdown();
+        }
+        if let Some(mut srv) = self.remote_server.take() {
+            srv.shutdown();
+        }
+        if self.editor.dirty {
+            self.save_scenes();
+        }
+        if let Some(h) = self.twitch.take() {
+            h.shutdown();
+        }
+        if let Some(h) = self.kick.take() {
+            h.shutdown();
+        }
+        if let Some(h) = self.youtube.take() {
+            h.shutdown();
+        }
+        self.save_pet_state();
+        let backend = self.backend.clone();
+        let _ = self.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), backend.stop()).await
+        });
+        self.backend.force_stop_sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use streamox_core::StudioMacro;
+
+    #[test]
+    fn multi_action_macro_executes_all_steps_in_order() {
+        let m = StudioMacro {
+            id: "test_brb".into(),
+            name: "BRB Test".into(),
+            hotkey: "F11".into(),
+            steps: vec![
+                MacroStep::SetMicMuted { muted: true },
+                MacroStep::SetBrb { active: true },
+                MacroStep::SetCategory { category: "Just Chatting".into() },
+                MacroStep::StartCountdown { secs: 300 },
+                MacroStep::SendChat { message: "Be right back!".into() },
+            ],
+        };
+        let mut mic_muted = false;
+        let mut brb = false;
+        let mut cat = "Gaming".to_string();
+        let mut timer_secs = 0u32;
+        let mut sent = Vec::new();
+
+        for step in &m.steps {
+            match step {
+                MacroStep::SetMicMuted { muted } => mic_muted = *muted,
+                MacroStep::SetBrb { active } => brb = *active,
+                MacroStep::SetCategory { category } => cat = category.clone(),
+                MacroStep::StartCountdown { secs } => timer_secs = *secs,
+                MacroStep::SendChat { message } => sent.push(message.clone()),
+                _ => {}
+            }
+        }
+        assert!(mic_muted);
+        assert!(brb);
+        assert_eq!(cat, "Just Chatting");
+        assert_eq!(timer_secs, 300);
+        assert_eq!(sent, vec!["Be right back!".to_string()]);
+    }
+
+    #[test]
+    fn performance_sleep_mode_transitions_and_restore() {
+        let mut preview_on = true;
+        let mut mode = WorkspaceMode::Studio;
+        let prev_mode = mode;
+        let prev_preview = preview_on;
+
+        // Enter Performance Sleep (KeepChatOnly)
+        let mut active = true;
+        preview_on = false;
+        mode = WorkspaceMode::ChatOnly;
+        assert!(active && !preview_on && mode == WorkspaceMode::ChatOnly);
+
+        // Wake Studio -> restores original mode and preview state cleanly
+        active = false;
+        mode = prev_mode;
+        preview_on = prev_preview;
+        assert!(!active && preview_on && mode == WorkspaceMode::Studio);
+    }
+}

@@ -1,0 +1,41 @@
+[package]
+name = "streamox-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "streamox"
+path = "src/main.rs"
+
+[dependencies]
+streamox-core = { workspace = true }
+streamox-twitch = { workspace = true }
+streamox-kick = { workspace = true }
+streamox-youtube = { workspace = true }
+streamox-emotes = { workspace = true }
+streamox-overlay = { workspace = true }
+streamox-engine = { workspace = true }
+streamox-remote = { workspace = true }
+streamox-bot = { workspace = true }
+streamox-alerts = { workspace = true }
+streamox-irl = { workspace = true }
+streamox-producer = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+image = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+qrcode = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+rfd = { workspace = true }
+rodio = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true }

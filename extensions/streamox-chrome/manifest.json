@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "StreamOx Companion & Unified Emotes",
+  "version": "0.8.0",
+  "description": "Unified 7TV + BTTV + FFZ emote injector for Twitch & Kick, Blerp & Now Playing bridge, and 1-click asset/control link to local StreamOx.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "StreamOx Companion",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "contextMenus",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "*://*.twitch.tv/*",
+    "*://*.kick.com/*",
+    "*://*.blerp.com/*",
+    "*://*.youtube.com/*",
+    "*://open.spotify.com/*",
+    "https://7tv.io/*",
+    "https://api.betterttv.net/*",
+    "https://api.frankerfacez.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.twitch.tv/*",
+        "*://*.kick.com/*",
+        "*://*.blerp.com/*",
+        "*://*.youtube.com/*",
+        "*://open.spotify.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+# Copy to config.toml (git-ignored). StreamOx also creates it on first save.
+
+# Account & Twitch
+twitch_channel = "your_channel"
+twitch_username = ""             # leave empty for read-only anonymous chat
+twitch_oauth_token = ""          # "oauth:xxxxxxxx"
+twitch_client_id = ""            # optional — enables Twitch Helix stream info sync
+stream_key = ""                  # from dashboard.twitch.tv/settings/stream
+ingest_server = "auto"           # "auto" | "frankfurt" | "prague" | "vienna" | "amsterdam" | "custom"
+custom_rtmp_url = ""
+bandwidth_test = true            # appends ?bandwidthtest=true (nothing goes live)
+
+# Video & Stream
+resolution = "p1080"             # "p1080" | "p900" | "p720"
+fps = 60                         # 30 | 60
+bitrate_kbps = 6000              # 2500 - 8000 (4500 - 6000 recommended)
+encoder = "nvenc"                # "nvenc" | "amf" | "qsv" | "x264"
+capture_backend = "gdigrab"      # "gdigrab" | "ddagrab"
+capture_monitor = 0
+capture_window = ""
+
+# Audio
+# audio_device = "Microphone (Realtek Audio)"
+audio_bitrate_kbps = 160         # 128 | 160 | 192 | 320
+mic_muted = false
+
+# Overlays & Alerts
+scene_path = "scene.json"
+alert_duration_secs = 5.0
+alert_previews_on_stage = true
+
+# Workspace & General
+startup_mode = "studio"          # "studio" | "dashboard" | "monitor" | "chat_only"
+workspace_mode = "studio"
+chat_dock_visible = true
+chat_popout_open = false
+chat_popout_always_on_top = false
+chat_popout_compact = false
+chat_show_timestamps = true
+
+# Dashboard Stream Info
+stream_title = ""
+stream_category = ""
+stream_tags = ""

@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/streamox-core",
+    "crates/streamox-twitch",
+    "crates/streamox-kick",
+    "crates/streamox-youtube",
+    "crates/streamox-emotes",
+    "crates/streamox-overlay",
+    "crates/streamox-engine",
+    "crates/streamox-remote",
+    "crates/streamox-bot",
+    "crates/streamox-alerts",
+    "crates/streamox-irl",
+    "crates/streamox-producer",
+    "crates/streamox-app",
+]
+
+[workspace.package]
+version = "1.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["StreamOx Contributors"]
+repository = "https://github.com/streamox/streamox"
+
+[workspace.dependencies]
+streamox-core = { path = "crates/streamox-core" }
+streamox-twitch = { path = "crates/streamox-twitch" }
+streamox-kick = { path = "crates/streamox-kick" }
+streamox-youtube = { path = "crates/streamox-youtube" }
+streamox-emotes = { path = "crates/streamox-emotes" }
+streamox-overlay = { path = "crates/streamox-overlay" }
+streamox-engine = { path = "crates/streamox-engine" }
+streamox-remote = { path = "crates/streamox-remote" }
+streamox-bot = { path = "crates/streamox-bot" }
+streamox-alerts = { path = "crates/streamox-alerts" }
+streamox-irl = { path = "crates/streamox-irl" }
+streamox-producer = { path = "crates/streamox-producer" }
+nnnoiseless = "0.5"
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+egui = "0.31"
+eframe = "0.31"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+rfd = "0.15"
+rodio = { version = "0.20", default-features = false, features = ["wav", "symphonia-mp3", "vorbis"] }
+axum = { version = "0.8", features = ["ws"] }
+qrcode = { version = "0.14", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Storage_Xps", "Win32_System_Threading"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
