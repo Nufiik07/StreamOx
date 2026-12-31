@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -6,6 +9,7 @@ mod emotes;
 mod icons;
 mod logo;
 mod map_tiles;
+mod sys_stats;
 mod theme;
 mod ui;
 mod win_hud;

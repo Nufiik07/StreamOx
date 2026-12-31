@@ -1,0 +1,33 @@
+name: CI Build & Test
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-build:
+    name: Windows (x64) — Check, Test & Release Build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace targets
+        run: cargo check --workspace --all-targets
+
+      - name: Run full workspace unit test suite
+        run: cargo test --workspace
+
+      - name: Build optimized release binary
+        run: cargo build --release

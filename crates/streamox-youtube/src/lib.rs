@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Native YouTube Live Chat & Super Chat client using YouTube Data API v3.
 
 use chrono::{Local, Utc};

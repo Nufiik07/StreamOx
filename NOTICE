@@ -1,0 +1,56 @@
+StreamOx — Copyright, Attribution & Intellectual Property Notice
+================================================================
+
+Copyright (c) 2026 StreamOx Studio (Nufiiik). All rights reserved.
+Official Repository: https://github.com/Nufiik07/streamox
+
+1. Ownership & Authorship
+-------------------------
+All original source code, user interface architecture, vector icon geometry,
+StreamOx / KickOx / TwitchOx / YouTubeOx brand emblems, 16x16 pixel-art pet
+sprite bitmaps, overlay renderers, browser extension code, and bundled assets
+in this repository are the original intellectual property of StreamOx Studio
+(Nufiiik).
+
+2. Open-Source License (GNU AGPL-3.0-only)
+------------------------------------------
+This software is licensed strictly under the GNU Affero General Public License
+version 3.0 ("AGPL-3.0-only"). See the LICENSE file in the repository root for
+the complete legal text.
+
+Under AGPL-3.0-only:
+- You may study, run, modify, and redistribute this software ONLY if all
+  modified or derivative works — including network-hosted or SaaS deployments —
+  are released under the exact same AGPL-3.0-only license with complete
+  Corresponding Source Code made publicly available.
+- You MUST preserve all copyright notices, SPDX headers, this NOTICE file, and
+  the LICENSE file in all copies and substantial portions of the Software.
+
+3. Prohibition of Unauthorized Closed-Source Misappropriation
+-------------------------------------------------------------
+Any unauthorized closed-source redistribution, stripping or alteration of
+copyright/attribution notices, re-uploading under false authorship, or
+incorporation into proprietary products without a valid written commercial
+license constitutes copyright infringement and a material breach of AGPL-3.0.
+
+Violations are subject to immediate DMCA takedown notices, GitHub/platform
+abuse enforcement, and legal action under:
+- Act No. 185/2015 Coll. (Copyright Act of the Slovak Republic),
+- Directive (EU) 2019/790 and Directive 2009/24/EC on the legal protection of
+  computer programs, and
+- The Berne Convention for the Protection of Literary and Artistic Works.
+
+4. Trademarks & Branding
+------------------------
+This NOTICE and the AGPL-3.0 license grant NO trademark rights. See TRADEMARK.md
+for mandatory rebranding rules applicable to forks and derivative distributions.
+
+5. Commercial / Proprietary Dual Licensing
+------------------------------------------
+If your organization, platform, or hardware vendor wishes to embed, white-label,
+or redistribute StreamOx (or any individual StreamOx crate) in a closed-source
+or proprietary product without AGPL-3.0 copyleft obligations, a separate written
+Commercial License is available directly from StreamOx Studio (Nufiiik).
+
+For commercial licensing inquiries, open a discussion or contact the maintainer
+via the official repository: https://github.com/Nufiik07/streamox

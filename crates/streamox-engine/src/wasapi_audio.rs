@@ -1,0 +1,1217 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Real-time Windows WASAPI Audio Engine (`cpal` + `nnnoiseless` RNNoise + Named Pipe FFmpeg feeder).
+//!
+//! Captures:
+//! 1. Real Windows Microphone input (WASAPI) -> resampled to 48 kHz mono `f32`.
+//! 2. Real Windows Desktop / Game audio (WASAPI Loopback on selected output device) -> 48 kHz stereo `f32`.
+//! 3. Soundboard & Alert PCM injection (decoded via `rodio::Decoder` into 48 kHz stereo `f32`).
+//!
+//! Mixes all active sources at 48 kHz / 10 ms (480 samples) with genuine RNNoise AI noise
+//! cancellation, `-1 dB` peak limiter, smooth auto-ducking envelope, real RMS/Peak dBFS
+//! metering, optional live Mic Monitoring, 3-second Mic Signal Diagnostic, and dual Live/VOD
+//! 48 kHz stereo `s16le` PCM feeds into FFmpeg over Windows Named Pipes (`\\.\pipe\...`).
+
+use crate::dsp::{
+    compute_peak_dbfs, compute_rms_dbfs, dbfs_to_meter, mix_stereo_frame, MicDspProcessor,
+    MicDspSettings, AUDIO_FRAME_SAMPLES, AUDIO_SAMPLE_RATE, FLOOR_DBFS,
+};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, StreamConfig};
+use rodio::Source;
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use streamox_core::AppConfig;
+
+static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Real-time RMS & Peak meter reading for one audio bus (zero fake/simulated animation).
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelMeterState {
+    pub rms_l_db: f32,
+    pub rms_r_db: f32,
+    pub peak_l_db: f32,
+    pub peak_r_db: f32,
+    pub rms_l_norm: f32,
+    pub rms_r_norm: f32,
+    pub peak_norm: f32,
+    pub has_signal: bool,
+}
+
+impl Default for ChannelMeterState {
+    fn default() -> Self {
+        Self {
+            rms_l_db: FLOOR_DBFS,
+            rms_r_db: FLOOR_DBFS,
+            peak_l_db: FLOOR_DBFS,
+            peak_r_db: FLOOR_DBFS,
+            rms_l_norm: 0.0,
+            rms_r_norm: 0.0,
+            peak_norm: 0.0,
+            has_signal: false,
+        }
+    }
+}
+
+/// Live mic check & WASAPI engine health diagnostic surfaced in Mixer & Settings.
+#[derive(Debug, Clone)]
+pub struct AudioDiagnostic {
+    pub testing: bool,
+    pub remaining_secs: f32,
+    pub peak_db: f32,
+    pub current_db: f32,
+    pub signal_ok: bool,
+    pub status_text: String,
+    pub mic_stream_active: bool,
+    pub desktop_stream_active: bool,
+    pub active_mic_name: String,
+    pub active_desktop_name: String,
+}
+
+impl Default for AudioDiagnostic {
+    fn default() -> Self {
+        Self {
+            testing: false,
+            remaining_secs: 0.0,
+            peak_db: FLOOR_DBFS,
+            current_db: FLOOR_DBFS,
+            signal_ok: false,
+            status_text: "Ready — click Test Mic".into(),
+            mic_stream_active: false,
+            desktop_stream_active: false,
+            active_mic_name: "System Default".into(),
+            active_desktop_name: "System Default".into(),
+        }
+    }
+}
+
+/// Snapshot of real-time meters across all buses + current diagnostic.
+#[derive(Debug, Clone, Default)]
+pub struct AudioMeterSnapshot {
+    pub mic: ChannelMeterState,
+    pub desktop: ChannelMeterState,
+    pub soundboard: ChannelMeterState,
+    pub master: ChannelMeterState,
+    pub duck_gain_linear: f32,
+    pub diagnostic: AudioDiagnostic,
+}
+
+#[derive(Debug, Clone)]
+struct AudioEngineControl {
+    mic_device: Option<String>,
+    desktop_device: Option<String>,
+    mic_gain_pct: f32,
+    mic_muted: bool,
+    mic_vod: bool,
+    desktop_gain_pct: f32,
+    desktop_muted: bool,
+    desktop_vod: bool,
+    soundboard_gain_pct: f32,
+    soundboard_vod: bool,
+    dsp: MicDspSettings,
+    mic_monitor_enabled: bool,
+    mic_test_until: Option<Instant>,
+    mic_test_peak_db: f32,
+    device_generation: u64,
+}
+
+impl Default for AudioEngineControl {
+    fn default() -> Self {
+        Self {
+            mic_device: None,
+            desktop_device: None,
+            mic_gain_pct: 100.0,
+            mic_muted: false,
+            mic_vod: true,
+            desktop_gain_pct: 100.0,
+            desktop_muted: false,
+            desktop_vod: true,
+            soundboard_gain_pct: 100.0,
+            soundboard_vod: true,
+            dsp: MicDspSettings::default(),
+            mic_monitor_enabled: false,
+            mic_test_until: None,
+            mic_test_peak_db: FLOOR_DBFS,
+            device_generation: 1,
+        }
+    }
+}
+
+struct PcmSubscriber {
+    id: u64,
+    vod_mix: bool,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+}
+
+/// Enumerates real active Windows WASAPI Input Devices (Microphones) with human-readable names.
+pub fn list_wasapi_input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut out = Vec::new();
+    if let Ok(devs) = host.input_devices() {
+        for d in devs {
+            if let Ok(name) = d.name() {
+                let n = name.trim().to_string();
+                if !n.is_empty() && !out.iter().any(|x| x == &n) {
+                    out.push(n);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Enumerates real active Windows WASAPI Output Devices (Speakers/Headphones for Desktop Loopback).
+pub fn list_wasapi_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut out = Vec::new();
+    if let Ok(devs) = host.output_devices() {
+        for d in devs {
+            if let Ok(name) = d.name() {
+                let n = name.trim().to_string();
+                if !n.is_empty() && !out.iter().any(|x| x == &n) {
+                    out.push(n);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn default_wasapi_input_name() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|d| d.name().ok())
+}
+
+pub fn default_wasapi_output_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()
+        .and_then(|d| d.name().ok())
+}
+
+/// Shared real-time Windows WASAPI Audio Engine handle.
+#[derive(Clone)]
+pub struct RealAudioEngine {
+    control: Arc<Mutex<AudioEngineControl>>,
+    meters: Arc<Mutex<AudioMeterSnapshot>>,
+    soundboard_queue: Arc<Mutex<VecDeque<f32>>>,
+    subscribers: Arc<Mutex<Vec<PcmSubscriber>>>,
+    running: Arc<AtomicBool>,
+}
+
+impl RealAudioEngine {
+    /// Starts the background WASAPI Mic capture, Desktop Loopback capture, Monitor output,
+    /// and 48 kHz 10 ms Master Mixer threads.
+    pub fn start(cfg: &AppConfig) -> Self {
+        let control = Arc::new(Mutex::new(AudioEngineControl::default()));
+        let meters = Arc::new(Mutex::new(AudioMeterSnapshot {
+            duck_gain_linear: 1.0,
+            ..Default::default()
+        }));
+        let mic_ring: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
+        let desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
+        let monitor_ring: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
+        let soundboard_queue: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 32)));
+        let subscribers: Arc<Mutex<Vec<PcmSubscriber>>> = Arc::new(Mutex::new(Vec::new()));
+        let running = Arc::new(AtomicBool::new(true));
+
+        let engine = Self {
+            control: control.clone(),
+            meters: meters.clone(),
+            soundboard_queue: soundboard_queue.clone(),
+            subscribers: subscribers.clone(),
+            running: running.clone(),
+        };
+        engine.sync_from_config(cfg);
+
+        // 1. Mic WASAPI input capture worker
+        {
+            let ctrl = control.clone();
+            let ring = mic_ring.clone();
+            let m = meters.clone();
+            let run = running.clone();
+            let _ = std::thread::Builder::new()
+                .name("streamox-wasapi-mic".into())
+                .spawn(move || mic_capture_loop(ctrl, ring, m, run));
+        }
+
+        // 2. Desktop / Game WASAPI Loopback capture worker
+        {
+            let ctrl = control.clone();
+            let ring = desktop_ring.clone();
+            let m = meters.clone();
+            let run = running.clone();
+            let _ = std::thread::Builder::new()
+                .name("streamox-wasapi-loopback".into())
+                .spawn(move || desktop_loopback_loop(ctrl, ring, m, run));
+        }
+
+        // 3. Optional Mic Monitor output playback worker
+        {
+            let ctrl = control.clone();
+            let mon = monitor_ring.clone();
+            let run = running.clone();
+            let _ = std::thread::Builder::new()
+                .name("streamox-wasapi-monitor".into())
+                .spawn(move || mic_monitor_loop(ctrl, mon, run));
+        }
+
+        // 4. 48 kHz 10 ms Master Mixer + DSP + Metering + Named Pipe broadcast thread
+        {
+            let ctrl = control.clone();
+            let m = meters.clone();
+            let sb = soundboard_queue.clone();
+            let subs = subscribers.clone();
+            let run = running.clone();
+            let _ = std::thread::Builder::new()
+                .name("streamox-audio-mixer".into())
+                .spawn(move || {
+                    master_mixer_loop(ctrl, mic_ring, desktop_ring, monitor_ring, sb, m, subs, run)
+                });
+        }
+
+        engine
+    }
+
+    /// Synchronizes all mixer gains, mutes, VOD flags, DSP toggles, and device selections from `AppConfig`.
+    pub fn sync_from_config(&self, cfg: &AppConfig) {
+        let mut g = self.control.lock().unwrap();
+        let dev_changed =
+            g.mic_device != cfg.audio_device || g.desktop_device != cfg.desktop_audio_device;
+        g.mic_device = cfg.audio_device.clone();
+        g.desktop_device = cfg.desktop_audio_device.clone();
+        if dev_changed {
+            g.device_generation = g.device_generation.wrapping_add(1);
+        }
+
+        // Extract Mic strip settings
+        let mic_strip = cfg.audio_channels.iter().find(|c| c.id == "mic");
+        g.mic_gain_pct = mic_strip.map(|c| c.gain_pct).unwrap_or(100.0);
+        g.mic_muted = cfg.mic_muted || mic_strip.map(|c| c.muted).unwrap_or(false);
+        g.mic_vod = mic_strip.map(|c| c.vod_track).unwrap_or(true);
+
+        // Combine desktop/game/app strips into effective desktop bus gain/mute/vod
+        let desk_strips: Vec<_> = cfg
+            .audio_channels
+            .iter()
+            .filter(|c| c.id != "mic")
+            .collect();
+        if desk_strips.is_empty() {
+            g.desktop_gain_pct = 100.0;
+            g.desktop_muted = false;
+            g.desktop_vod = true;
+        } else {
+            // Use the primary active non-mic strip ("game" if present, else max active gain)
+            let primary = desk_strips
+                .iter()
+                .find(|c| c.id == "game" || c.id == "desktop")
+                .copied()
+                .unwrap_or(desk_strips[0]);
+            let all_muted = desk_strips.iter().all(|c| c.muted);
+            g.desktop_muted = all_muted || primary.muted;
+            g.desktop_gain_pct = primary.gain_pct;
+            // If VOD track separation is active and ANY desktop/music strip excludes VOD, reflect that cleanly
+            g.desktop_vod = if cfg.vod_track_enabled {
+                primary.vod_track && !desk_strips.iter().all(|c| !c.vod_track)
+            } else {
+                true
+            };
+        }
+
+        g.dsp = MicDspSettings {
+            ai_noise_cancel: cfg.mic_ai_noise_cancel,
+            auto_ducking: cfg.mic_auto_ducking,
+            duck_depth_db: cfg.mic_duck_depth_db,
+            duck_release_ms: cfg.mic_duck_release_ms,
+            limiter_enabled: cfg.mic_limiter_enabled,
+        };
+        g.mic_monitor_enabled = cfg.mic_monitor_enabled;
+    }
+
+    /// Triggers a 3-second real microphone signal diagnostic check.
+    pub fn start_mic_test(&self) {
+        let mut g = self.control.lock().unwrap();
+        g.mic_test_until = Some(Instant::now() + Duration::from_secs(3));
+        g.mic_test_peak_db = FLOOR_DBFS;
+    }
+
+    /// Returns the latest genuine real-time RMS/Peak dBFS meter snapshot and diagnostic state.
+    pub fn meters_snapshot(&self) -> AudioMeterSnapshot {
+        self.meters.lock().unwrap().clone()
+    }
+
+    /// Returns the real-time meter for a given strip id (`"mic"`, `"game"`, `"desktop"`, etc.).
+    pub fn strip_meter(&self, strip_id: &str, muted: bool, gain_pct: f32) -> ChannelMeterState {
+        if muted || gain_pct <= 0.5 {
+            return ChannelMeterState::default();
+        }
+        let snap = self.meters.lock().unwrap();
+        if strip_id == "mic" {
+            snap.mic
+        } else {
+            // Scale desktop loopback meter proportionally to the strip's relative fader
+            let mut m = snap.desktop;
+            let scale = (gain_pct / 100.0).clamp(0.0, 1.5);
+            if scale < 0.99 || scale > 1.01 {
+                let db_shift = 20.0 * scale.max(1e-4).log10();
+                m.rms_l_db = (m.rms_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                m.rms_r_db = (m.rms_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                m.peak_l_db = (m.peak_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                m.peak_r_db = (m.peak_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
+                m.rms_l_norm = dbfs_to_meter(m.rms_l_db);
+                m.rms_r_norm = dbfs_to_meter(m.rms_r_db);
+                m.peak_norm = dbfs_to_meter(m.peak_l_db.max(m.peak_r_db));
+            }
+            m
+        }
+    }
+
+    /// Injects interleaved 48 kHz stereo `f32` samples directly into the live stream & recording mix.
+    pub fn inject_soundboard_pcm(&self, interleaved_stereo_48k: &[f32]) {
+        if interleaved_stereo_48k.is_empty() {
+            return;
+        }
+        let mut q = self.soundboard_queue.lock().unwrap();
+        // Cap queue at ~15 seconds of stereo 48 kHz audio so memory stays strictly bounded
+        let max_samples = (AUDIO_SAMPLE_RATE as usize) * 2 * 15;
+        if q.len() + interleaved_stereo_48k.len() > max_samples {
+            let drop_n = (q.len() + interleaved_stereo_48k.len()).saturating_sub(max_samples);
+            for _ in 0..drop_n {
+                q.pop_front();
+            }
+        }
+        q.extend(interleaved_stereo_48k.iter().copied());
+    }
+
+    /// Decodes a local `.wav`, `.mp3`, or `.ogg` file on a background thread and injects it
+    /// into the real-time stream/recording mix (at 48 kHz stereo).
+    pub fn inject_audio_file(&self, path: &str, volume: f32) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let owned = trimmed.to_string();
+        let vol = volume.clamp(0.0, 1.5);
+        let engine = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("streamox-sb-decode".into())
+            .spawn(move || {
+                if let Ok(samples) = decode_file_to_stereo_48k(Path::new(&owned), vol) {
+                    engine.inject_soundboard_pcm(&samples);
+                }
+            });
+    }
+
+    /// Clears queued soundboard PCM (used by "Stop All Sounds").
+    pub fn clear_soundboard_queue(&self) {
+        self.soundboard_queue.lock().unwrap().clear();
+    }
+
+    /// Registers a subscriber receiving continuous 48 kHz stereo `s16le` PCM frames.
+    pub fn subscribe_pcm(
+        &self,
+        vod_mix: bool,
+    ) -> (u64, tokio::sync::mpsc::Receiver<Vec<u8>>) {
+        let id = PIPE_SEQ.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = tokio::sync::mpsc::channel(48);
+        self.subscribers
+            .lock()
+            .unwrap()
+            .push(PcmSubscriber { id, vod_mix, tx });
+        (id, rx)
+    }
+
+    pub fn unsubscribe_pcm(&self, id: u64) {
+        self.subscribers.lock().unwrap().retain(|s| s.id != id);
+    }
+
+    pub fn shutdown(&self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Decodes a `.wav`/`.mp3`/`.ogg` file into interleaved 48 kHz stereo `f32` PCM samples.
+fn decode_file_to_stereo_48k(path: &Path, volume: f32) -> anyhow::Result<Vec<f32>> {
+    let file = File::open(path)?;
+    let dec = rodio::Decoder::new(BufReader::new(file))?;
+    let src_rate = dec.sample_rate().max(8000);
+    let src_ch = dec.channels().max(1) as usize;
+    let raw: Vec<f32> = dec.convert_samples::<f32>().collect();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let src_frames = raw.len() / src_ch;
+    let dst_frames =
+        ((src_frames as f64) * (AUDIO_SAMPLE_RATE as f64 / src_rate as f64)).round() as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    for df in 0..dst_frames {
+        let pos = (df as f64) * (src_rate as f64 / AUDIO_SAMPLE_RATE as f64);
+        let i0 = (pos.floor() as usize).min(src_frames.saturating_sub(1));
+        let i1 = (i0 + 1).min(src_frames.saturating_sub(1));
+        let frac = (pos - i0 as f64) as f32;
+        let l0 = raw[i0 * src_ch];
+        let r0 = if src_ch >= 2 { raw[i0 * src_ch + 1] } else { l0 };
+        let l1 = raw[i1 * src_ch];
+        let r1 = if src_ch >= 2 { raw[i1 * src_ch + 1] } else { l1 };
+        out.push(((l0 + (l1 - l0) * frac) * volume).clamp(-1.0, 1.0));
+        out.push(((r0 + (r1 - r0) * frac) * volume).clamp(-1.0, 1.0));
+    }
+    Ok(out)
+}
+
+/// Handle for a running Windows Named Pipe FFmpeg audio feeder. Cancels cleanly on drop.
+pub struct AudioPipeFeederHandle {
+    pub pipe_path: String,
+    engine: RealAudioEngine,
+    sub_id: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+impl AudioPipeFeederHandle {
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.engine.unsubscribe_pcm(self.sub_id);
+    }
+}
+
+impl Drop for AudioPipeFeederHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Creates a Windows Named Pipe (`\\.\pipe\streamox_audio_<tag>_<pid>_<seq>`) and spawns
+/// a tokio task that feeds real-time 48 kHz stereo `s16le` PCM into FFmpeg once FFmpeg connects.
+#[cfg(windows)]
+pub fn spawn_named_pipe_audio_feeder(
+    engine: &RealAudioEngine,
+    tag: &str,
+    vod_mix: bool,
+) -> anyhow::Result<AudioPipeFeederHandle> {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let seq = PIPE_SEQ.fetch_add(1, Ordering::SeqCst);
+    let pid = std::process::id();
+    let pipe_path = format!(r"\\.\pipe\streamox_audio_{tag}_{pid}_{seq}");
+
+    let server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .out_buffer_size(65_536)
+        .create(&pipe_path)
+        .map_err(|e| anyhow::anyhow!("failed to create audio named pipe {pipe_path}: {e}"))?;
+
+    let (sub_id, mut rx) = engine.subscribe_pcm(vod_mix);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_bg = cancel.clone();
+    let eng_bg = engine.clone();
+
+    tokio::spawn(async move {
+        // Wait for FFmpeg to open the named pipe (with clean cancellation polling)
+        let connected = tokio::select! {
+            res = server.connect() => res.is_ok(),
+            _ = async {
+                while !cancel_bg.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } => false,
+        };
+        if !connected {
+            eng_bg.unsubscribe_pcm(sub_id);
+            return;
+        }
+
+        let mut pipe = server;
+        while !cancel_bg.load(Ordering::SeqCst) {
+            match rx.recv().await {
+                Some(chunk) => {
+                    if pipe.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        eng_bg.unsubscribe_pcm(sub_id);
+    });
+
+    Ok(AudioPipeFeederHandle {
+        pipe_path,
+        engine: engine.clone(),
+        sub_id,
+        cancel,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn spawn_named_pipe_audio_feeder(
+    engine: &RealAudioEngine,
+    tag: &str,
+    vod_mix: bool,
+) -> anyhow::Result<AudioPipeFeederHandle> {
+    let (sub_id, _rx) = engine.subscribe_pcm(vod_mix);
+    Ok(AudioPipeFeederHandle {
+        pipe_path: format!("/tmp/streamox_audio_{tag}.pcm"),
+        engine: engine.clone(),
+        sub_id,
+        cancel: Arc::new(AtomicBool::new(false)),
+    })
+}
+
+fn find_input_device(name: Option<&str>) -> Option<(cpal::Device, String)> {
+    let host = cpal::default_host();
+    if let Some(target) = name.filter(|s| !s.trim().is_empty()) {
+        if let Ok(devs) = host.input_devices() {
+            for d in devs {
+                if let Ok(n) = d.name() {
+                    if n.eq_ignore_ascii_case(target.trim()) {
+                        return Some((d, n));
+                    }
+                }
+            }
+        }
+    }
+    let d = host.default_input_device()?;
+    let n = d.name().unwrap_or_else(|_| "Default Microphone".into());
+    Some((d, n))
+}
+
+fn find_output_device(name: Option<&str>) -> Option<(cpal::Device, String)> {
+    let host = cpal::default_host();
+    if let Some(target) = name.filter(|s| !s.trim().is_empty()) {
+        if let Ok(devs) = host.output_devices() {
+            for d in devs {
+                if let Ok(n) = d.name() {
+                    if n.eq_ignore_ascii_case(target.trim()) {
+                        return Some((d, n));
+                    }
+                }
+            }
+        }
+    }
+    let d = host.default_output_device()?;
+    let n = d.name().unwrap_or_else(|_| "Default Output".into());
+    Some((d, n))
+}
+
+fn push_resampled_mono(ring: &Arc<Mutex<VecDeque<f32>>>, mono: &[f32], src_rate: u32) {
+    if mono.is_empty() {
+        return;
+    }
+    let mut q = ring.lock().unwrap();
+    let max_buf = AUDIO_FRAME_SAMPLES * 12;
+    if src_rate == AUDIO_SAMPLE_RATE {
+        q.extend(mono.iter().copied());
+    } else {
+        let ratio = src_rate as f64 / AUDIO_SAMPLE_RATE as f64;
+        let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let i0 = (pos.floor() as usize).min(mono.len() - 1);
+            let i1 = (i0 + 1).min(mono.len() - 1);
+            let frac = (pos - i0 as f64) as f32;
+            q.push_back(mono[i0] + (mono[i1] - mono[i0]) * frac);
+        }
+    }
+    while q.len() > max_buf {
+        q.pop_front();
+    }
+}
+
+fn push_resampled_stereo(
+    ring: &Arc<Mutex<VecDeque<(f32, f32)>>>,
+    frames: &[(f32, f32)],
+    src_rate: u32,
+) {
+    if frames.is_empty() {
+        return;
+    }
+    let mut q = ring.lock().unwrap();
+    let max_buf = AUDIO_FRAME_SAMPLES * 12;
+    if src_rate == AUDIO_SAMPLE_RATE {
+        q.extend(frames.iter().copied());
+    } else {
+        let ratio = src_rate as f64 / AUDIO_SAMPLE_RATE as f64;
+        let out_len = ((frames.len() as f64) / ratio).round().max(1.0) as usize;
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let i0 = (pos.floor() as usize).min(frames.len() - 1);
+            let i1 = (i0 + 1).min(frames.len() - 1);
+            let frac = (pos - i0 as f64) as f32;
+            let l = frames[i0].0 + (frames[i1].0 - frames[i0].0) * frac;
+            let r = frames[i0].1 + (frames[i1].1 - frames[i0].1) * frac;
+            q.push_back((l, r));
+        }
+    }
+    while q.len() > max_buf {
+        q.pop_front();
+    }
+}
+
+fn mic_capture_loop(
+    control: Arc<Mutex<AudioEngineControl>>,
+    mic_ring: Arc<Mutex<VecDeque<f32>>>,
+    meters: Arc<Mutex<AudioMeterSnapshot>>,
+    running: Arc<AtomicBool>,
+) {
+    while running.load(Ordering::SeqCst) {
+        let (target_name, gen) = {
+            let g = control.lock().unwrap();
+            (g.mic_device.clone(), g.device_generation)
+        };
+
+        let Some((device, active_name)) = find_input_device(target_name.as_deref()) else {
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.mic_stream_active = false;
+                m.diagnostic.active_mic_name = "No Microphone Found".into();
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        };
+
+        let supported = match device.default_input_config() {
+            Ok(c) => c,
+            Err(_) => {
+                if let Ok(mut m) = meters.lock() {
+                    m.diagnostic.mic_stream_active = false;
+                }
+                std::thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+        };
+
+        let channels = supported.channels().max(1) as usize;
+        let sample_rate = supported.sample_rate().0;
+        let sample_fmt = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let ring_cb = mic_ring.clone();
+
+        let err_fn = |_err| {};
+        let stream_res = match sample_fmt {
+            SampleFormat::F32 => device.build_input_stream(
+                &config,
+                move |data: &[f32], _| {
+                    let frames = data.len() / channels;
+                    let mut mono = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let mut sum = 0.0_f32;
+                        for c in 0..channels {
+                            sum += data[f * channels + c];
+                        }
+                        mono.push(sum / channels as f32);
+                    }
+                    push_resampled_mono(&ring_cb, &mono, sample_rate);
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::I16 => device.build_input_stream(
+                &config,
+                move |data: &[i16], _| {
+                    let frames = data.len() / channels;
+                    let mut mono = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let mut sum = 0.0_f32;
+                        for c in 0..channels {
+                            sum += data[f * channels + c] as f32 / 32768.0;
+                        }
+                        mono.push(sum / channels as f32);
+                    }
+                    push_resampled_mono(&ring_cb, &mono, sample_rate);
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::U16 => device.build_input_stream(
+                &config,
+                move |data: &[u16], _| {
+                    let frames = data.len() / channels;
+                    let mut mono = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let mut sum = 0.0_f32;
+                        for c in 0..channels {
+                            sum += (data[f * channels + c] as f32 / 32768.0) - 1.0;
+                        }
+                        mono.push(sum / channels as f32);
+                    }
+                    push_resampled_mono(&ring_cb, &mono, sample_rate);
+                },
+                err_fn,
+                None,
+            ),
+            _ => {
+                std::thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+        };
+
+        let Ok(stream) = stream_res else {
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.mic_stream_active = false;
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        };
+
+        if stream.play().is_err() {
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        }
+
+        if let Ok(mut m) = meters.lock() {
+            m.diagnostic.mic_stream_active = true;
+            m.diagnostic.active_mic_name = active_name;
+        }
+
+        while running.load(Ordering::SeqCst) {
+            let cur_gen = control.lock().unwrap().device_generation;
+            if cur_gen != gen {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        drop(stream);
+    }
+}
+
+/// Captures Windows Desktop / Game audio via WASAPI Loopback on the selected Output device.
+/// In `cpal` on Windows WASAPI, opening `build_input_stream` on an output `Device` uses
+/// `AUDCLNT_STREAMFLAGS_LOOPBACK` natively without virtual audio cables!
+fn desktop_loopback_loop(
+    control: Arc<Mutex<AudioEngineControl>>,
+    desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
+    meters: Arc<Mutex<AudioMeterSnapshot>>,
+    running: Arc<AtomicBool>,
+) {
+    while running.load(Ordering::SeqCst) {
+        let (target_name, gen) = {
+            let g = control.lock().unwrap();
+            (g.desktop_device.clone(), g.device_generation)
+        };
+
+        let Some((device, active_name)) = find_output_device(target_name.as_deref()) else {
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.desktop_stream_active = false;
+                m.diagnostic.active_desktop_name = "No Output Device Found".into();
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        };
+
+        let supported = match device.default_output_config() {
+            Ok(c) => c,
+            Err(_) => {
+                if let Ok(mut m) = meters.lock() {
+                    m.diagnostic.desktop_stream_active = false;
+                }
+                std::thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+        };
+
+        let channels = supported.channels().max(1) as usize;
+        let sample_rate = supported.sample_rate().0;
+        let sample_fmt = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let ring_cb = desktop_ring.clone();
+
+        let err_fn = |_err| {};
+        let stream_res = match sample_fmt {
+            SampleFormat::F32 => device.build_input_stream(
+                &config,
+                move |data: &[f32], _| {
+                    let frames = data.len() / channels;
+                    let mut st = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let l = data[f * channels];
+                        let r = if channels >= 2 { data[f * channels + 1] } else { l };
+                        st.push((l, r));
+                    }
+                    push_resampled_stereo(&ring_cb, &st, sample_rate);
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::I16 => device.build_input_stream(
+                &config,
+                move |data: &[i16], _| {
+                    let frames = data.len() / channels;
+                    let mut st = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let l = data[f * channels] as f32 / 32768.0;
+                        let r = if channels >= 2 {
+                            data[f * channels + 1] as f32 / 32768.0
+                        } else {
+                            l
+                        };
+                        st.push((l, r));
+                    }
+                    push_resampled_stereo(&ring_cb, &st, sample_rate);
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::U16 => device.build_input_stream(
+                &config,
+                move |data: &[u16], _| {
+                    let frames = data.len() / channels;
+                    let mut st = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let l = (data[f * channels] as f32 / 32768.0) - 1.0;
+                        let r = if channels >= 2 {
+                            (data[f * channels + 1] as f32 / 32768.0) - 1.0
+                        } else {
+                            l
+                        };
+                        st.push((l, r));
+                    }
+                    push_resampled_stereo(&ring_cb, &st, sample_rate);
+                },
+                err_fn,
+                None,
+            ),
+            _ => {
+                std::thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+        };
+
+        let Ok(stream) = stream_res else {
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.desktop_stream_active = false;
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        };
+
+        if stream.play().is_err() {
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        }
+
+        if let Ok(mut m) = meters.lock() {
+            m.diagnostic.desktop_stream_active = true;
+            m.diagnostic.active_desktop_name = active_name;
+        }
+
+        while running.load(Ordering::SeqCst) {
+            let cur_gen = control.lock().unwrap().device_generation;
+            if cur_gen != gen {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        drop(stream);
+    }
+}
+
+/// Optional real-time microphone monitoring playback loop (active only when `mic_monitor_enabled`).
+fn mic_monitor_loop(
+    control: Arc<Mutex<AudioEngineControl>>,
+    monitor_ring: Arc<Mutex<VecDeque<f32>>>,
+    running: Arc<AtomicBool>,
+) {
+    while running.load(Ordering::SeqCst) {
+        let enabled = control.lock().unwrap().mic_monitor_enabled;
+        if !enabled {
+            monitor_ring.lock().unwrap().clear();
+            std::thread::sleep(Duration::from_millis(120));
+            continue;
+        }
+
+        let Some((device, _)) = find_output_device(None) else {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        let Ok(supported) = device.default_output_config() else {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+
+        let channels = supported.channels().max(1) as usize;
+        let sample_fmt = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let ring_cb = monitor_ring.clone();
+
+        let err_fn = |_| {};
+        let stream_res = match sample_fmt {
+            SampleFormat::F32 => device.build_output_stream(
+                &config,
+                move |out: &mut [f32], _| {
+                    let mut q = ring_cb.lock().unwrap();
+                    let frames = out.len() / channels;
+                    for f in 0..frames {
+                        let s = q.pop_front().unwrap_or(0.0);
+                        for c in 0..channels {
+                            out[f * channels + c] = s;
+                        }
+                    }
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::I16 => device.build_output_stream(
+                &config,
+                move |out: &mut [i16], _| {
+                    let mut q = ring_cb.lock().unwrap();
+                    let frames = out.len() / channels;
+                    for f in 0..frames {
+                        let s = (q.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        for c in 0..channels {
+                            out[f * channels + c] = s;
+                        }
+                    }
+                },
+                err_fn,
+                None,
+            ),
+            _ => {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
+
+        let Ok(stream) = stream_res else {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        let _ = stream.play();
+
+        while running.load(Ordering::SeqCst) && control.lock().unwrap().mic_monitor_enabled {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        drop(stream);
+    }
+}
+
+fn update_meter_state(prev: ChannelMeterState, l_buf: &[f32], r_buf: &[f32]) -> ChannelMeterState {
+    let rms_l_db = compute_rms_dbfs(l_buf);
+    let rms_r_db = compute_rms_dbfs(r_buf);
+    let cur_peak_l = compute_peak_dbfs(l_buf);
+    let cur_peak_r = compute_peak_dbfs(r_buf);
+    // Smooth peak-hold decay (~12 dB/sec = 0.12 dB per 10 ms frame)
+    let peak_l_db = cur_peak_l.max((prev.peak_l_db - 0.35).max(FLOOR_DBFS));
+    let peak_r_db = cur_peak_r.max((prev.peak_r_db - 0.35).max(FLOOR_DBFS));
+    let rms_l_norm = dbfs_to_meter(rms_l_db);
+    let rms_r_norm = dbfs_to_meter(rms_r_db);
+    let peak_norm = dbfs_to_meter(peak_l_db.max(peak_r_db));
+    ChannelMeterState {
+        rms_l_db,
+        rms_r_db,
+        peak_l_db,
+        peak_r_db,
+        rms_l_norm,
+        rms_r_norm,
+        peak_norm,
+        has_signal: rms_l_db > -55.0 || rms_r_db > -55.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn master_mixer_loop(
+    control: Arc<Mutex<AudioEngineControl>>,
+    mic_ring: Arc<Mutex<VecDeque<f32>>>,
+    desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
+    monitor_ring: Arc<Mutex<VecDeque<f32>>>,
+    soundboard_queue: Arc<Mutex<VecDeque<f32>>>,
+    meters: Arc<Mutex<AudioMeterSnapshot>>,
+    subscribers: Arc<Mutex<Vec<PcmSubscriber>>>,
+    running: Arc<AtomicBool>,
+) {
+    let mut dsp = MicDspProcessor::new();
+    let frame_dur = Duration::from_millis(10);
+    let mut next_tick = Instant::now();
+
+    let mut mic_frame = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut desk_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut desk_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut sb_interleaved = [0.0_f32; AUDIO_FRAME_SAMPLES * 2];
+    let mut sb_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut sb_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
+
+    while running.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        if next_tick > now {
+            std::thread::sleep(next_tick - now);
+        }
+        next_tick += frame_dur;
+        if Instant::now().saturating_duration_since(next_tick) > Duration::from_millis(100) {
+            next_tick = Instant::now() + frame_dur;
+        }
+
+        // Snapshot control settings
+        let ctrl = control.lock().unwrap().clone();
+
+        // 1. Pop 480 mono mic samples
+        {
+            let mut q = mic_ring.lock().unwrap();
+            for s in &mut mic_frame {
+                *s = q.pop_front().unwrap_or(0.0);
+            }
+        }
+
+        // 2. Pop 480 stereo desktop loopback samples
+        {
+            let mut q = desktop_ring.lock().unwrap();
+            for i in 0..AUDIO_FRAME_SAMPLES {
+                let (l, r) = q.pop_front().unwrap_or((0.0, 0.0));
+                desk_l[i] = l;
+                desk_r[i] = r;
+            }
+        }
+
+        // 3. Pop 480 interleaved stereo soundboard/alert samples
+        {
+            let mut q = soundboard_queue.lock().unwrap();
+            for i in 0..AUDIO_FRAME_SAMPLES {
+                let l = q.pop_front().unwrap_or(0.0);
+                let r = q.pop_front().unwrap_or(0.0);
+                sb_interleaved[i * 2] = l;
+                sb_interleaved[i * 2 + 1] = r;
+                sb_l[i] = l;
+                sb_r[i] = r;
+            }
+        }
+
+        // 4. Run real Mic DSP (RNNoise AI Noise Cancel + Limiter + Auto-Ducking envelope)
+        let (_vad, duck_linear) = dsp.process_frame_480(&mut mic_frame, ctrl.dsp);
+
+        // 5. Feed mic monitor output if enabled
+        if ctrl.mic_monitor_enabled && !ctrl.mic_muted {
+            let mut mon = monitor_ring.lock().unwrap();
+            let mg = (ctrl.mic_gain_pct / 100.0).clamp(0.0, 1.5);
+            for &s in &mic_frame {
+                mon.push_back((s * mg).clamp(-1.0, 1.0));
+            }
+            while mon.len() > AUDIO_FRAME_SAMPLES * 6 {
+                mon.pop_front();
+            }
+        }
+
+        // 6. Compute real per-bus post-fader buffers for genuine RMS/Peak dBFS metering
+        let mic_g = if ctrl.mic_muted {
+            0.0
+        } else {
+            (ctrl.mic_gain_pct / 100.0).clamp(0.0, 1.5)
+        };
+        let mut mic_metered = [0.0_f32; AUDIO_FRAME_SAMPLES];
+        for i in 0..AUDIO_FRAME_SAMPLES {
+            mic_metered[i] = (mic_frame[i] * mic_g).clamp(-1.0, 1.0);
+        }
+
+        let desk_g = if ctrl.desktop_muted {
+            0.0
+        } else {
+            (ctrl.desktop_gain_pct / 100.0).clamp(0.0, 1.5) * duck_linear
+        };
+        let mut desk_l_m = [0.0_f32; AUDIO_FRAME_SAMPLES];
+        let mut desk_r_m = [0.0_f32; AUDIO_FRAME_SAMPLES];
+        for i in 0..AUDIO_FRAME_SAMPLES {
+            desk_l_m[i] = (desk_l[i] * desk_g).clamp(-1.0, 1.0);
+            desk_r_m[i] = (desk_r[i] * desk_g).clamp(-1.0, 1.0);
+        }
+
+        // 7. Produce synchronized Live & VOD 48 kHz stereo s16le PCM frames
+        let mixed = mix_stereo_frame(
+            &mic_frame,
+            ctrl.mic_gain_pct,
+            ctrl.mic_muted,
+            ctrl.mic_vod,
+            &desk_l,
+            &desk_r,
+            ctrl.desktop_gain_pct,
+            ctrl.desktop_muted,
+            ctrl.desktop_vod,
+            &sb_interleaved,
+            ctrl.soundboard_gain_pct,
+            ctrl.soundboard_vod,
+            duck_linear,
+            ctrl.dsp.limiter_enabled,
+        );
+
+        // 8. Update genuine real-time meters & 3-second Mic Check diagnostic
+        let raw_mic_db = compute_peak_dbfs(&mic_frame);
+        let raw_mic_rms = compute_rms_dbfs(&mic_frame);
+        {
+            let mut m = meters.lock().unwrap();
+            m.mic = update_meter_state(m.mic, &mic_metered, &mic_metered);
+            m.desktop = update_meter_state(m.desktop, &desk_l_m, &desk_r_m);
+            m.soundboard = update_meter_state(m.soundboard, &sb_l, &sb_r);
+            m.master.rms_l_db = mixed.live_rms_l_db;
+            m.master.rms_r_db = mixed.live_rms_r_db;
+            m.master.peak_l_db = mixed
+                .live_peak_db
+                .max((m.master.peak_l_db - 0.35).max(FLOOR_DBFS));
+            m.master.peak_r_db = m.master.peak_l_db;
+            m.master.rms_l_norm = dbfs_to_meter(m.master.rms_l_db);
+            m.master.rms_r_norm = dbfs_to_meter(m.master.rms_r_db);
+            m.master.peak_norm = dbfs_to_meter(m.master.peak_l_db);
+            m.master.has_signal = m.master.rms_l_db > -55.0 || m.master.rms_r_db > -55.0;
+            m.duck_gain_linear = duck_linear;
+
+            // Update diagnostic state
+            m.diagnostic.current_db = raw_mic_rms;
+            if let Some(until) = ctrl.mic_test_until {
+                let mut cg = control.lock().unwrap();
+                cg.mic_test_peak_db = cg.mic_test_peak_db.max(raw_mic_db);
+                let peak = cg.mic_test_peak_db;
+                let now_t = Instant::now();
+                if now_t < until {
+                    let rem = (until - now_t).as_secs_f32();
+                    m.diagnostic.testing = true;
+                    m.diagnostic.remaining_secs = rem;
+                    m.diagnostic.peak_db = peak;
+                    m.diagnostic.signal_ok = peak > -45.0;
+                    m.diagnostic.status_text = format!("Listening... ({rem:.1}s) peak {peak:.1} dB");
+                } else {
+                    cg.mic_test_until = None;
+                    m.diagnostic.testing = false;
+                    m.diagnostic.remaining_secs = 0.0;
+                    m.diagnostic.peak_db = peak;
+                    m.diagnostic.signal_ok = peak > -45.0;
+                    m.diagnostic.status_text = if m.diagnostic.signal_ok {
+                        format!("Audio OK — Signal Detected ({peak:.1} dB)")
+                    } else if !m.diagnostic.mic_stream_active {
+                        "No Mic Device Active — check Windows Sound Settings".into()
+                    } else {
+                        "No Mic Signal — check mute / Windows mic permissions".into()
+                    };
+                }
+            } else if m.diagnostic.mic_stream_active && raw_mic_db > -45.0 {
+                m.diagnostic.signal_ok = true;
+                m.diagnostic.peak_db = m.diagnostic.peak_db.max(raw_mic_db);
+                if m.diagnostic.status_text.starts_with("Ready") {
+                    m.diagnostic.status_text =
+                        format!("Audio OK — Signal Detected ({raw_mic_db:.1} dB)");
+                }
+            }
+        }
+
+        // 9. Broadcast synchronized PCM frames to all FFmpeg Named Pipe subscribers (non-blocking)
+        {
+            let mut subs = subscribers.lock().unwrap();
+            subs.retain(|s| {
+                let data = if s.vod_mix {
+                    mixed.vod_s16le.clone()
+                } else {
+                    mixed.live_s16le.clone()
+                };
+                match s.tx.try_send(data) {
+                    Ok(()) => true,
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => true, // Drop oldest frame, never block audio thread
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+                }
+            });
+        }
+    }
+}

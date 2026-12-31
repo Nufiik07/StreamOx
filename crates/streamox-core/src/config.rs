@@ -977,28 +977,99 @@ pub enum SceneTransitionKind {
     Slide,
     PixelDissolve,
     GlitchFlash,
+    Stinger,
 }
 
 impl SceneTransitionKind {
     pub fn label(self) -> &'static str {
         match self {
             SceneTransitionKind::Cut => "Cut",
-            SceneTransitionKind::SmoothFade => "Smooth Fade",
+            SceneTransitionKind::SmoothFade => "Fade",
             SceneTransitionKind::Slide => "Slide",
             SceneTransitionKind::PixelDissolve => "Pixel Dissolve",
             SceneTransitionKind::GlitchFlash => "Glitch Flash",
+            SceneTransitionKind::Stinger => "Stinger",
         }
     }
 
-    pub fn all() -> [SceneTransitionKind; 5] {
+    pub fn all() -> [SceneTransitionKind; 6] {
         [
-            SceneTransitionKind::Cut,
             SceneTransitionKind::SmoothFade,
+            SceneTransitionKind::Cut,
             SceneTransitionKind::Slide,
             SceneTransitionKind::PixelDissolve,
             SceneTransitionKind::GlitchFlash,
+            SceneTransitionKind::Stinger,
         ]
     }
+}
+
+/// Named Streaming Profile (stored independently from Scene Collections, e.g. `Kick_Profile`, `Twitch_Main`, `IRL_Setup`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamProfile {
+    pub name: String,
+    pub destination: StreamDestination,
+    pub resolution: Resolution,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub encoder: EncoderKind,
+    pub audio_bitrate_kbps: u32,
+    pub bandwidth_test: bool,
+}
+
+impl Default for StreamProfile {
+    fn default() -> Self {
+        Self {
+            name: "Default".into(),
+            destination: StreamDestination::Twitch,
+            resolution: Resolution::P1080,
+            fps: 60,
+            bitrate_kbps: 6000,
+            encoder: EncoderKind::Nvenc,
+            audio_bitrate_kbps: 160,
+            bandwidth_test: true,
+        }
+    }
+}
+
+pub fn default_profiles() -> Vec<StreamProfile> {
+    vec![
+        StreamProfile {
+            name: "Default".into(),
+            ..Default::default()
+        },
+        StreamProfile {
+            name: "Twitch_Main".into(),
+            destination: StreamDestination::Twitch,
+            resolution: Resolution::P1080,
+            fps: 60,
+            bitrate_kbps: 6000,
+            encoder: EncoderKind::Nvenc,
+            audio_bitrate_kbps: 160,
+            bandwidth_test: false,
+        },
+        StreamProfile {
+            name: "Kick_Profile".into(),
+            destination: StreamDestination::Kick,
+            resolution: Resolution::P1080,
+            fps: 60,
+            bitrate_kbps: 8000,
+            encoder: EncoderKind::Nvenc,
+            audio_bitrate_kbps: 192,
+            bandwidth_test: false,
+        },
+        StreamProfile {
+            name: "IRL_Setup".into(),
+            destination: StreamDestination::Twitch,
+            resolution: Resolution::P720,
+            fps: 30,
+            bitrate_kbps: 3500,
+            encoder: EncoderKind::Nvenc,
+            audio_bitrate_kbps: 128,
+            bandwidth_test: false,
+        },
+    ]
 }
 
 /// One step inside a Multi-Action Studio Macro.
@@ -1423,6 +1494,15 @@ pub struct AppConfig {
     pub github_update_repo: String,
     pub check_updates_on_startup: bool,
 
+    // v1.3 Studio Mode, Vertical dB Mixer, Virtual Camera, Profiles & Localization
+    pub language: crate::i18n::AppLanguage,
+    pub studio_mode_enabled: bool,
+    pub mixer_vertical_meters: bool,
+    pub virtual_cam_device_name: String,
+    pub active_profile: String,
+    pub active_collection: String,
+    pub scene_collections: Vec<String>,
+
     // Overlays & alerts
     pub scene_path: PathBuf,
     pub overlay_animations_enabled: bool,
@@ -1495,6 +1575,7 @@ pub struct AppConfig {
     pub audio_channels: Vec<AudioChannelConfig>,
     pub title_presets: Vec<TitlePreset>,
     pub macros: Vec<StudioMacro>,
+    pub profiles: Vec<StreamProfile>,
 }
 
 impl Default for AppConfig {
@@ -1555,8 +1636,15 @@ impl Default for AppConfig {
             perf_sleep_enabled: false,
             perf_sleep_target: PerformanceSleepTarget::KeepChatOnly,
             composite_overlays_into_stream: true,
-            github_update_repo: "streamox/streamox".into(),
+            github_update_repo: "Nufiik07/streamox".into(),
             check_updates_on_startup: false,
+            language: crate::i18n::AppLanguage::En,
+            studio_mode_enabled: false,
+            mixer_vertical_meters: true,
+            virtual_cam_device_name: "StreamOx Virtual Camera".into(),
+            active_profile: "Default".into(),
+            active_collection: "Default".into(),
+            scene_collections: vec!["Default".into()],
             scene_path: PathBuf::from("scene.json"),
             overlay_animations_enabled: true,
             alert_duration_secs: 5.0,
@@ -1617,6 +1705,7 @@ impl Default for AppConfig {
             audio_channels: default_audio_channels(),
             title_presets: default_title_presets(),
             macros: default_macros(),
+            profiles: default_profiles(),
         }
     }
 }

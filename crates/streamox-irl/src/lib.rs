@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! StreamOx v1.0 Home-PC IRL Engine:
 //! - Built-in SRT Listener ingest (Moblin / Larix / USB-C capture card)
 //! - Automatic Disconnect Protection state machine (NOALBS replacement with hysteresis)

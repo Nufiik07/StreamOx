@@ -5,9 +5,8 @@ use crate::media::OverlayMediaCache;
 use crate::scene::{
     days_since_date_str, ensure_readable_on_dark, fallback_user_color, format_timer_secs,
     parse_hex_color, win_rate_pct, CountdownMode, CounterMode, DrawLayer, DrawStroke,
-    DrawStrokeKind, DrawTool, OverlayPetSpecies, OverlayPetStyle, OverlayScene, OverlayTheme,
-    OverlayWidget, PrivacyMaskMode, StatusBadgeMode, WebcamShape, WidgetKind,
-    DEFAULT_DRAW_FADE_SECS,
+    DrawStrokeKind, DrawTool, OverlayScene, OverlayTheme, OverlayWidget, PrivacyMaskMode,
+    SourceFilterKind, StatusBadgeMode, WebcamShape, WidgetKind, DEFAULT_DRAW_FADE_SECS,
 };
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Stroke,
@@ -498,6 +497,7 @@ pub enum StageTransitionStyle {
     Slide,
     PixelDissolve,
     GlitchFlash,
+    Stinger,
 }
 
 #[derive(Debug, Clone)]
@@ -590,6 +590,10 @@ pub struct StageVisualState {
     pub pixel_stage_scanlines: bool,
     pub synced_accent: Option<Color32>,
     pub emote_textures: std::collections::HashMap<String, TextureId>,
+    /// Optional snapshot of scenes so `NestedScene` layers render cleanly with recursion depth guard.
+    pub nested_scenes: Vec<OverlayScene>,
+    /// Live chat count used by Pets 2.0 to glance subtly toward incoming chat messages.
+    pub chat_count: usize,
 }
 
 fn scale_of(scene: &OverlayScene, rect: Rect) -> f32 {
@@ -1106,7 +1110,49 @@ fn render_widget(
     } else {
         crate::scene::AnimFrameTransform::default()
     };
-    let op = (w.opacity * anim_tf.alpha_mul).clamp(0.0, 1.0);
+    // Evaluate active SourceFilter overrides (Crop/Pad, Color Correction opacity, Corner/Border, Shadow/Glow, Blur/Pixelate)
+    let mut flt_opacity = 1.0_f32;
+    let mut flt_crop = [w.style.crop_top, w.style.crop_bottom, w.style.crop_left, w.style.crop_right];
+    let mut flt_corner: Option<f32> = w.style.corner_radius;
+    let mut flt_border: Option<(f32, Color32)> = None;
+    let mut flt_blur_pixelate: Option<(bool, f32)> = None;
+    let mut flt_shadow_blur = w.style.shadow_blur;
+    let mut flt_outer_glow = w.style.outer_glow;
+    let mut flt_glow_color = parse_hex_color(&w.style.border_color);
+
+    for f in &w.filters {
+        if !f.enabled {
+            continue;
+        }
+        match &f.kind {
+            SourceFilterKind::CropPad { top, bottom, left, right } => {
+                flt_crop[0] = (flt_crop[0] + *top).clamp(0.0, 0.45);
+                flt_crop[1] = (flt_crop[1] + *bottom).clamp(0.0, 0.45);
+                flt_crop[2] = (flt_crop[2] + *left).clamp(0.0, 0.45);
+                flt_crop[3] = (flt_crop[3] + *right).clamp(0.0, 0.45);
+            }
+            SourceFilterKind::ColorCorrection { opacity, .. } => {
+                flt_opacity *= opacity.clamp(0.05, 1.0);
+            }
+            SourceFilterKind::CornerBorder { corner_radius, border_width, border_color } => {
+                flt_corner = Some(*corner_radius);
+                if *border_width > 0.1 {
+                    flt_border = Some((*border_width, parse_hex_color(border_color)));
+                }
+            }
+            SourceFilterKind::BlurPixelate { pixelate, strength } => {
+                flt_blur_pixelate = Some((*pixelate, strength.clamp(0.1, 1.0)));
+            }
+            SourceFilterKind::ShadowGlow { shadow_blur, outer_glow, glow_color } => {
+                flt_shadow_blur = flt_shadow_blur.max(*shadow_blur);
+                flt_outer_glow = flt_outer_glow.max(*outer_glow);
+                flt_glow_color = parse_hex_color(glow_color);
+            }
+            _ => {}
+        }
+    }
+
+    let op = (w.opacity * flt_opacity * anim_tf.alpha_mul).clamp(0.0, 1.0);
     let alpha_u8 = (op * 255.0) as u8;
     let scaled_sz = wr.size() * anim_tf.scale;
     let wr = Rect::from_center_size(
@@ -1114,26 +1160,26 @@ fn render_widget(
         scaled_sz,
     );
 
-    // Apply Photoshop-lite drop shadow & outer glow behind widget before drawing content
-    let cr_override = w.style.corner_radius.map(|r| radius(r * s)).unwrap_or_else(|| radius(spec.corner_base * s));
-    if w.style.shadow_blur > 0.5 && op > 0.02 {
+    // Apply Photoshop-lite + Filter drop shadow & outer glow behind widget before drawing content
+    let cr_override = flt_corner.map(|r| radius(r * s)).unwrap_or_else(|| radius(spec.corner_base * s));
+    if flt_shadow_blur > 0.5 && op > 0.02 {
         let sc = parse_hex_color(&w.style.shadow_color);
         let sh_r = wr
             .translate(vec2(w.style.shadow_offset[0] * s, w.style.shadow_offset[1] * s))
-            .expand((w.style.shadow_blur * 0.25 * s).clamp(1.0, 14.0));
+            .expand((flt_shadow_blur * 0.25 * s).clamp(1.0, 14.0));
         painter.rect_filled(
             sh_r,
             cr_override,
             Color32::from_rgba_unmultiplied(sc.r(), sc.g(), sc.b(), (110.0 * op) as u8),
         );
     }
-    if (w.style.outer_glow > 0.5 || w.style.blend_mode == crate::scene::LayerBlendMode::AdditiveGlow) && op > 0.02 {
+    if (flt_outer_glow > 0.5 || w.style.blend_mode == crate::scene::LayerBlendMode::AdditiveGlow) && op > 0.02 {
         let gc = if let Some(hue) = anim_tf.rgb_hue_deg {
             hsv_to_rgb_color(hue, 0.85, 1.0)
         } else {
-            parse_hex_color(&w.style.border_color)
+            flt_glow_color
         };
-        let gx = (w.style.outer_glow.max(6.0) * 0.35 * s * anim_tf.glow_mul).clamp(2.0, 18.0);
+        let gx = (flt_outer_glow.max(6.0) * 0.35 * s * anim_tf.glow_mul).clamp(2.0, 18.0);
         painter.rect_stroke(
             wr.expand(gx * 0.45),
             cr_override,
@@ -1685,21 +1731,32 @@ fn render_widget(
             style,
             show_speech_bubble,
             show_stats_bar,
+            accessory,
+            custom_image_path,
         } => {
-            render_pet_widget(
+            crate::pets_sprites::render_pet_v2(
+                ctx,
                 painter,
                 wr,
                 s,
                 op,
                 *species,
                 *style,
+                *accessory,
+                custom_image_path,
                 *show_speech_bubble,
                 *show_stats_bar,
                 &stage.pet,
-                spec,
+                spec.card_rgb,
+                spec.accent,
+                spec.accent_bright,
+                spec.corner_base,
+                spec.pixel_bevel,
                 time,
                 stage.animations_enabled,
                 edit_mode,
+                stage.chat_count,
+                media,
             );
         }
 
@@ -2621,10 +2678,170 @@ fn render_widget(
                 painter.text(b.center(), Align2::CENTER_CENTER, guest_label, FontId::monospace((11.5 * s).max(7.0)), TEXT_PRIMARY);
             }
         }
+
+        WidgetKind::DisplayCapture { monitor_index, capture_cursor } => {
+            let u0 = flt_crop[2];
+            let u1 = (1.0 - flt_crop[3]).max(u0 + 0.05);
+            let v0 = flt_crop[0];
+            let v1 = (1.0 - flt_crop[1]).max(v0 + 0.05);
+            let uv = Rect::from_min_max(pos2(u0, v0), pos2(u1, v1));
+            if let Some(tid) = stage.preview_texture {
+                painter.image(tid, wr, uv, Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8));
+            } else {
+                painter.rect_filled(wr, cr_override, Color32::from_rgba_unmultiplied(12, 13, 18, alpha_u8));
+                painter.rect_stroke(wr, cr_override, Stroke::new(1.0_f32, Color32::from_rgb(0x28, 0x28, 0x32)), StrokeKind::Inside);
+                painter.text(
+                    pos2(wr.center().x, wr.center().y - 8.0 * s),
+                    Align2::CENTER_CENTER,
+                    format!("DISPLAY {} CAPTURE", monitor_index + 1),
+                    FontId::monospace((18.0 * s).max(9.5)),
+                    TEXT_PRIMARY,
+                );
+                painter.text(
+                    pos2(wr.center().x, wr.center().y + 14.0 * s),
+                    Align2::CENTER_CENTER,
+                    if *capture_cursor { "Live Desktop Layer · Cursor ON" } else { "Live Desktop Layer · Cursor OFF" },
+                    FontId::proportional((12.0 * s).max(7.5)),
+                    TEXT_MUTED,
+                );
+            }
+        }
+
+        WidgetKind::WindowCapture { title, exe_name, .. } => {
+            let u0 = flt_crop[2];
+            let u1 = (1.0 - flt_crop[3]).max(u0 + 0.05);
+            let v0 = flt_crop[0];
+            let v1 = (1.0 - flt_crop[1]).max(v0 + 0.05);
+            let uv = Rect::from_min_max(pos2(u0, v0), pos2(u1, v1));
+            if let Some(tid) = stage.preview_texture {
+                painter.image(tid, wr, uv, Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8));
+            } else {
+                paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+                let label = if !title.trim().is_empty() { title.as_str() } else if !exe_name.trim().is_empty() { exe_name.as_str() } else { "Pick Window in Properties" };
+                painter.text(pos2(wr.center().x, wr.center().y - 8.0 * s), Align2::CENTER_CENTER, "WINDOW CAPTURE", FontId::monospace((13.0 * s).max(8.0)), spec.accent_bright);
+                painter.text(pos2(wr.center().x, wr.center().y + 12.0 * s), Align2::CENTER_CENTER, label.chars().take(36).collect::<String>(), FontId::proportional((14.0 * s).max(8.0)), TEXT_PRIMARY);
+            }
+        }
+
+        WidgetKind::GameCapture { exe_name, auto_detect_foreground, .. } => {
+            let u0 = flt_crop[2];
+            let u1 = (1.0 - flt_crop[3]).max(u0 + 0.05);
+            let v0 = flt_crop[0];
+            let v1 = (1.0 - flt_crop[1]).max(v0 + 0.05);
+            let uv = Rect::from_min_max(pos2(u0, v0), pos2(u1, v1));
+            if let Some(tid) = stage.preview_texture {
+                painter.image(tid, wr, uv, Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8));
+            } else {
+                paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+                let sub = if *auto_detect_foreground {
+                    "Auto-Detect Fullscreen / Foreground Game".to_string()
+                } else if !exe_name.trim().is_empty() {
+                    format!("Target: {exe_name}")
+                } else {
+                    "Select game executable in Properties".to_string()
+                };
+                painter.text(pos2(wr.center().x, wr.center().y - 8.0 * s), Align2::CENTER_CENTER, "GAME CAPTURE", FontId::monospace((15.0 * s).max(8.5)), spec.accent_bright);
+                painter.text(pos2(wr.center().x, wr.center().y + 14.0 * s), Align2::CENTER_CENTER, sub, FontId::proportional((12.5 * s).max(7.5)), TEXT_MUTED);
+            }
+        }
+
+        WidgetKind::NestedScene { target_scene_id } => {
+            if let Some(nested) = stage.nested_scenes.iter().find(|sc| sc.id == *target_scene_id) {
+                let ns = wr.width() / nested.canvas_width.max(1.0);
+                let clip = painter.with_clip_rect(wr);
+                for nw in &nested.widgets {
+                    if !nw.visible || matches!(nw.kind, WidgetKind::NestedScene { .. }) {
+                        continue;
+                    }
+                    let nwr = Rect::from_min_size(
+                        wr.min + vec2(nw.x * ns, nw.y * ns),
+                        vec2(nw.width * ns, nw.height * ns),
+                    );
+                    render_widget(ctx, &clip, nw, nwr, ns, messages, show_placeholders, false, stage, spec, media);
+                }
+                if edit_mode {
+                    painter.rect_stroke(wr, CornerRadius::ZERO, Stroke::new(1.0_f32, spec.accent.gamma_multiply(0.55)), StrokeKind::Inside);
+                }
+            } else if edit_mode {
+                paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+                painter.text(wr.center(), Align2::CENTER_CENTER, "NESTED SCENE — Select target scene", FontId::monospace((13.0 * s).max(8.0)), TEXT_MUTED);
+            }
+        }
+
+        WidgetKind::ImageSlideshow { paths, slide_duration_secs, transition_secs, .. } => {
+            if paths.is_empty() {
+                if edit_mode {
+                    paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+                    painter.text(wr.center(), Align2::CENTER_CENTER, "IMAGE SLIDESHOW — Add images in Properties", FontId::proportional((13.5 * s).max(8.0)), TEXT_MUTED);
+                }
+            } else {
+                let dur = slide_duration_secs.max(0.5) as f64;
+                let total_cycle = time / dur;
+                let idx = (total_cycle.floor() as usize) % paths.len();
+                let frac = total_cycle.fract() as f32;
+                let next_idx = (idx + 1) % paths.len();
+                let xfade_frac = (transition_secs.clamp(0.0, 2.0) / dur as f32).clamp(0.0, 0.5);
+                let uv = Rect::from_min_max(
+                    pos2(flt_crop[2], flt_crop[0]),
+                    pos2((1.0 - flt_crop[3]).max(flt_crop[2] + 0.05), (1.0 - flt_crop[1]).max(flt_crop[0] + 0.05)),
+                );
+                if let Some((tid, _)) = media.get_or_load(ctx, &paths[idx], time) {
+                    painter.image(tid, wr, uv, Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8));
+                }
+                if paths.len() > 1 && xfade_frac > 0.01 && frac > (1.0 - xfade_frac) {
+                    let blend_t = ((frac - (1.0 - xfade_frac)) / xfade_frac).clamp(0.0, 1.0);
+                    if let Some((tid2, _)) = media.get_or_load(ctx, &paths[next_idx], time) {
+                        painter.image(tid2, wr, uv, Color32::from_rgba_unmultiplied(255, 255, 255, (alpha_u8 as f32 * blend_t) as u8));
+                    }
+                }
+            }
+        }
+
+        WidgetKind::AudioInputSource { device_name, muted, .. }
+        | WidgetKind::AudioOutputSource { device_name, muted, .. } => {
+            // Audio-only source: invisible on live output; subtle badge only when selected/editing
+            if edit_mode {
+                painter.rect_filled(wr, cr_override, Color32::from_rgba_unmultiplied(16, 17, 22, 170));
+                painter.rect_stroke(wr, cr_override, Stroke::new(1.0_f32, if *muted { LIVE_RED } else { spec.accent }), StrokeKind::Inside);
+                let txt = format!("{} · {}", w.kind.badge_name(), if device_name.is_empty() { "Default" } else { device_name });
+                painter.text(wr.center(), Align2::CENTER_CENTER, txt, FontId::monospace((11.5 * s).max(7.5)), if *muted { LIVE_RED } else { TEXT_MUTED });
+            }
+        }
+
+        WidgetKind::AppAudioSource { app_name, muted, vod_track, .. } => {
+            if edit_mode {
+                painter.rect_filled(wr, cr_override, Color32::from_rgba_unmultiplied(16, 17, 22, 170));
+                painter.rect_stroke(wr, cr_override, Stroke::new(1.0_f32, if *muted { LIVE_RED } else { EMERALD }), StrokeKind::Inside);
+                let tag = if *vod_track { "VOD ON" } else { "NO VOD" };
+                let txt = format!("APP AUDIO · {} ({tag})", if app_name.is_empty() { "Pick App" } else { app_name });
+                painter.text(wr.center(), Align2::CENTER_CENTER, txt, FontId::monospace((11.5 * s).max(7.5)), if *muted { LIVE_RED } else { TEXT_MUTED });
+            }
+        }
     }
 
-    // Optional Photoshop-lite custom border drawn on top of any widget
-    if w.style.border_width > 0.2 && !matches!(w.kind, WidgetKind::ShapeWidget { .. } | WidgetKind::VideoWidget { .. }) {
+    // Apply Blur / Pixelate filter overlay if active on this source
+    if let Some((pixelate, strength)) = flt_blur_pixelate {
+        let overlay_a = ((0.35 + strength * 0.55) * 255.0 * op).clamp(20.0, 240.0) as u8;
+        if pixelate {
+            let cell = ((12.0 + strength * 24.0) * s).max(6.0);
+            let cols = ((wr.width() / cell).ceil() as i32).min(48).max(1);
+            let rows = ((wr.height() / cell).ceil() as i32).min(36).max(1);
+            for ry in 0..rows {
+                for rx in 0..cols {
+                    let v = 16 + (((rx * 31 + ry * 17).unsigned_abs() % 20) as u8);
+                    let cr = Rect::from_min_size(pos2(wr.left() + rx as f32 * cell, wr.top() + ry as f32 * cell), vec2(cell, cell));
+                    painter.rect_filled(cr.intersect(wr), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(v, v, v + 4, overlay_a));
+                }
+            }
+        } else {
+            painter.rect_filled(wr, cr_override, Color32::from_rgba_unmultiplied(12, 13, 18, overlay_a));
+        }
+    }
+
+    // Optional Photoshop-lite / Filter custom border drawn on top of any widget
+    if let Some((bw, bc)) = flt_border {
+        painter.rect_stroke(wr, cr_override, Stroke::new((bw * s).max(1.0), bc), StrokeKind::Inside);
+    } else if w.style.border_width > 0.2 && !matches!(w.kind, WidgetKind::ShapeWidget { .. } | WidgetKind::VideoWidget { .. }) {
         let bc = if let Some(hue) = anim_tf.rgb_hue_deg {
             hsv_to_rgb_color(hue, 0.85, 1.0)
         } else {
@@ -2848,6 +3065,20 @@ fn render_all_widgets(
                     let bar = Rect::from_min_size(pos2(rect.left(), by), vec2(rect.width(), (12.0 * s).max(4.0)));
                     painter.rect_filled(bar, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, (p * 110.0) as u8));
                 }
+            }
+            StageTransitionStyle::Stinger => {
+                // Fast diagonal broadcast stinger sweep across the stage
+                let sweep = 1.0 - p;
+                let band_w = rect.width() * 0.42;
+                let cx = rect.left() - band_w + sweep * (rect.width() + band_w * 2.0);
+                let slant = rect.height() * 0.22;
+                let poly = vec![
+                    pos2(cx, rect.top()),
+                    pos2(cx + band_w, rect.top()),
+                    pos2(cx + band_w - slant, rect.bottom()),
+                    pos2(cx - slant, rect.bottom()),
+                ];
+                painter.add(egui::Shape::convex_polygon(poly, Color32::from_rgba_unmultiplied(spec.accent.r(), spec.accent.g(), spec.accent.b(), 230), Stroke::NONE));
             }
         }
     }
@@ -3415,7 +3646,52 @@ pub fn render_overlay_canvas(
             }
         }
 
-        if !resizing {
+        // OBS-style Alt + Drag edge crop handles on the selected widget (green dashed crop edge indicator!)
+        let alt_down = ui.input(|inp| inp.modifiers.alt);
+        let is_selected_now = editor.selected_widget_id.as_deref() == Some(id.as_str());
+        let mut cropping = false;
+        if is_selected_now && !locked && alt_down {
+            let edge_t = 10.0;
+            let left_r = Rect::from_center_size(pos2(wr.left(), wr.center().y), vec2(edge_t, (wr.height() - 14.0).max(10.0)));
+            let right_r = Rect::from_center_size(pos2(wr.right(), wr.center().y), vec2(edge_t, (wr.height() - 14.0).max(10.0)));
+            let top_r = Rect::from_center_size(pos2(wr.center().x, wr.top()), vec2((wr.width() - 14.0).max(10.0), edge_t));
+            let bot_r = Rect::from_center_size(pos2(wr.center().x, wr.bottom()), vec2((wr.width() - 14.0).max(10.0), edge_t));
+
+            let lr = ui.interact(left_r, ui.id().with(("w-crop-l", &id)), Sense::drag());
+            let rr = ui.interact(right_r, ui.id().with(("w-crop-r", &id)), Sense::drag());
+            let tr = ui.interact(top_r, ui.id().with(("w-crop-t", &id)), Sense::drag());
+            let br = ui.interact(bot_r, ui.id().with(("w-crop-b", &id)), Sense::drag());
+
+            let w = &mut scene.widgets[i];
+            if lr.dragged() {
+                let delta = (lr.drag_delta().x / wr.width().max(1.0)).clamp(-0.2, 0.2);
+                w.style.crop_left = (w.style.crop_left + delta).clamp(0.0, 0.45);
+                cropping = true;
+                editor.dirty = true;
+            } else if rr.dragged() {
+                let delta = (-rr.drag_delta().x / wr.width().max(1.0)).clamp(-0.2, 0.2);
+                w.style.crop_right = (w.style.crop_right + delta).clamp(0.0, 0.45);
+                cropping = true;
+                editor.dirty = true;
+            } else if tr.dragged() {
+                let delta = (tr.drag_delta().y / wr.height().max(1.0)).clamp(-0.2, 0.2);
+                w.style.crop_top = (w.style.crop_top + delta).clamp(0.0, 0.45);
+                cropping = true;
+                editor.dirty = true;
+            } else if br.dragged() {
+                let delta = (-br.drag_delta().y / wr.height().max(1.0)).clamp(-0.2, 0.2);
+                w.style.crop_bottom = (w.style.crop_bottom + delta).clamp(0.0, 0.45);
+                cropping = true;
+                editor.dirty = true;
+            }
+            if lr.hovered() || rr.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            } else if tr.hovered() || br.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+        }
+
+        if !resizing && !cropping {
             if resp.clicked() || resp.drag_started() {
                 editor.selected_widget_id = Some(id.clone());
             }
@@ -3457,10 +3733,42 @@ pub fn render_overlay_canvas(
         let selected = editor.selected_widget_id.as_deref() == Some(id.as_str());
         let transforming = editor.active_transform_id.as_deref() == Some(id.as_str());
         if selected {
-            let stroke_col = if locked { AMBER } else { active_accent_hi };
-            painter.rect_stroke(wr, CornerRadius::ZERO, Stroke::new(1.0_f32, stroke_col), StrokeKind::Outside);
+            let st_w = &scene.widgets[i].style;
+            let has_crop = st_w.crop_left > 0.001
+                || st_w.crop_right > 0.001
+                || st_w.crop_top > 0.001
+                || st_w.crop_bottom > 0.001;
+            let crop_green = Color32::from_rgb(0x22, 0xC5, 0x5E);
+            let stroke_col = if locked {
+                AMBER
+            } else if ui.input(|inp| inp.modifiers.alt) || has_crop {
+                crop_green
+            } else {
+                active_accent_hi
+            };
+            if has_crop || (ui.input(|inp| inp.modifiers.alt) && !locked) {
+                // OBS-style green dashed crop outline
+                let dash = 6.0;
+                let step = 10.0;
+                let mut x = wr.left();
+                while x < wr.right() {
+                    let x2 = (x + dash).min(wr.right());
+                    painter.line_segment([pos2(x, wr.top()), pos2(x2, wr.top())], Stroke::new(1.5_f32, crop_green));
+                    painter.line_segment([pos2(x, wr.bottom()), pos2(x2, wr.bottom())], Stroke::new(1.5_f32, crop_green));
+                    x += step;
+                }
+                let mut y = wr.top();
+                while y < wr.bottom() {
+                    let y2 = (y + dash).min(wr.bottom());
+                    painter.line_segment([pos2(wr.left(), y), pos2(wr.left(), y2)], Stroke::new(1.5_f32, crop_green));
+                    painter.line_segment([pos2(wr.right(), y), pos2(wr.right(), y2)], Stroke::new(1.5_f32, crop_green));
+                    y += step;
+                }
+            } else {
+                painter.rect_stroke(wr, CornerRadius::ZERO, Stroke::new(1.0_f32, stroke_col), StrokeKind::Outside);
+            }
             if !locked {
-                figma_corner_handles(&painter, wr, active_accent);
+                figma_corner_handles(&painter, wr, stroke_col);
             }
             if transforming {
                 dimension_badge(&painter, wr, scene.widgets[i].width, scene.widgets[i].height, active_accent);
@@ -3481,392 +3789,5 @@ pub fn render_overlay_canvas(
 
     if bg.clicked() {
         editor.selected_widget_id = None;
-    }
-}
-
-/// Colors for each interactive Stream Pet species: `(primary, secondary/belly, accent/horn/collar)`.
-fn pet_colors_clean(species: OverlayPetSpecies, theme_accent: Color32) -> (Color32, Color32, Color32) {
-    match species {
-        OverlayPetSpecies::MiniOx => (
-            Color32::from_rgb(0x28, 0x33, 0x4E),
-            Color32::from_rgb(0xD8, 0xE2, 0xF5),
-            theme_accent,
-        ),
-        OverlayPetSpecies::CyberCat => (
-            Color32::from_rgb(0x1E, 0x24, 0x36),
-            Color32::from_rgb(0x94, 0xA3, 0xB8),
-            Color32::from_rgb(0x38, 0xBD, 0xF8),
-        ),
-        OverlayPetSpecies::ArcticFox => (
-            Color32::from_rgb(0xE8, 0xF1, 0xFA),
-            Color32::from_rgb(0xBA, 0xE6, 0xFD),
-            Color32::from_rgb(0x38, 0xBD, 0xF8),
-        ),
-        OverlayPetSpecies::PixelDragon => (
-            Color32::from_rgb(0x10, 0xB9, 0x81),
-            Color32::from_rgb(0xFE, 0xF0, 0x8A),
-            Color32::from_rgb(0xF5, 0x9E, 0x0B),
-        ),
-        OverlayPetSpecies::SlimeBuddy => (
-            Color32::from_rgb(0x38, 0xBD, 0xF8),
-            Color32::from_rgb(0xE0, 0xF2, 0xFE),
-            Color32::from_rgb(0x53, 0xFC, 0x18),
-        ),
-    }
-}
-
-/// 12×12 procedural 8-bit sprite bitmaps for each species (`'P'` primary, `'S'` secondary, `'A'` accent, `'E'` eye, `'K'` cheek/nose, `'.'` transparent).
-fn pixel_sprite_rows(species: OverlayPetSpecies, step_frame: bool) -> [&'static str; 12] {
-    match species {
-        OverlayPetSpecies::MiniOx => [
-            ".A........A.",
-            ".AA......AA.",
-            "..APPPPPPA..",
-            "..PPPPPPPP..",
-            ".PPPEPPPEPP.",
-            ".PPPPKKPPPP.",
-            "..PPSSSSPP..",
-            "..PPPPPPPP..",
-            "..PPSSSSPP..",
-            "..PPPPPPPP..",
-            if step_frame { "..PP....PP.." } else { "...PP..PP..." },
-            if step_frame { "..AA....AA.." } else { "...AA..AA..." },
-        ],
-        OverlayPetSpecies::CyberCat => [
-            "..P......P..",
-            ".PPP....PPP.",
-            ".PAPPPPPPAP.",
-            ".PPPPPPPPPP.",
-            ".PPAPPPPAP..",
-            ".PPPPEEPPPP.",
-            "..PPPKKPPP..",
-            "..PAAAAAAP..",
-            "..PPSSSSPP..",
-            ".APPPPPPP...",
-            if step_frame { "..PP....PP.." } else { "...PP..PP..." },
-            "............",
-        ],
-        OverlayPetSpecies::ArcticFox => [
-            ".PP......PP.",
-            ".PAP....PAP.",
-            ".PPPPPPPPPP.",
-            ".PPPEPPPEPP.",
-            "..PPPKKPPP..",
-            "..PPSSSSPP..",
-            "..PPPPPPPP.P",
-            "..PPSSSSPPPP",
-            "..PPPPPPPPPA",
-            "...PPPPPP...",
-            if step_frame { "...PP..PP..." } else { "..PP....PP.." },
-            "............",
-        ],
-        OverlayPetSpecies::PixelDragon => [
-            "...A....A...",
-            "..PPPPPPPP..",
-            ".PPPEPPPEPP.",
-            ".PPPPPPPPPP.",
-            "AA.PPSSPP.AA",
-            "AAA.PSSP.AAA",
-            ".A.PPSSPP.A.",
-            "...PPPPPP...",
-            "..PPSSSSPP..",
-            ".PP.PPPP..A.",
-            if step_frame { "..P......P.." } else { "...P....P..." },
-            "............",
-        ],
-        OverlayPetSpecies::SlimeBuddy => [
-            "............",
-            "....PPPP....",
-            "..PPPPPPPP..",
-            ".PPSSPPPPPP.",
-            ".PPSPPPPPPP.",
-            "PPPEPPPPPEPP",
-            "PPPPPKKPPPPP",
-            "PPPPPPPPPPPP",
-            "PPPPPPPPPPPP",
-            if step_frame { ".PPPPPPPPPP." } else { "PPPPPPPPPPPP" },
-            "..PPPPPPPP..",
-            "............",
-        ],
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_pet_widget(
-    painter: &Painter,
-    wr: Rect,
-    s: f32,
-    op: f32,
-    species: OverlayPetSpecies,
-    style: OverlayPetStyle,
-    show_speech_bubble: bool,
-    show_stats_bar: bool,
-    pet: &StagePetPreview,
-    spec: ThemeSpec,
-    time: f64,
-    animate: bool,
-    edit_mode: bool,
-) {
-    let t = if animate { time as f32 } else { 0.0 };
-    if edit_mode {
-        painter.rect_filled(
-            wr,
-            radius(spec.corner_base * s),
-            Color32::from_rgba_unmultiplied(spec.card_rgb.0, spec.card_rgb.1, spec.card_rgb.2, (72.0 * op) as u8),
-        );
-        painter.rect_stroke(
-            wr,
-            radius(spec.corner_base * s),
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(spec.accent.r(), spec.accent.g(), spec.accent.b(), 110)),
-            StrokeKind::Inside,
-        );
-    }
-
-    let stats_h = if show_stats_bar { (24.0 * s).max(14.0) } else { 0.0 };
-    let floor_y = wr.bottom() - stats_h - 8.0 * s;
-    let pet_size = (wr.height() * 0.48).min(wr.width() * 0.42).clamp(24.0, 96.0 * s);
-
-    // Autonomous pacing cycle (walks smoothly back & forth, occasionally sits/rests, jumps on action!)
-    let cycle = (t * 0.22) % 4.0;
-    let (norm_x, facing_right, walking) = if pet.sleeping {
-        (0.5, true, false)
-    } else if cycle < 1.6 {
-        let p = cycle / 1.6;
-        (0.22 + p * 0.56, true, true)
-    } else if cycle < 2.0 {
-        (0.78, true, false)
-    } else if cycle < 3.6 {
-        let p = (cycle - 2.0) / 1.6;
-        (0.78 - p * 0.56, false, true)
-    } else {
-        (0.22, false, false)
-    };
-
-    let reaction_active = pet.anim_age_secs < 2.4 && !pet.anim_tag.is_empty();
-    let jump_offset = if reaction_active && (pet.anim_tag == "play" || pet.anim_tag == "alert") {
-        ((pet.anim_age_secs * 9.0).sin().abs()) * (18.0 * s)
-    } else if walking && animate {
-        ((t * 10.0).sin().abs()) * (5.0 * s)
-    } else {
-        0.0
-    };
-
-    let cx = wr.left() + wr.width() * norm_x;
-    let cy = floor_y - pet_size * 0.5 - jump_offset;
-
-    // Ground shadow
-    let sh_r = pet_size * 0.38 * (1.0 - (jump_offset / (45.0 * s + 1.0)).clamp(0.0, 0.45));
-    painter.rect_filled(
-        Rect::from_center_size(pos2(cx, floor_y), vec2(sh_r * 2.0, (5.0 * s).max(2.5))),
-        CornerRadius::same(99),
-        Color32::from_rgba_unmultiplied(0, 0, 0, (110.0 * op) as u8),
-    );
-
-    let (primary, secondary, accent) = pet_colors_clean(species, spec.accent);
-    let blink = animate && !pet.sleeping && ((t * 0.65).fract() > 0.94);
-    let step_frame = walking && animate && ((t * 6.0) as i32 % 2 == 0);
-
-    match style {
-        OverlayPetStyle::PixelArt => {
-            let rows = pixel_sprite_rows(species, step_frame);
-            let px = (pet_size / 12.0).max(2.0);
-            let origin = pos2(cx - px * 6.0, cy - px * 6.0);
-            for (ry, row) in rows.iter().enumerate() {
-                for (rx, ch) in row.chars().enumerate() {
-                    if ch == '.' {
-                        continue;
-                    }
-                    let col_idx = if facing_right { rx } else { 11 - rx };
-                    let col = match ch {
-                        'P' => primary,
-                        'S' => secondary,
-                        'A' => accent,
-                        'E' => {
-                            if pet.sleeping || blink {
-                                primary
-                            } else {
-                                Color32::WHITE
-                            }
-                        }
-                        'K' => Color32::from_rgb(0xFB, 0x71, 0x85),
-                        _ => primary,
-                    };
-                    let pr = Rect::from_min_size(
-                        pos2(origin.x + col_idx as f32 * px, origin.y + ry as f32 * px),
-                        vec2(px + 0.3, px + 0.3),
-                    );
-                    painter.rect_filled(pr, CornerRadius::ZERO, col.gamma_multiply(op));
-                }
-            }
-        }
-        OverlayPetStyle::CuteDrawn => {
-            let r = pet_size * 0.42;
-            let dir = if facing_right { 1.0_f32 } else { -1.0_f32 };
-            // Ears / Horns / Wings by species
-            match species {
-                OverlayPetSpecies::MiniOx => {
-                    for side in [-1.0_f32, 1.0_f32] {
-                        let base = pos2(cx + side * r * 0.58, cy - r * 0.65);
-                        let tip = pos2(cx + side * r * 0.96, cy - r * 1.08);
-                        painter.line_segment([base, tip], Stroke::new((4.5 * s).max(2.2), accent));
-                    }
-                }
-                OverlayPetSpecies::CyberCat | OverlayPetSpecies::ArcticFox => {
-                    for side in [-1.0_f32, 1.0_f32] {
-                        let pts = vec![
-                            pos2(cx + side * r * 0.25, cy - r * 0.72),
-                            pos2(cx + side * r * 0.78, cy - r * 1.18),
-                            pos2(cx + side * r * 0.85, cy - r * 0.42),
-                        ];
-                        painter.add(egui::Shape::convex_polygon(pts, primary, Stroke::new(1.0_f32, accent)));
-                    }
-                    // Wagging tail
-                    let wag = if animate { (t * 7.0).sin() * r * 0.25 } else { 0.0 };
-                    painter.line_segment(
-                        [pos2(cx - dir * r * 0.78, cy + r * 0.25), pos2(cx - dir * r * 1.25, cy - r * 0.15 + wag)],
-                        Stroke::new((5.0 * s).max(2.5), secondary),
-                    );
-                }
-                OverlayPetSpecies::PixelDragon => {
-                    let flap = if animate { (t * 8.0).sin() * r * 0.25 } else { 0.0 };
-                    for side in [-1.0_f32, 1.0_f32] {
-                        let pts = vec![
-                            pos2(cx + side * r * 0.65, cy - r * 0.1),
-                            pos2(cx + side * r * 1.32, cy - r * 0.55 + flap),
-                            pos2(cx + side * r * 1.05, cy + r * 0.35),
-                        ];
-                        painter.add(egui::Shape::convex_polygon(pts, accent, Stroke::NONE));
-                    }
-                }
-                OverlayPetSpecies::SlimeBuddy => {
-                    // Glossy highlight arc
-                    painter.circle_filled(pos2(cx - r * 0.34, cy - r * 0.34), r * 0.22, secondary);
-                }
-            }
-            // Round body + belly patch
-            painter.circle_filled(pos2(cx, cy), r, primary);
-            painter.circle_stroke(pos2(cx, cy), r, Stroke::new((1.8 * s).max(1.0), Color32::from_rgba_unmultiplied(255, 255, 255, 55)));
-            painter.circle_filled(pos2(cx, cy + r * 0.24), r * 0.54, secondary);
-
-            // Cute eyes + rosy cheeks
-            let eye_y = cy - r * 0.12;
-            let eye_dx = r * 0.32;
-            let shift = dir * r * 0.10;
-            for side in [-1.0_f32, 1.0_f32] {
-                let ex = cx + shift + side * eye_dx;
-                if pet.sleeping || blink {
-                    painter.line_segment(
-                        [pos2(ex - r * 0.12, eye_y), pos2(ex + r * 0.12, eye_y)],
-                        Stroke::new((2.0 * s).max(1.2), Color32::from_rgb(0x0B, 0x0E, 0x14)),
-                    );
-                } else {
-                    painter.circle_filled(pos2(ex, eye_y), r * 0.14, Color32::from_rgb(0x0B, 0x0E, 0x14));
-                    painter.circle_filled(pos2(ex + r * 0.04, eye_y - r * 0.05), r * 0.05, Color32::WHITE);
-                }
-                // Blush cheek
-                painter.circle_filled(
-                    pos2(ex + side * r * 0.10, eye_y + r * 0.24),
-                    r * 0.11,
-                    Color32::from_rgba_unmultiplied(0xFB, 0x71, 0x85, 130),
-                );
-            }
-        }
-    }
-
-    // Sleeping Zzz bubbles
-    if pet.sleeping {
-        for zi in 0..3 {
-            let phase = ((t * 0.7 + zi as f32 * 0.33).fract()) * (28.0 * s);
-            let zx = cx + (14.0 + zi as f32 * 9.0) * s;
-            let zy = cy - pet_size * 0.48 - phase;
-            painter.text(
-                pos2(zx, zy),
-                Align2::CENTER_CENTER,
-                "z",
-                FontId::monospace(((11.0 + zi as f32 * 3.0) * s).max(7.0)),
-                Color32::from_rgba_unmultiplied(186, 230, 253, ((1.0 - phase / (30.0 * s)).clamp(0.2, 1.0) * 230.0) as u8),
-            );
-        }
-    }
-
-    // Reaction particles: Feed snack drop / Pet hearts / Alert stars
-    if reaction_active {
-        let p = (pet.anim_age_secs / 2.4).clamp(0.0, 1.0);
-        let pa = ((1.0 - p) * 245.0) as u8;
-        if pet.anim_tag == "feed" {
-            let sy = (cy - pet_size * 0.95) + p.min(0.6) * (pet_size * 0.9);
-            painter.circle_filled(pos2(cx + 10.0 * s, sy), (5.5 * s).max(3.0), Color32::from_rgba_unmultiplied(0xFB, 0xBF, 0x24, pa));
-            painter.circle_filled(pos2(cx + 10.0 * s, sy), (2.5 * s).max(1.5), Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, pa));
-        } else {
-            for i in 0..5 {
-                let ang = -PI * 0.85 + (i as f32 / 4.0) * PI * 0.7;
-                let dist = (pet_size * 0.52) + p * (28.0 * s);
-                let px = cx + ang.cos() * dist;
-                let py = cy - pet_size * 0.2 + ang.sin() * dist;
-                let col = if pet.anim_tag == "pet" {
-                    Color32::from_rgba_unmultiplied(0xFB, 0x71, 0x85, pa)
-                } else {
-                    Color32::from_rgba_unmultiplied(0xFD, 0xE0, 0x47, pa)
-                };
-                painter.circle_filled(pos2(px, py), (4.0 * s).max(2.0), col);
-            }
-        }
-    }
-
-    // Speech bubble above pet
-    if show_speech_bubble {
-        let speech_txt = pet.speech.as_deref().or_else(|| {
-            if pet.hunger < 25.0 && !pet.sleeping {
-                Some("Feed me!")
-            } else {
-                None
-            }
-        });
-        if let Some(txt) = speech_txt {
-            let fid = FontId::proportional((13.0 * s).max(8.0));
-            let bw = (18.0 + txt.len() as f32 * 6.8) * s;
-            let bh = (24.0 * s).max(14.0);
-            let bx = cx.clamp(wr.left() + bw * 0.5 + 4.0, wr.right() - bw * 0.5 - 4.0);
-            let by = (cy - pet_size * 0.68 - bh * 0.5).max(wr.top() + bh * 0.5 + 2.0);
-            let br = Rect::from_center_size(pos2(bx, by), vec2(bw, bh));
-            painter.rect_filled(br, radius(6.0 * s), Color32::from_rgba_unmultiplied(12, 15, 22, 232));
-            painter.rect_stroke(br, radius(6.0 * s), Stroke::new(1.0_f32, spec.accent), StrokeKind::Inside);
-            painter.text(br.center(), Align2::CENTER_CENTER, txt, fid, TEXT_PRIMARY);
-        }
-    }
-
-    // Optional mini stats strip at bottom of PetWidget
-    if show_stats_bar {
-        let bar_r = Rect::from_min_max(
-            pos2(wr.left() + 6.0 * s, wr.bottom() - stats_h),
-            pos2(wr.right() - 6.0 * s, wr.bottom() - 2.0 * s),
-        );
-        painter.rect_filled(
-            bar_r,
-            if spec.pixel_bevel { CornerRadius::ZERO } else { radius(5.0 * s) },
-            Color32::from_rgba_unmultiplied(spec.card_rgb.0, spec.card_rgb.1, spec.card_rgb.2, (215.0 * op) as u8),
-        );
-        painter.rect_stroke(
-            bar_r,
-            if spec.pixel_bevel { CornerRadius::ZERO } else { radius(5.0 * s) },
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(spec.accent.r(), spec.accent.g(), spec.accent.b(), 110)),
-            StrokeKind::Inside,
-        );
-        let lbl = format!("{}  Lv.{}", pet.name, pet.level);
-        painter.text(
-            pos2(bar_r.left() + 8.0 * s, bar_r.center().y),
-            Align2::LEFT_CENTER,
-            lbl,
-            FontId::monospace((11.5 * s).max(7.5)),
-            TEXT_PRIMARY,
-        );
-        let right_stat = format!("H:{:.0}%  M:{:.0}%", pet.hunger, pet.happiness);
-        painter.text(
-            pos2(bar_r.right() - 8.0 * s, bar_r.center().y),
-            Align2::RIGHT_CENTER,
-            right_stat,
-            FontId::monospace((10.5 * s).max(7.0)),
-            spec.accent_bright,
-        );
     }
 }

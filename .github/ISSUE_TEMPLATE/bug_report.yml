@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a bug, crash, or visual regression in StreamOx
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping make StreamOx rock-solid. Please make sure you **never paste stream keys, OAuth tokens, or private `config.toml` secrets**.
+  - type: input
+    id: version
+    attributes:
+      label: StreamOx Version
+      placeholder: "e.g. v1.3.0 (or commit hash from Settings -> About)"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & GPU
+      options:
+        - Windows 11 (NVIDIA NVENC)
+        - Windows 11 (AMD AMF)
+        - Windows 11 (Intel QSV)
+        - Windows 10 (NVIDIA / AMD / Intel)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear summary of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Studio Mode
+        2. Click + Add -> Display Capture
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Engine Logs (optional — redact any stream keys/tokens!)
+      render: text

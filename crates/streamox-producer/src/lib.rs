@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! StreamOx v1.1 €0/Month Moderator Remote Producer & Offline Sync Plugin architecture:
 //! - Role-based Moderator Access Manager (granular permissions, zero secret exposure)
 //! - Cloudflare Quick Tunnel (`cloudflared tunnel --url ...`) auto-URL extractor

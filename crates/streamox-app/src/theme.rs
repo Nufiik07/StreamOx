@@ -9,18 +9,22 @@ use egui::{
 use std::sync::{Arc, OnceLock, RwLock};
 use streamox_core::{AppThemePreset, CustomThemeConfig, UiDensity};
 
-// Fallback / semantic constants
-pub const BG_BASE: Color32 = Color32::from_rgb(0x06, 0x07, 0x0A);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x0C, 0x0E, 0x14);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x11, 0x15, 0x1E);
-pub const BG_HOVER: Color32 = Color32::from_rgb(0x18, 0x1E, 0x2B);
-pub const BG_ROW_HOVER: Color32 = Color32::from_rgb(0x12, 0x17, 0x22);
-pub const BORDER: Color32 = Color32::from_rgb(0x1B, 0x20, 0x2C);
-pub const BORDER_HOVER: Color32 = Color32::from_rgb(0x2A, 0x33, 0x47);
+// Fallback / semantic constants (Neutral Pro Graphite — Zed / DaVinci Resolve / Blender)
+pub const BG_BASE: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0C);
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x11, 0x11, 0x14);
+pub const BG_RAIL: Color32 = Color32::from_rgb(0x0F, 0x0F, 0x12);
+pub const BG_FOOTER: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x11);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(0x18, 0x18, 0x1C);
+pub const BG_HOVER: Color32 = Color32::from_rgb(0x22, 0x22, 0x28);
+pub const BG_ACTIVE_SUBTLE: Color32 = Color32::from_rgb(0x23, 0x23, 0x2B);
+pub const BG_ROW_HOVER: Color32 = Color32::from_rgb(0x19, 0x19, 0x1F);
+pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x23, 0x29);
+pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
+pub const BORDER_HOVER: Color32 = Color32::from_rgb(0x32, 0x32, 0x3B);
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x3B, 0x82, 0xF6);
-pub const ACCENT_TINT: Color32 = Color32::from_rgba_premultiplied(5, 14, 34, 36);
+pub const ACCENT: Color32 = Color32::from_rgb(0x3B, 0x82, 0xF6);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+pub const ACCENT_TINT: Color32 = Color32::from_rgba_premultiplied(8, 18, 36, 32);
 pub const ACCENT_TEXT: Color32 = Color32::WHITE;
 
 // Semantic status & platform colors
@@ -32,12 +36,12 @@ pub const TWITCH_PURPLE: Color32 = Color32::from_rgb(0x91, 0x46, 0xFF);
 pub const KICK_GREEN: Color32 = Color32::from_rgb(0x53, 0xFC, 0x18);
 pub const YOUTUBE_RED: Color32 = Color32::from_rgb(0xFF, 0x00, 0x33);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xE8, 0xEC, 0xF4);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x68, 0x73, 0x8A);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x4C, 0x55, 0x69);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xEA, 0xEA, 0xEF);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x98, 0x98, 0xA3);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0x5E, 0x5E, 0x69);
 
-pub const CTRL_RADIUS: CornerRadius = CornerRadius::same(6);
-pub const CARD_RADIUS: CornerRadius = CornerRadius::same(8);
+pub const CTRL_RADIUS: CornerRadius = CornerRadius::same(4);
+pub const CARD_RADIUS: CornerRadius = CornerRadius::same(6);
 /// Reserved ONLY for tiny status badges (`LIVE`, `OFFLINE`, `TEST`).
 pub const PILL_RADIUS: CornerRadius = CornerRadius::same(255);
 
@@ -118,13 +122,13 @@ pub fn build_palette(preset: AppThemePreset, custom: &CustomThemeConfig) -> Them
             border_hover: BORDER_HOVER,
             accent: ACCENT,
             accent_hover: ACCENT_HOVER,
-            accent_tint: Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 40),
+            accent_tint: Color32::from_rgba_unmultiplied(0x3B, 0x82, 0xF6, 32),
             accent_text: Color32::WHITE,
             text_primary: TEXT_PRIMARY,
             text_muted: TEXT_MUTED,
             text_dim: TEXT_DIM,
-            ctrl_radius: CornerRadius::same(6),
-            card_radius: CornerRadius::same(8),
+            ctrl_radius: CornerRadius::same(4),
+            card_radius: CornerRadius::same(6),
             border_w: 1.0,
             density: UiDensity::Normal,
             is_pixel: false,
@@ -365,22 +369,26 @@ pub fn classic_box(ui: &mut Ui, title: &str, width: f32, height: f32, body: impl
     ui.painter().hline(r.left()..=r.right(), r.bottom() - 0.5, Stroke::new(1.0_f32, Color32::from_black_alpha(110)));
 }
 
-/// Loads Segoe UI (regular + bold) + Consolas for Pixel theme if present.
+/// Loads Segoe UI Variable (fallback Segoe UI) + Cascadia Mono (fallback Consolas) for crisp
+/// non-jittering numeric readouts (timers, dB, FPS, kbps, CPU %, X/Y/W/H).
 pub fn install_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
-    let regular = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").ok();
-    let bold_bytes = std::fs::read(r"C:\Windows\Fonts\segoeuib.ttf").ok();
-    let consolas = std::fs::read(r"C:\Windows\Fonts\consola.ttf")
+    let regular = std::fs::read(r"C:\Windows\Fonts\SegUIVar.ttf")
         .ok()
+        .or_else(|| std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").ok());
+    let bold_bytes = std::fs::read(r"C:\Windows\Fonts\segoeuib.ttf").ok();
+    let mono = std::fs::read(r"C:\Windows\Fonts\CascadiaMono.ttf")
+        .ok()
+        .or_else(|| std::fs::read(r"C:\Windows\Fonts\consola.ttf").ok())
         .or_else(|| std::fs::read(r"C:\Windows\Fonts\lucon.ttf").ok());
 
     if let Some(b) = regular {
         fonts.font_data.insert("segoe_ui".into(), Arc::new(FontData::from_owned(b)));
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe_ui".into());
     }
-    if let Some(b) = consolas {
-        fonts.font_data.insert("consolas".into(), Arc::new(FontData::from_owned(b)));
-        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "consolas".into());
+    if let Some(b) = mono {
+        fonts.font_data.insert("mono_ui".into(), Arc::new(FontData::from_owned(b)));
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono_ui".into());
     }
     let mut bold_list: Vec<String> = Vec::new();
     if let Some(b) = bold_bytes {
@@ -505,11 +513,97 @@ pub fn fmt_uptime(secs: u64) -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
 }
 
-/// Crisp desktop tool button honoring the active theme (6px Modern, 0px/2px Pixel, 2px Classic, etc.).
+/// Surface color for the 44px far-left Activity Rail.
+pub fn rail_bg(p: &ThemePalette) -> Color32 {
+    if p.preset == AppThemePreset::Modern {
+        BG_RAIL
+    } else {
+        shift_color(p.bg_elevated, -3)
+    }
+}
+
+/// Surface color for the 24px IDE-style bottom status footer.
+pub fn footer_bg(p: &ThemePalette) -> Color32 {
+    if p.preset == AppThemePreset::Modern {
+        BG_FOOTER
+    } else {
+        shift_color(p.bg_elevated, -4)
+    }
+}
+
+/// Hairline structural divider color (1px).
+pub fn hairline_border(p: &ThemePalette) -> Color32 {
+    if p.preset == AppThemePreset::Modern {
+        BORDER_HAIRLINE
+    } else {
+        p.border
+    }
+}
+
+/// Subtle neutral active fill for secondary toggles ("One Accent Rule" — no bright blue spam).
+pub fn active_neutral_bg(p: &ThemePalette) -> Color32 {
+    if p.preset == AppThemePreset::Modern {
+        BG_ACTIVE_SUBTLE
+    } else {
+        p.bg_hover
+    }
+}
+
+/// Draws a thin 1px vertical hairline divider inside horizontal toolbars.
+pub fn toolbar_divider(ui: &mut Ui, height: f32) {
+    let p = palette();
+    let (r, _) = ui.allocate_exact_size(vec2(7.0, height), Sense::hover());
+    ui.painter().vline(r.center().x, r.top()..=r.bottom(), Stroke::new(1.0_f32, p.border));
+}
+
+/// Borderless flat ghost toggle adhering strictly to the "One Accent Rule":
+/// - Inactive at rest: transparent fill, zero stroke, secondary text.
+/// - Hover: subtle neutral `#222228` `4px` fill, crisp primary text.
+/// - Active: subtle neutral `#23232B` fill, crisp primary text, plus a tiny `5px` accent indicator dot.
+pub fn ghost_toggle(ui: &mut Ui, text: &str, active: bool) -> Response {
+    let p = palette();
+    let font = bold_font(if p.is_pixel { 11.5 } else { 12.0 });
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    let pad_x = 8.0;
+    let dot_space = if active { 11.0 } else { 0.0 };
+    let h = if p.is_pixel { 25.0 } else { 24.0 };
+    let total_w = pad_x + dot_space + galley.size().x + pad_x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, h), Sense::click());
+
+    let bg = if active {
+        active_neutral_bg(&p)
+    } else if resp.hovered() {
+        p.bg_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    let fg = if active || resp.hovered() { p.text_primary } else { p.text_muted };
+
+    let painter = ui.painter();
+    if bg != Color32::TRANSPARENT {
+        painter.rect_filled(rect, p.ctrl_radius, bg);
+    }
+    if p.is_pixel && (active || resp.hovered()) {
+        painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.5_f32, if active { p.accent } else { p.border }), StrokeKind::Inside);
+    }
+    let mut x = rect.left() + pad_x;
+    if active {
+        painter.circle_filled(pos2(x + 2.5, rect.center().y), 2.5, p.accent);
+        x += dot_space;
+    }
+    painter.galley(pos2(x, rect.center().y - galley.size().y * 0.5), galley, fg);
+    resp
+}
+
+/// Crisp desktop tool button honoring the "One Accent Rule":
+/// Secondary active states use a neutral elevated surface + tiny accent dot (no bright blue boxes).
 pub fn tool_button(ui: &mut Ui, text: &str, active: bool) -> Response {
     let p = palette();
+    if !p.is_pixel && p.preset != AppThemePreset::Old {
+        return ghost_toggle(ui, text, active);
+    }
     let (fill, stroke, col) = if active {
-        (p.accent_tint, Stroke::new(p.border_w, p.accent), p.accent_hover)
+        (active_neutral_bg(&p), Stroke::new(p.border_w, p.accent), p.text_primary)
     } else {
         (p.bg_surface, Stroke::new(p.border_w, p.border), p.text_primary)
     };
@@ -518,7 +612,7 @@ pub fn tool_button(ui: &mut Ui, text: &str, active: bool) -> Response {
             .fill(fill)
             .stroke(stroke)
             .corner_radius(p.ctrl_radius)
-            .min_size(Vec2::new(0.0, if p.is_pixel { 27.0 } else { 26.0 })),
+            .min_size(Vec2::new(0.0, if p.is_pixel { 26.0 } else { 25.0 })),
     );
     if p.hard_shadow && active {
         let sr = resp.rect.translate(vec2(2.0, 2.0));
@@ -534,7 +628,7 @@ pub fn pill_button(ui: &mut Ui, text: &str, active: bool) -> Response {
 pub fn ghost_button(ui: &mut Ui, text: &str, active: bool) -> Response {
     let p = palette();
     let (fill, stroke, col) = if active {
-        (p.bg_hover, Stroke::new(p.border_w, p.border_hover), p.text_primary)
+        (active_neutral_bg(&p), Stroke::NONE, p.text_primary)
     } else {
         (Color32::TRANSPARENT, Stroke::NONE, p.text_muted)
     };
@@ -543,7 +637,7 @@ pub fn ghost_button(ui: &mut Ui, text: &str, active: bool) -> Response {
             .fill(fill)
             .stroke(stroke)
             .corner_radius(p.ctrl_radius)
-            .min_size(Vec2::new(0.0, if p.is_pixel { 27.0 } else { 26.0 })),
+            .min_size(Vec2::new(0.0, if p.is_pixel { 26.0 } else { 24.0 })),
     );
     if p.hard_shadow && active {
         let sr = resp.rect.translate(vec2(2.0, 2.0));
@@ -555,16 +649,16 @@ pub fn ghost_button(ui: &mut Ui, text: &str, active: bool) -> Response {
 pub fn icon_pill(ui: &mut Ui, text: &str, tooltip: &str, active: bool) -> Response {
     let p = palette();
     let (fill, stroke, col) = if active {
-        (p.accent_tint, Stroke::new(p.border_w, p.accent), p.accent_hover)
+        (active_neutral_bg(&p), Stroke::NONE, p.text_primary)
     } else {
-        (Color32::TRANSPARENT, Stroke::new(p.border_w, p.border), p.text_muted)
+        (Color32::TRANSPARENT, Stroke::NONE, p.text_muted)
     };
     ui.add(
         egui::Button::new(RichText::new(text).font(bold_font(11.5)).color(col))
             .fill(fill)
             .stroke(stroke)
             .corner_radius(p.ctrl_radius)
-            .min_size(Vec2::new(26.0, 24.0)),
+            .min_size(Vec2::new(24.0, 22.0)),
     )
     .on_hover_text(tooltip)
 }

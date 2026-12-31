@@ -1,0 +1,77 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish StreamOx Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package StreamOx-Windows-x64.zip & SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $stage = "dist/StreamOx-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/streamox.exe" "$stage/streamox.exe"
+          Copy-Item "config.example.toml" "$stage/config.example.toml"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "NOTICE" "$stage/NOTICE"
+          Copy-Item "TRADEMARK.md" "$stage/TRADEMARK.md"
+          Copy-Item "README.md" "$stage/README.md"
+          Copy-Item -Recurse "extensions/streamox-chrome" "$stage/extensions/streamox-chrome"
+
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/StreamOx-Windows-x64.zip" -Force
+          Copy-Item "target/release/streamox.exe" "dist/streamox.exe"
+
+          $hZip = (Get-FileHash "dist/StreamOx-Windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          $hExe = (Get-FileHash "dist/streamox.exe" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$hZip  StreamOx-Windows-x64.zip"
+            "$hExe  streamox.exe"
+          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "StreamOx ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ## StreamOx ${{ github.ref_name }} — Zero-Chromium Rust Streaming Studio
+
+            ### Quick Install (Windows x64)
+            1. Download **`StreamOx-Windows-x64.zip`** below and extract anywhere.
+            2. Ensure **FFmpeg** is in your PATH (`winget install Gyan.FFmpeg`).
+            3. Run **`streamox.exe`**. *(Tip: drop an empty `portable.txt` next to `streamox.exe` for USB Portable Mode.)*
+            4. Optional Chrome / Edge Extension: load the bundled `extensions/streamox-chrome` folder via `chrome://extensions` → **Load unpacked**.
+
+            ### Verification
+            Checksums are included in **`SHA256SUMS.txt`**.
+            Licensed strictly under **GNU AGPL-3.0-only** — Copyright © 2026 StreamOx Studio (Nufiiik).
+          files: |
+            dist/StreamOx-Windows-x64.zip
+            dist/streamox.exe
+            dist/SHA256SUMS.txt

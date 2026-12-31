@@ -195,7 +195,7 @@ pub fn render_chat_panel(
                 {
                     do_collapse = true;
                 }
-                if icons::icon_button_tinted(ui, Icon::Trash, 24.0, TEXT_MUTED, LIVE_RED, "Clear chat").clicked() {
+                if icons::icon_button_tinted(ui, Icon::Trash, 24.0, p.text_muted, LIVE_RED, "Clear chat").clicked() {
                     do_clear = true;
                 }
                 if icons::icon_button(
@@ -281,8 +281,8 @@ pub fn render_chat_panel(
                 } else {
                     names.join(" / ")
                 };
-                let label_color = if !has_t && !has_k && !has_y { TEXT_MUTED } else { TEXT_PRIMARY };
-                ui.add(egui::Label::new(bold(title, 14.0, label_color)).wrap_mode(TextWrapMode::Truncate))
+                let label_color = if !has_t && !has_k && !has_y { p.text_muted } else { p.text_primary };
+                ui.add(egui::Label::new(bold(title, 13.5, label_color)).wrap_mode(TextWrapMode::Truncate))
                     .on_hover_text(&status_tip);
             },
         );
@@ -360,7 +360,7 @@ pub fn render_chat_panel(
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Read-only chat").size(12.5).color(p.text_muted));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if pill_button(ui, "Connect OAuth", false).clicked() {
+                                if ghost_button(ui, "Connect OAuth", false).clicked() {
                                     do_settings = true;
                                 }
                             });

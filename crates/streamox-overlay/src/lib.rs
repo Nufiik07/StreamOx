@@ -1,7 +1,11 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Overlay scene collection, themes, widgets, media cache, `.soxpack`, and egui rendering/editing.
 
 pub mod media;
 pub mod obs_importer;
+pub mod pets_sprites;
 pub mod renderer;
 pub mod scene;
 pub mod soxpack;
@@ -11,6 +15,7 @@ pub use obs_importer::{
     import_obs_scene_file, import_obs_scene_json, merge_obs_import_into, scan_obs_scene_files,
     ObsImportResult,
 };
+pub use pets_sprites::{sprite_16x16, PetAnimFrame};
 pub use renderer::{
     parse_donation_amount_eur, render_clean_surface_with_state, render_draw_layer,
     render_overlay_canvas, DrawEditorState, OverlayChatMessage, OverlayEditorState,
@@ -23,7 +28,8 @@ pub use scene::{
     fallback_user_color, format_timer_secs, parse_hex_color, win_rate_pct, AnimFrameTransform,
     CountdownMode, CounterMode, DrawLayer, DrawStroke, DrawStrokeKind, DrawTool, EntranceAnim,
     IdleAnim, LayerAnimation, LayerBlendMode, LayerStyle, OverlayPetSpecies, OverlayPetStyle,
-    OverlayScene, OverlayTheme, OverlayWidget, PrivacyMaskMode, PrivacyPreset, SceneCollection,
-    SceneSourceBinding, StatusBadgeMode, WebcamShape, WidgetKind, DEFAULT_DRAW_FADE_SECS,
+    OverlayScene, OverlayTheme, OverlayWidget, PetAccessory, PrivacyMaskMode, PrivacyPreset,
+    SceneCollection, SceneSourceBinding, SourceFilter, SourceFilterKind, StatusBadgeMode,
+    WebcamShape, WidgetKind, DEFAULT_DRAW_FADE_SECS,
 };
 pub use soxpack::{export_soxpack, import_soxpack, ExportSummary, ImportMode, ImportSummary};

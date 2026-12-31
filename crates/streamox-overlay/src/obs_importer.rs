@@ -292,6 +292,7 @@ pub fn import_obs_scene_json(raw_json: &str) -> anyhow::Result<ObsImportResult> 
                 locked,
                 style,
                 anim: LayerAnimation::default(),
+                filters: Vec::new(),
                 kind: widget_kind,
             });
             total_sources += 1;

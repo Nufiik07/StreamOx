@@ -17,11 +17,11 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.4.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
-authors = ["StreamOx Contributors"]
-repository = "https://github.com/streamox/streamox"
+license = "AGPL-3.0-only"
+authors = ["StreamOx Studio (Nufiiik)"]
+repository = "https://github.com/Nufiik07/streamox"
 
 [workspace.dependencies]
 streamox-core = { path = "crates/streamox-core" }
@@ -37,6 +37,7 @@ streamox-alerts = { path = "crates/streamox-alerts" }
 streamox-irl = { path = "crates/streamox-irl" }
 streamox-producer = { path = "crates/streamox-producer" }
 nnnoiseless = "0.5"
+cpal = "0.15"
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }

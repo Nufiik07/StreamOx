@@ -1,0 +1,905 @@
+//! Pro 2-Column "Add Source" Modal (`780×520`) with Visual 3-Column "Add Existing" Reuse Grid.
+
+use crate::app::{SidebarTab, StreamOxApp};
+use crate::icons::{self, Icon};
+use crate::theme::*;
+use egui::{pos2, vec2, Align, Align2, CornerRadius, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
+use streamox_core::tr;
+use streamox_overlay::{
+    CountdownMode, CounterMode, OverlayPetSpecies, OverlayPetStyle, OverlayWidget, PetAccessory,
+    PrivacyMaskMode, PrivacyPreset, WebcamShape, WidgetKind,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AddSourceCategory {
+    #[default]
+    RecentlyExisting,
+    // Capture
+    DisplayCapture,
+    WindowCapture,
+    GameCapture,
+    Webcam,
+    IrlCamera,
+    GuestCamera,
+    // Audio
+    AppAudio,
+    AudioInput,
+    AudioOutput,
+    // Media & Layout
+    NestedScene,
+    Image,
+    ImageSlideshow,
+    VideoMedia,
+    ColorShape,
+    Text,
+    BrowserSource,
+    YouTubePlayer,
+    // StreamOx Native
+    LiveChat,
+    AlertBox,
+    StreamPet,
+    GoalBar,
+    CounterStreak,
+    CountdownSubathon,
+    LivePoll,
+    PrivacyMask,
+    IrlMap,
+    HeartRate,
+}
+
+impl AddSourceCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyExisting => "Recently Added / Existing",
+            Self::DisplayCapture => "Display Capture",
+            Self::WindowCapture => "Window Capture",
+            Self::GameCapture => "Game Capture",
+            Self::Webcam => "Webcam / Video Device",
+            Self::IrlCamera => "IRL Camera",
+            Self::GuestCamera => "Guest Camera",
+            Self::AppAudio => "Application Audio (Per-App)",
+            Self::AudioInput => "Audio Input (Mic)",
+            Self::AudioOutput => "Audio Output (Desktop)",
+            Self::NestedScene => "Nested Scene",
+            Self::Image => "Image",
+            Self::ImageSlideshow => "Image Slideshow",
+            Self::VideoMedia => "Video / Media",
+            Self::ColorShape => "Color / Gradient",
+            Self::Text => "Text",
+            Self::BrowserSource => "Browser (URL)",
+            Self::YouTubePlayer => "YouTube Player",
+            Self::LiveChat => "Live Chat",
+            Self::AlertBox => "Alert Box",
+            Self::StreamPet => "Stream Pet",
+            Self::GoalBar => "Goal Bar",
+            Self::CounterStreak => "Counter / Streak",
+            Self::CountdownSubathon => "Countdown / Subathon",
+            Self::LivePoll => "Live Poll",
+            Self::PrivacyMask => "Privacy Mask",
+            Self::IrlMap => "IRL Map",
+            Self::HeartRate => "Heart Rate (BPM)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::RecentlyExisting => "Reuse already-configured sources from any scene in 1 click.",
+            Self::DisplayCapture => "Capture any connected monitor as a draggable, croppable scene layer.",
+            Self::WindowCapture => "Capture a specific running desktop application window.",
+            Self::GameCapture => "Low-overhead fullscreen/game layer with auto-detect foreground mode.",
+            Self::Webcam => "DirectShow camera with 1-click Circle/Hexagon masks & Chroma Key.",
+            Self::IrlCamera => "Home-PC SRT / phone IRL camera feed with signal badge.",
+            Self::GuestCamera => "Zero-install browser guest camera stream via /guest invite link.",
+            Self::AppAudio => "Per-app WASAPI audio capture (Spotify, Discord, Game) with VOD Shield.",
+            Self::AudioInput => "Microphone / audio interface capture routed to the Audio Mixer.",
+            Self::AudioOutput => "Desktop / speaker audio capture with optional VOD exclusion.",
+            Self::NestedScene => "Embed another reusable scene as a single layer (cycle-protected).",
+            Self::Image => "Local PNG, JPG, or animated GIF with aspect-ratio lock.",
+            Self::ImageSlideshow => "Cycle through multiple local images with smooth crossfades.",
+            Self::VideoMedia => "Local MP4, WebM, MOV or GIF with loop, trim, speed & Chroma Key.",
+            Self::ColorShape => "Solid or gradient rectangle / bar for building custom layouts.",
+            Self::Text => "Crisp typography label with optional dark glass backdrop.",
+            Self::BrowserSource => "Lightweight web URL widget slot (zero Chromium overhead when idle).",
+            Self::YouTubePlayer => "VOD-safe YouTube player card with equalizer bars & !sr queue.",
+            Self::LiveChat => "Native Twitch / Kick / YouTube chat overlay with 7TV/BTTV/FFZ emotes.",
+            Self::AlertBox => "Animated Follow / Sub / Raid / Donate alerts with custom media & sound.",
+            Self::StreamPet => "Pets 2.0: 16×16 pixel sprites & cel-shaded vector pets with cosmetics.",
+            Self::GoalBar => "Broadcast progress bar for Follower, Sub, or Donation goals.",
+            Self::CounterStreak => "Days Without Off streak, Death Counter, or Win/Loss tracker.",
+            Self::CountdownSubathon => "Countdown, Stopwatch, or auto-extending Subathon timer.",
+            Self::LivePoll => "Cross-platform Twitch + Kick + YouTube live chat voting (!1 !2).",
+            Self::PrivacyMask => "Blur, Pixelate, or Solid Black minimap/lobby protection mask.",
+            Self::IrlMap => "Live IRL map with built-in Home Privacy Zone anti-dox safety.",
+            Self::HeartRate => "Live BPM monitor via Web Bluetooth, Pulsoid/webhook, or simulator.",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::RecentlyExisting => Icon::Duplicate,
+            Self::DisplayCapture | Self::GameCapture => Icon::Monitor,
+            Self::WindowCapture => Icon::Studio,
+            Self::Webcam | Self::GuestCamera => Icon::EyeOpen,
+            Self::IrlCamera => Icon::IrlSignal,
+            Self::AppAudio | Self::AudioInput | Self::AudioOutput => Icon::Dashboard,
+            Self::NestedScene => Icon::GhostHud,
+            Self::Image | Self::ImageSlideshow | Self::VideoMedia => Icon::Play,
+            Self::ColorShape => Icon::ThemePalette,
+            Self::Text => Icon::Pen,
+            Self::BrowserSource | Self::YouTubePlayer => Icon::Popout,
+            Self::LiveChat => Icon::ChatBubble,
+            Self::AlertBox => Icon::PanicShield,
+            Self::StreamPet => Icon::Marketplace,
+            Self::GoalBar | Self::CounterStreak | Self::LivePoll => Icon::Dashboard,
+            Self::CountdownSubathon => Icon::Clock,
+            Self::PrivacyMask => Icon::LockClosed,
+            Self::IrlMap => Icon::MobileRemote,
+            Self::HeartRate => Icon::IrlSignal,
+        }
+    }
+
+    fn sections() -> &'static [(&'static str, &'static [AddSourceCategory])] {
+        &[
+            (
+                "CAPTURE",
+                &[
+                    Self::DisplayCapture,
+                    Self::WindowCapture,
+                    Self::GameCapture,
+                    Self::Webcam,
+                    Self::IrlCamera,
+                    Self::GuestCamera,
+                ],
+            ),
+            (
+                "AUDIO",
+                &[Self::AppAudio, Self::AudioInput, Self::AudioOutput],
+            ),
+            (
+                "MEDIA & LAYOUT",
+                &[
+                    Self::NestedScene,
+                    Self::Image,
+                    Self::ImageSlideshow,
+                    Self::VideoMedia,
+                    Self::ColorShape,
+                    Self::Text,
+                    Self::BrowserSource,
+                    Self::YouTubePlayer,
+                ],
+            ),
+            (
+                "STREAMOX NATIVE",
+                &[
+                    Self::LiveChat,
+                    Self::AlertBox,
+                    Self::StreamPet,
+                    Self::GoalBar,
+                    Self::CounterStreak,
+                    Self::CountdownSubathon,
+                    Self::LivePoll,
+                    Self::PrivacyMask,
+                    Self::IrlMap,
+                    Self::HeartRate,
+                ],
+            ),
+        ]
+    }
+
+    fn matches_badge(self, badge: &str) -> bool {
+        matches!(
+            (self, badge),
+            (Self::DisplayCapture, "DISPLAY")
+                | (Self::WindowCapture, "WINDOW")
+                | (Self::GameCapture, "GAME CAPTURE")
+                | (Self::Webcam, "WEBCAM")
+                | (Self::IrlCamera, "IRL CAMERA")
+                | (Self::GuestCamera, "GUEST CAM")
+                | (Self::AppAudio, "APP AUDIO")
+                | (Self::AudioInput, "AUDIO INPUT")
+                | (Self::AudioOutput, "AUDIO OUTPUT")
+                | (Self::NestedScene, "NESTED SCENE")
+                | (Self::Image, "IMAGE")
+                | (Self::ImageSlideshow, "SLIDESHOW")
+                | (Self::VideoMedia, "VIDEO / MEDIA")
+                | (Self::ColorShape, "SHAPE / BAR")
+                | (Self::Text, "TEXT")
+                | (Self::BrowserSource, "WEB SOURCE")
+                | (Self::YouTubePlayer, "YOUTUBE PLAYER")
+                | (Self::LiveChat, "CHAT BOX")
+                | (Self::AlertBox, "ALERT BOX")
+                | (Self::StreamPet, "STREAM PET")
+                | (Self::GoalBar, "GOAL BAR")
+                | (Self::CounterStreak, "COUNTER")
+                | (Self::CountdownSubathon, "TIMER")
+                | (Self::LivePoll, "LIVE POLL")
+                | (Self::PrivacyMask, "PRIVACY MASK")
+                | (Self::IrlMap, "IRL MAP")
+                | (Self::HeartRate, "HEART RATE")
+        )
+    }
+}
+
+pub struct AddSourceModalState {
+    pub open: bool,
+    pub selected: AddSourceCategory,
+    pub search: String,
+    pub name_buf: String,
+    pub make_visible: bool,
+    pub display_index: u32,
+    pub nested_target_id: String,
+    pub selected_window_idx: usize,
+}
+
+impl Default for AddSourceModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected: AddSourceCategory::RecentlyExisting,
+            search: String::new(),
+            name_buf: String::new(),
+            make_visible: true,
+            display_index: 0,
+            nested_target_id: String::new(),
+            selected_window_idx: 0,
+        }
+    }
+}
+
+fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
+    match cat {
+        AddSourceCategory::DisplayCapture => WidgetKind::DisplayCapture {
+            monitor_index: app.add_source_modal.display_index,
+            capture_cursor: true,
+        },
+        AddSourceCategory::WindowCapture => {
+            let (title, exe_name) = app
+                .visible_windows
+                .get(app.add_source_modal.selected_window_idx)
+                .map(|w| (w.title.clone(), w.exe_name.clone()))
+                .unwrap_or_default();
+            WidgetKind::WindowCapture { title, exe_name, capture_cursor: true }
+        }
+        AddSourceCategory::GameCapture => WidgetKind::GameCapture {
+            exe_name: String::new(),
+            auto_detect_foreground: true,
+            capture_cursor: true,
+        },
+        AddSourceCategory::Webcam => {
+            let dev = app.video_devices.lock().unwrap().first().cloned().unwrap_or_default();
+            WidgetKind::WebcamWidget {
+                device_name: dev,
+                shape: WebcamShape::RoundedCard,
+                flip_h: true,
+                zoom: 1.0,
+                brightness: 0.0,
+                contrast: 1.0,
+                chroma_key_enabled: false,
+                chroma_color: "#00FF00".into(),
+                chroma_similarity: 0.34,
+                chroma_smoothness: 0.12,
+            }
+        }
+        AddSourceCategory::IrlCamera => WidgetKind::IrlCameraWidget { show_signal_badge: true },
+        AddSourceCategory::GuestCamera => WidgetKind::GuestCamWidget {
+            guest_label: "Guest".into(),
+            show_badge: true,
+            rounded: true,
+        },
+        AddSourceCategory::AppAudio => WidgetKind::AppAudioSource {
+            app_name: "Spotify".into(),
+            exe_name: "Spotify.exe".into(),
+            gain_pct: 80.0,
+            muted: false,
+            vod_track: false,
+        },
+        AddSourceCategory::AudioInput => WidgetKind::AudioInputSource {
+            device_name: app.config.audio_device.clone().unwrap_or_default(),
+            gain_pct: 100.0,
+            muted: false,
+        },
+        AddSourceCategory::AudioOutput => WidgetKind::AudioOutputSource {
+            device_name: "Default Desktop".into(),
+            gain_pct: 100.0,
+            muted: false,
+            vod_track: true,
+        },
+        AddSourceCategory::NestedScene => WidgetKind::NestedScene {
+            target_scene_id: app.add_source_modal.nested_target_id.clone(),
+        },
+        AddSourceCategory::Image => WidgetKind::ImageWidget {
+            path: String::new(),
+            lock_aspect: true,
+            aspect_ratio: 16.0 / 9.0,
+        },
+        AddSourceCategory::ImageSlideshow => WidgetKind::ImageSlideshow {
+            paths: Vec::new(),
+            slide_duration_secs: 5.0,
+            transition_secs: 0.6,
+            shuffle: false,
+        },
+        AddSourceCategory::VideoMedia => WidgetKind::VideoWidget {
+            path: String::new(),
+            loop_video: true,
+            speed: 1.0,
+            trim_start_secs: 0.0,
+            trim_end_secs: 0.0,
+            volume: 0.85,
+            vod_exclude: true,
+            chroma_key_enabled: false,
+            chroma_color: "#00FF00".into(),
+            chroma_similarity: 0.34,
+            chroma_smoothness: 0.12,
+        },
+        AddSourceCategory::ColorShape => WidgetKind::ShapeWidget {
+            fill_color: "#18181C".into(),
+            gradient_end_color: "#3B82F6".into(),
+            use_gradient: true,
+            corner_radius: 8.0,
+            border_color: "#3B82F6".into(),
+            border_width: 1.5,
+        },
+        AddSourceCategory::Text => WidgetKind::TextLabel {
+            text: "LIVE NOW".into(),
+            font_size: 36.0,
+            color: "#EAEAEF".into(),
+            pill_backdrop: true,
+            bg_opacity: 0.78,
+        },
+        AddSourceCategory::BrowserSource => WidgetKind::BrowserSourceWidget {
+            url: String::new(),
+            css_note: String::new(),
+            width_px: 600,
+            height_px: 360,
+            muted: false,
+        },
+        AddSourceCategory::YouTubePlayer => WidgetKind::YouTubeWidget {
+            url: String::new(),
+            title: String::new(),
+            queue: Vec::new(),
+            playing: false,
+            volume: 0.75,
+            vod_exclude: true,
+            audio_only_card: true,
+            allow_chat_sr: false,
+        },
+        AddSourceCategory::LiveChat => WidgetKind::ChatBox {
+            max_messages: 12,
+            font_size: 24.0,
+            accent_bar: true,
+        },
+        AddSourceCategory::AlertBox => WidgetKind::AlertBox {
+            custom_image_path: String::new(),
+            custom_sound_path: String::new(),
+        },
+        AddSourceCategory::StreamPet => WidgetKind::PetWidget {
+            species: OverlayPetSpecies::MiniOx,
+            style: OverlayPetStyle::PixelArt,
+            show_speech_bubble: true,
+            show_stats_bar: true,
+            accessory: PetAccessory::None,
+            custom_image_path: String::new(),
+        },
+        AddSourceCategory::GoalBar => WidgetKind::GoalBar {
+            label: "Follower Goal".into(),
+            current: 18,
+            target: 50,
+            accent_color: "#3B82F6".into(),
+        },
+        AddSourceCategory::CounterStreak => WidgetKind::CounterWidget {
+            mode: CounterMode::DaysWithoutOff,
+            label: "DAYS WITHOUT OFF".into(),
+            prefix: String::new(),
+            value: 1,
+            secondary_value: 0,
+            step: 1,
+            start_date: String::new(),
+            chat_command: "!streak".into(),
+            accent_color: "#3B82F6".into(),
+        },
+        AddSourceCategory::CountdownSubathon => WidgetKind::CountdownWidget {
+            mode: CountdownMode::Countdown,
+            label: "STARTING SOON".into(),
+            remaining_secs: 300.0,
+            initial_secs: 300.0,
+            running: false,
+            end_message: "STARTING NOW!".into(),
+            secs_per_sub: 60,
+            secs_per_euro: 30,
+            accent_color: "#3B82F6".into(),
+        },
+        AddSourceCategory::LivePoll => WidgetKind::PollWidget {
+            title: "LIVE POLL".into(),
+            accent_color: "#3B82F6".into(),
+        },
+        AddSourceCategory::PrivacyMask => WidgetKind::PrivacyMask {
+            mode: PrivacyMaskMode::Blur,
+            preset: PrivacyPreset::ValorantMinimap,
+        },
+        AddSourceCategory::IrlMap => WidgetKind::IrlMapWidget {
+            show_trail: true,
+            show_speed: true,
+            show_city: true,
+            use_osm_tiles: true,
+            zoom_level: 13,
+            accent_color: "#3B82F6".into(),
+        },
+        AddSourceCategory::HeartRate | AddSourceCategory::RecentlyExisting => {
+            WidgetKind::HeartRateWidget {
+                show_sparkline: true,
+                show_label: true,
+                label: "BPM".into(),
+                warn_bpm: 105,
+                high_bpm: 130,
+                accent_color: "#FF3B6B".into(),
+            }
+        }
+    }
+}
+
+fn render_reuse_grid(
+    ui: &mut egui::Ui,
+    items: &[(String, OverlayWidget)],
+    make_visible: bool,
+) -> Option<OverlayWidget> {
+    let p = palette();
+    let mut picked: Option<OverlayWidget> = None;
+    if items.is_empty() {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("No existing sources configured yet.").size(12.5).color(p.text_muted));
+            ui.label(RichText::new("Pick any source category on the left to add your first layer.").size(11.5).color(p.text_dim));
+        });
+        return None;
+    }
+
+    let gap = 8.0;
+    let cols = 3usize;
+    let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).max(120.0);
+    let card_h = 92.0;
+
+    for row in items.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (scene_name, w) in row {
+                let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+                let hov = resp.hovered();
+                let painter = ui.painter();
+                painter.rect_filled(rect, p.card_radius, if hov { p.bg_hover } else { p.bg_surface });
+                painter.rect_stroke(
+                    rect,
+                    p.card_radius,
+                    Stroke::new(1.0_f32, if hov { p.accent } else { p.border }),
+                    StrokeKind::Inside,
+                );
+
+                // Mini procedural 16:9 thumbnail box inside top of card
+                let thumb = Rect::from_min_max(
+                    pos2(rect.left() + 8.0, rect.top() + 8.0),
+                    pos2(rect.right() - 8.0, rect.top() + 48.0),
+                );
+                painter.rect_filled(thumb, CornerRadius::same(3), p.bg_base);
+                painter.rect_stroke(thumb, CornerRadius::same(3), Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
+                painter.text(
+                    thumb.center(),
+                    Align2::CENTER_CENTER,
+                    w.kind.badge_name(),
+                    egui::FontId::monospace(9.5),
+                    if hov { p.accent_hover } else { p.text_muted },
+                );
+
+                painter.text(
+                    pos2(rect.left() + 8.0, rect.bottom() - 26.0),
+                    Align2::LEFT_CENTER,
+                    w.name.chars().take(18).collect::<String>(),
+                    bold_font(12.0),
+                    p.text_primary,
+                );
+                painter.text(
+                    pos2(rect.left() + 8.0, rect.bottom() - 11.0),
+                    Align2::LEFT_CENTER,
+                    format!("from {scene_name}"),
+                    egui::FontId::proportional(10.0),
+                    p.text_dim,
+                );
+
+                if resp.clicked() {
+                    let mut cloned = w.clone();
+                    cloned.visible = make_visible;
+                    picked = Some(cloned);
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    picked
+}
+
+pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
+    if !app.add_source_modal.open {
+        return;
+    }
+
+    let p = palette();
+    let lang = app.config.language;
+    let screen = ctx.screen_rect();
+    let modal_w = 780.0_f32.min(screen.width() - 32.0);
+    let modal_h = 520.0_f32.min(screen.height() - 32.0);
+
+    let mut close_now = false;
+    let mut add_new_kind: Option<(WidgetKind, String, bool)> = None;
+    let mut reuse_widget: Option<OverlayWidget> = None;
+
+    let frame = egui::Frame::new()
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(p.border_w, p.border))
+        .corner_radius(p.card_radius)
+        .inner_margin(Margin::ZERO);
+
+    let modal = egui::Modal::new(egui::Id::new("pro_add_source_modal"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_min_size(vec2(modal_w, modal_h));
+            ui.set_max_size(vec2(modal_w, modal_h));
+
+            // Header bar (42px)
+            egui::Frame::new()
+                .fill(p.bg_elevated)
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(modal_w - 32.0);
+                    ui.horizontal(|ui| {
+                        ui.label(bold(tr(lang, "add_source"), 14.5, p.text_primary));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button_tinted(ui, Icon::CloseX, 24.0, p.text_muted, LIVE_RED, "Close").clicked() {
+                                close_now = true;
+                            }
+                        });
+                    });
+                });
+            let hdr_y = ui.cursor().top();
+            ui.painter().hline(ui.max_rect().x_range(), hdr_y, Stroke::new(1.0_f32, p.border));
+
+            // 2-Column Body
+            let body_h = (modal_h - 44.0).max(260.0);
+            let left_w = 236.0;
+            let right_w = (modal_w - left_w - 1.0).max(280.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+
+                // Left Sidebar: Search + Categorized Source List
+                ui.allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Min), |ui| {
+                    egui::Frame::new()
+                        .fill(rail_bg(&p))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_size(vec2(left_w - 20.0, body_h - 20.0));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.add_source_modal.search)
+                                    .hint_text("Search sources...")
+                                    .desired_width(left_w - 24.0),
+                            );
+                            ui.add_space(8.0);
+                            let q = app.add_source_modal.search.trim().to_lowercase();
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("add_src_left_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+
+                                    // Highlighted top item: Recently Added / Existing
+                                    if q.is_empty() || "recently existing reuse".contains(&q) {
+                                        let sel = app.add_source_modal.selected == AddSourceCategory::RecentlyExisting;
+                                        let row_w = ui.available_width();
+                                        let (r, resp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                                        if sel {
+                                            ui.painter().rect_filled(r, p.ctrl_radius, active_neutral_bg(&p));
+                                            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 5.0), vec2(2.0, r.height() - 10.0)), CornerRadius::ZERO, p.accent);
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(r, p.ctrl_radius, p.bg_hover);
+                                        }
+                                        icons::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Duplicate, if sel { p.accent_hover } else { p.text_muted });
+                                        ui.painter().text(
+                                            pos2(r.left() + 26.0, r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            tr(lang, "recently_existing"),
+                                            bold_font(11.5),
+                                            if sel || resp.hovered() { p.text_primary } else { p.text_muted },
+                                        );
+                                        if resp.clicked() {
+                                            app.add_source_modal.selected = AddSourceCategory::RecentlyExisting;
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+
+                                    for (sec_name, cats) in AddSourceCategory::sections() {
+                                        let matched: Vec<AddSourceCategory> = cats
+                                            .iter()
+                                            .copied()
+                                            .filter(|c| q.is_empty() || c.label().to_lowercase().contains(&q) || sec_name.to_lowercase().contains(&q))
+                                            .collect();
+                                        if matched.is_empty() {
+                                            continue;
+                                        }
+                                        ui.label(bold(*sec_name, 9.5, p.text_dim));
+                                        for cat in matched {
+                                            let sel = app.add_source_modal.selected == cat;
+                                            let row_w = ui.available_width();
+                                            let (r, resp) = ui.allocate_exact_size(vec2(row_w, 25.0), Sense::click());
+                                            if sel {
+                                                ui.painter().rect_filled(r, p.ctrl_radius, active_neutral_bg(&p));
+                                                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 5.0), vec2(2.0, r.height() - 10.0)), CornerRadius::ZERO, p.accent);
+                                            } else if resp.hovered() {
+                                                ui.painter().rect_filled(r, p.ctrl_radius, p.bg_hover);
+                                            }
+                                            icons::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(13.0, 13.0)), cat.icon(), if sel { p.accent_hover } else { p.text_muted });
+                                            ui.painter().text(
+                                                pos2(r.left() + 25.0, r.center().y),
+                                                Align2::LEFT_CENTER,
+                                                cat.label(),
+                                                egui::FontId::proportional(12.0),
+                                                if sel || resp.hovered() { p.text_primary } else { p.text_muted },
+                                            );
+                                            if resp.clicked() {
+                                                app.add_source_modal.selected = cat;
+                                                app.add_source_modal.name_buf = cat.label().to_string();
+                                            }
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                });
+                        });
+                });
+
+                // Vertical 1px divider
+                let dx = ui.cursor().left();
+                ui.painter().vline(dx, hdr_y..=(hdr_y + body_h), Stroke::new(1.0_f32, p.border));
+
+                // Right Pane
+                ui.allocate_ui_with_layout(vec2(right_w, body_h), Layout::top_down(Align::Min), |ui| {
+                    egui::Frame::new()
+                        .fill(p.bg_elevated)
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_min_size(vec2(right_w - 32.0, body_h - 32.0));
+                            let sel = app.add_source_modal.selected;
+                            let all_reusable = app.scenes.all_reusable_sources();
+
+                            ui.horizontal(|ui| {
+                                ui.label(bold(sel.label(), 15.0, p.text_primary));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.checkbox(&mut app.add_source_modal.make_visible, "Make source visible");
+                                });
+                            });
+                            ui.label(RichText::new(sel.description()).size(12.0).color(p.text_muted));
+                            ui.add_space(10.0);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("add_src_right_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if sel == AddSourceCategory::RecentlyExisting {
+                                        if let Some(w) = render_reuse_grid(ui, &all_reusable, app.add_source_modal.make_visible) {
+                                            reuse_widget = Some(w);
+                                        }
+                                    } else {
+                                        // Crisp procedural preview card
+                                        let prev_w = ui.available_width();
+                                        let (pr, _) = ui.allocate_exact_size(vec2(prev_w, 108.0), Sense::hover());
+                                        ui.painter().rect_filled(pr, p.card_radius, p.bg_base);
+                                        ui.painter().rect_stroke(pr, p.card_radius, Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
+                                        icons::paint_icon(
+                                            ui.painter(),
+                                            Rect::from_center_size(pos2(pr.center().x, pr.center().y - 12.0), vec2(26.0, 26.0)),
+                                            sel.icon(),
+                                            p.accent_hover,
+                                        );
+                                        ui.painter().text(
+                                            pos2(pr.center().x, pr.center().y + 18.0),
+                                            Align2::CENTER_CENTER,
+                                            sel.label(),
+                                            bold_font(12.5),
+                                            p.text_primary,
+                                        );
+
+                                        ui.add_space(12.0);
+                                        ui.label(RichText::new("Source Name").size(11.5).color(p.text_muted));
+                                        if app.add_source_modal.name_buf.is_empty() {
+                                            app.add_source_modal.name_buf = sel.label().to_string();
+                                        }
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut app.add_source_modal.name_buf)
+                                                .desired_width(ui.available_width()),
+                                        );
+
+                                        // Quick setup controls for Capture / Nested Scene
+                                        let mut cycle_blocked = false;
+                                        match sel {
+                                            AddSourceCategory::DisplayCapture => {
+                                                ui.add_space(8.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new("Monitor").size(12.0).color(p.text_muted));
+                                                    for idx in 0..3u32 {
+                                                        if ghost_toggle(ui, &format!("Display {}", idx + 1), app.add_source_modal.display_index == idx).clicked() {
+                                                            app.add_source_modal.display_index = idx;
+                                                            app.add_source_modal.name_buf = format!("Display {}", idx + 1);
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            AddSourceCategory::WindowCapture => {
+                                                ui.add_space(8.0);
+                                                ui.horizontal(|ui| {
+                                                    let cur = app
+                                                        .visible_windows
+                                                        .get(app.add_source_modal.selected_window_idx)
+                                                        .map(|w| format!("{} ({})", w.title.chars().take(24).collect::<String>(), w.exe_name))
+                                                        .unwrap_or_else(|| "Select running window...".into());
+                                                    egui::ComboBox::from_id_salt("add_src_win")
+                                                        .selected_text(cur)
+                                                        .width(340.0)
+                                                        .show_ui(ui, |ui| {
+                                                            let wins = app.visible_windows.clone();
+                                                            for (i, w) in wins.iter().enumerate() {
+                                                                let lbl = format!("{} ({})", w.title.chars().take(28).collect::<String>(), w.exe_name);
+                                                                if ui.selectable_label(app.add_source_modal.selected_window_idx == i, lbl).clicked() {
+                                                                    app.add_source_modal.selected_window_idx = i;
+                                                                    app.add_source_modal.name_buf = w.exe_name.clone();
+                                                                }
+                                                            }
+                                                        });
+                                                    if icons::icon_button(ui, Icon::Refresh, 24.0, false, "Refresh windows").clicked() {
+                                                        app.refresh_visible_windows();
+                                                    }
+                                                });
+                                            }
+                                            AddSourceCategory::NestedScene => {
+                                                ui.add_space(8.0);
+                                                let active_id = app.scenes.active_scene_id.clone();
+                                                let scenes_meta: Vec<(String, String, bool)> = app
+                                                    .scenes
+                                                    .scenes
+                                                    .iter()
+                                                    .map(|s| (s.id.clone(), s.name.clone(), app.scenes.would_create_cycle(&active_id, &s.id)))
+                                                    .collect();
+                                                if app.add_source_modal.nested_target_id.is_empty() {
+                                                    if let Some((sid, _, false)) = scenes_meta.iter().find(|(_, _, cyc)| !cyc) {
+                                                        app.add_source_modal.nested_target_id = sid.clone();
+                                                    }
+                                                }
+                                                let cur_name = scenes_meta
+                                                    .iter()
+                                                    .find(|(id, _, _)| *id == app.add_source_modal.nested_target_id)
+                                                    .map(|(_, n, _)| n.clone())
+                                                    .unwrap_or_else(|| "Select scene to embed...".into());
+                                                egui::ComboBox::from_id_salt("add_src_nested")
+                                                    .selected_text(cur_name)
+                                                    .width(340.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for (sid, sname, cyc) in &scenes_meta {
+                                                            let lbl = if *cyc {
+                                                                format!("{sname} (cycle blocked)")
+                                                            } else {
+                                                                sname.clone()
+                                                            };
+                                                            ui.add_enabled_ui(!*cyc, |ui| {
+                                                                if ui.selectable_label(app.add_source_modal.nested_target_id == *sid, lbl).clicked() {
+                                                                    app.add_source_modal.nested_target_id = sid.clone();
+                                                                    app.add_source_modal.name_buf = format!("Scene: {sname}");
+                                                                }
+                                                            });
+                                                        }
+                                                    });
+                                                if app.add_source_modal.nested_target_id.is_empty()
+                                                    || app.scenes.would_create_cycle(&active_id, &app.add_source_modal.nested_target_id)
+                                                {
+                                                    cycle_blocked = true;
+                                                    ui.label(RichText::new("Select another scene (circular nesting is automatically prevented).").size(11.0).color(AMBER));
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+
+                                        ui.add_space(14.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled_ui(!cycle_blocked, |ui| {
+                                                if cta_button(ui, tr(lang, "add_to_scene"), ACCENT, ACCENT_TEXT, vec2(144.0, 30.0)).clicked() {
+                                                    let kind = build_widget_kind(app, sel);
+                                                    add_new_kind = Some((
+                                                        kind,
+                                                        app.add_source_modal.name_buf.trim().to_string(),
+                                                        app.add_source_modal.make_visible,
+                                                    ));
+                                                }
+                                            });
+                                            if ghost_button(ui, "Cancel", false).clicked() {
+                                                close_now = true;
+                                            }
+                                        });
+
+                                        // Matching "Add Existing" reuse grid right below!
+                                        let matching: Vec<(String, OverlayWidget)> = all_reusable
+                                            .into_iter()
+                                            .filter(|(_, w)| sel.matches_badge(w.kind.badge_name()))
+                                            .collect();
+                                        if !matching.is_empty() {
+                                            ui.add_space(16.0);
+                                            section_label(ui, "OR ADD EXISTING");
+                                            ui.add_space(6.0);
+                                            if let Some(w) = render_reuse_grid(ui, &matching, app.add_source_modal.make_visible) {
+                                                reuse_widget = Some(w);
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                });
+            });
+        });
+
+    if let Some((kind, custom_name, visible)) = add_new_kind {
+        if app.scenes.is_empty() {
+            app.scenes.add_scene("Scene 1");
+        }
+        app.push_scene_undo();
+        if let Some(scene) = app.scenes.active_scene_mut() {
+            let id = scene.add_widget(kind.clone());
+            if let Some(w) = scene.find_widget_mut(&id) {
+                if !custom_name.is_empty() {
+                    w.name = custom_name;
+                }
+                w.visible = visible;
+            }
+            app.editor.selected_widget_id = Some(id);
+            app.editor.edit_mode = true;
+            app.editor.dirty = true;
+            app.sidebar_tab = SidebarTab::Inspect;
+        }
+        // Sync audio sources straight into Audio Mixer when added!
+        match kind {
+            WidgetKind::AppAudioSource { app_name, exe_name, gain_pct, muted, vod_track } => {
+                if !app.config.audio_channels.iter().any(|c| c.label.eq_ignore_ascii_case(&app_name)) {
+                    app.config.audio_channels.push(streamox_core::AudioChannelConfig {
+                        id: format!("app-{}", app.config.audio_channels.len() + 1),
+                        label: app_name,
+                        exe_name,
+                        gain_pct,
+                        muted,
+                        vod_track,
+                    });
+                    app.save_config_quiet();
+                }
+            }
+            WidgetKind::DisplayCapture { monitor_index, .. } => {
+                app.config.capture_monitor = monitor_index;
+                if let Some(sc) = app.scenes.active_scene_mut() {
+                    sc.source_binding = streamox_overlay::SceneSourceBinding::Display { monitor_index };
+                }
+                app.apply_active_scene_source();
+            }
+            _ => {}
+        }
+        app.save_scenes_quiet();
+        app.add_source_modal.open = false;
+    } else if let Some(mut cloned) = reuse_widget {
+        if app.scenes.is_empty() {
+            app.scenes.add_scene("Scene 1");
+        }
+        app.push_scene_undo();
+        if let Some(scene) = app.scenes.active_scene_mut() {
+            let new_id = format!("reuse-{}-{}", scene.widgets.len() + 1, cloned.id);
+            cloned.id = new_id.clone();
+            scene.widgets.push(cloned);
+            app.editor.selected_widget_id = Some(new_id);
+            app.editor.edit_mode = true;
+            app.editor.dirty = true;
+            app.sidebar_tab = SidebarTab::Inspect;
+        }
+        app.save_scenes_quiet();
+        app.add_source_modal.open = false;
+    } else if close_now || modal.should_close() {
+        app.add_source_modal.open = false;
+    }
+}

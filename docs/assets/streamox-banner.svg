@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="StreamOx — Zero-Chromium Rust Streaming Studio">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A0A0C"/>
+      <stop offset="55%" stop-color="#0E0E12"/>
+      <stop offset="100%" stop-color="#0A0C12"/>
+    </linearGradient>
+    <radialGradient id="cobaltGlow" cx="22%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#3B82F6" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#0A0A0C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#3B82F6" stop-opacity="0.75"/>
+      <stop offset="70%" stop-color="#60A5FA" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Pure neutral obsidian card -->
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="14" fill="url(#bgGrad)" stroke="#232329" stroke-width="1"/>
+  <rect x="1" y="1" width="1198" height="318" rx="13" fill="url(#cobaltGlow)"/>
+  <line x1="120" y1="1.5" x2="1080" y2="1.5" stroke="url(#accentLine)" stroke-width="1.5"/>
+
+  <!-- Subtle architectural grid rules -->
+  <line x1="0" y1="264" x2="1200" y2="264" stroke="#1B1B22" stroke-width="1"/>
+
+  <!-- Minimalist StreamOx Broadcast Emblem (Jet Black circle + Cobalt symmetrical arcs + center broadcast dot) -->
+  <g transform="translate(154, 134)">
+    <circle cx="0" cy="0" r="62" fill="#08090D" stroke="#232329" stroke-width="2"/>
+    <circle cx="0" cy="0" r="54" fill="none" stroke="#3B82F6" stroke-opacity="0.16" stroke-width="1"/>
+    <!-- Outer symmetrical arcs -->
+    <path d="M -29 -29 A 41 41 0 0 0 -29 29" fill="none" stroke="#3B82F6" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M 29 -29 A 41 41 0 0 1 29 29" fill="none" stroke="#3B82F6" stroke-width="5.5" stroke-linecap="round"/>
+    <!-- Inner symmetrical arcs -->
+    <path d="M -17 -17 A 24 24 0 0 0 -17 17" fill="none" stroke="#60A5FA" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M 17 -17 A 24 24 0 0 1 17 17" fill="none" stroke="#60A5FA" stroke-width="4.5" stroke-linecap="round"/>
+    <!-- Center live broadcast dot -->
+    <circle cx="0" cy="0" r="8.5" fill="#3B82F6"/>
+  </g>
+
+  <!-- Crisp Wordmark & Tagline -->
+  <text x="252" y="138" font-family="Segoe UI Variable, Segoe UI, Inter, -apple-system, sans-serif" font-size="68" font-weight="700" letter-spacing="-1.5" fill="#EAEAEF">
+    Stream<tspan fill="#3B82F6">Ox</tspan>
+  </text>
+  <text x="255" y="182" font-family="Segoe UI Variable, Segoe UI, Inter, -apple-system, sans-serif" font-size="22" font-weight="400" letter-spacing="0.2" fill="#9898A3">
+    Zero-Chromium Rust Streaming Studio
+  </text>
+
+  <!-- Right-side compact native spec readout -->
+  <g transform="translate(868, 86)">
+    <rect x="0" y="0" width="276" height="122" rx="8" fill="#111114" stroke="#232329" stroke-width="1"/>
+    <text x="18" y="28" font-family="Cascadia Mono, Consolas, monospace" font-size="11" font-weight="600" fill="#5E5E69">ENGINE ARCHITECTURE</text>
+    <text x="18" y="54" font-family="Cascadia Mono, Consolas, monospace" font-size="13" fill="#EAEAEF">UI         <tspan fill="#3B82F6">Native Rust (egui)</tspan></text>
+    <text x="18" y="78" font-family="Cascadia Mono, Consolas, monospace" font-size="13" fill="#EAEAEF">Chromium   <tspan fill="#10B981">0 MB (Zero CEF)</tspan></text>
+    <text x="18" y="102" font-family="Cascadia Mono, Consolas, monospace" font-size="13" fill="#EAEAEF">Targets    <tspan fill="#9898A3">Twitch · Kick · YT</tspan></text>
+  </g>
+
+  <!-- Bottom technical strip -->
+  <text x="48" y="297" font-family="Cascadia Mono, Consolas, monospace" font-size="12.5" fill="#5E5E69">
+    100% NATIVE RUST  ·  MULTI-LAYER SCENES  ·  STUDIO MODE  ·  1-MONITOR GHOST HUD  ·  €0/MO IRL ENGINE  ·  AGPL-3.0
+  </text>
+  <text x="1152" y="297" text-anchor="end" font-family="Cascadia Mono, Consolas, monospace" font-size="12.5" fill="#3B82F6">
+    v1.3
+  </text>
+</svg>

@@ -1,9 +1,12 @@
+pub mod activity_rail;
+pub mod add_source_modal;
 pub mod audio_mixer;
 pub mod bot_panel;
 pub mod canvas;
 pub mod category_picker;
 pub mod chat_dock;
 pub mod dashboard;
+pub mod filters_modal;
 pub mod ghost_hud;
 pub mod irl_modal;
 pub mod log_bar;

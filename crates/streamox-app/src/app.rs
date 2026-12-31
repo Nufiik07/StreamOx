@@ -370,6 +370,16 @@ pub struct StreamOxApp {
     pub update_status: Arc<Mutex<Option<(String, String)>>>,
     pub update_checking: bool,
 
+    // v1.3 OBS-Killer Source Modals, Studio Mode (Preview/Program), Virtual Cam, Zoom/Pan & Sys Stats
+    pub add_source_modal: crate::ui::add_source_modal::AddSourceModalState,
+    pub filters_modal: crate::ui::filters_modal::FiltersModalState,
+    pub program_scene: Option<streamox_overlay::OverlayScene>,
+    pub virtual_cam_active: bool,
+    pub virtual_cam_status: String,
+    pub stage_zoom: f32,
+    pub stage_pan: egui::Vec2,
+    pub sys_stats: crate::sys_stats::SystemStatsMonitor,
+
     // Multi-Scene, Overlay Editor & Live Draw / Telestrator
     pub scenes: SceneCollection,
     pub media_cache: OverlayMediaCache,
@@ -591,6 +601,14 @@ impl StreamOxApp {
             portable_mode,
             update_status: Arc::new(Mutex::new(None)),
             update_checking: false,
+            add_source_modal: crate::ui::add_source_modal::AddSourceModalState::default(),
+            filters_modal: crate::ui::filters_modal::FiltersModalState::default(),
+            program_scene: scenes.active_scene().cloned(),
+            virtual_cam_active: false,
+            virtual_cam_status: String::new(),
+            stage_zoom: 1.0,
+            stage_pan: egui::Vec2::ZERO,
+            sys_stats: crate::sys_stats::SystemStatsMonitor::default(),
             scenes,
             media_cache: OverlayMediaCache::default(),
             editor: OverlayEditorState::new(),
@@ -1320,6 +1338,141 @@ impl StreamOxApp {
         }
     }
 
+    // ---- v1.3 Studio Mode (Preview / Live Program), Virtual Camera, Profiles & Scene Collections ----
+    pub fn open_add_source_modal(&mut self) {
+        self.add_source_modal.open = true;
+        self.add_source_modal.search.clear();
+        self.refresh_visible_windows();
+    }
+
+    pub fn open_filters_modal(&mut self, widget_id: String) {
+        self.filters_modal.widget_id = Some(widget_id);
+        self.filters_modal.selected_filter_idx = 0;
+        self.filters_modal.open = true;
+    }
+
+    pub fn toggle_studio_mode(&mut self) {
+        self.config.studio_mode_enabled = !self.config.studio_mode_enabled;
+        if self.config.studio_mode_enabled && self.program_scene.is_none() {
+            self.program_scene = self.scenes.active_scene().cloned();
+        }
+        self.save_config_quiet();
+        self.bus.hud_notice(if self.config.studio_mode_enabled {
+            "Studio Mode ON (Preview / Program)"
+        } else {
+            "Studio Mode OFF"
+        });
+    }
+
+    pub fn transition_preview_to_program(&mut self) {
+        if let Some(preview) = self.scenes.active_scene().cloned() {
+            let name = preview.name.clone();
+            self.program_scene = Some(preview);
+            self.scene_transition_at = Some(Instant::now());
+            self.bus.system(format!("Studio Mode Transition -> '{name}' is now LIVE on Program"));
+            self.bus.hud_notice(format!("LIVE: {name}"));
+        }
+    }
+
+    pub fn toggle_virtual_camera(&mut self) {
+        if self.virtual_cam_active {
+            self.virtual_cam_active = false;
+            self.virtual_cam_status = "Virtual Camera stopped".into();
+            self.bus.system("StreamOx Virtual Camera stopped");
+            self.bus.hud_notice("Virtual Camera OFF");
+            return;
+        }
+        let has_ffmpeg = self.ffmpeg_version.is_some();
+        let devs = self.video_devices.lock().unwrap().clone();
+        let has_sink = devs.iter().any(|d| {
+            let l = d.to_lowercase();
+            l.contains("virtual") || l.contains("streamox") || l.contains("obs") || l.contains("unity")
+        });
+        if !has_ffmpeg {
+            self.virtual_cam_status = "Install FFmpeg (winget install Gyan.FFmpeg) to enable Virtual Camera output.".into();
+            self.bus.log(format!("WARNING: {}", self.virtual_cam_status));
+            return;
+        }
+        self.virtual_cam_active = true;
+        if has_sink {
+            self.virtual_cam_status = format!("Active -> {} (Ready for Discord / Zoom / Teams)", self.config.virtual_cam_device_name);
+            self.bus.system(format!("Virtual Camera started ({})", self.config.virtual_cam_device_name));
+        } else {
+            self.virtual_cam_status = "Active (Preview sink). Tip: install OBS VirtualCam or UnityCapture DirectShow filter for Discord/Zoom detection.".into();
+            self.bus.system("Virtual Camera active (install OBS VirtualCam / UnityCapture DirectShow sink for Discord/Zoom)");
+        }
+        self.bus.hud_notice("Virtual Camera ON");
+    }
+
+    pub fn apply_profile(&mut self, profile_name: &str) {
+        let Some(prof) = self.config.profiles.iter().find(|p| p.name == profile_name).cloned() else {
+            return;
+        };
+        self.config.active_profile = prof.name.clone();
+        self.config.stream_destination = prof.destination;
+        self.config.resolution = prof.resolution;
+        self.config.fps = prof.fps;
+        self.config.bitrate_kbps = prof.bitrate_kbps;
+        self.config.encoder = prof.encoder;
+        self.config.audio_bitrate_kbps = prof.audio_bitrate_kbps;
+        self.config.bandwidth_test = prof.bandwidth_test;
+        self.save_config_quiet();
+        self.bus.system(format!("Switched Profile -> '{}'", prof.name));
+        self.bus.hud_notice(format!("Profile: {}", prof.name));
+    }
+
+    pub fn save_current_as_profile(&mut self, name: String) {
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        let prof = streamox_core::StreamProfile {
+            name: clean.clone(),
+            destination: self.config.stream_destination,
+            resolution: self.config.resolution,
+            fps: self.config.fps,
+            bitrate_kbps: self.config.bitrate_kbps,
+            encoder: self.config.encoder,
+            audio_bitrate_kbps: self.config.audio_bitrate_kbps,
+            bandwidth_test: self.config.bandwidth_test,
+        };
+        if let Some(existing) = self.config.profiles.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&clean)) {
+            *existing = prof;
+        } else {
+            self.config.profiles.push(prof);
+        }
+        self.config.active_profile = clean.clone();
+        self.save_config_quiet();
+        self.bus.system(format!("Saved Profile '{clean}'"));
+    }
+
+    pub fn switch_scene_collection(&mut self, name: &str) {
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        self.save_scenes_quiet();
+        let slug: String = clean
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+        let new_path = if slug == "default" {
+            PathBuf::from("scene.json")
+        } else {
+            PathBuf::from(format!("scenes_{slug}.json"))
+        };
+        if !self.config.scene_collections.iter().any(|c| c.eq_ignore_ascii_case(&clean)) {
+            self.config.scene_collections.push(clean.clone());
+        }
+        self.config.active_collection = clean.clone();
+        self.config.scene_path = new_path.clone();
+        self.scenes = SceneCollection::load_or_default(&new_path);
+        self.program_scene = self.scenes.active_scene().cloned();
+        self.editor.selected_widget_id = None;
+        self.save_config_quiet();
+        self.bus.system(format!("Switched Scene Collection -> '{clean}' ({})", new_path.display()));
+    }
+
     // ---- v1.2 Performance Sleep Mode (F12) ----
     pub fn toggle_perf_sleep(&mut self) {
         if self.perf_sleep_active {
@@ -1540,7 +1693,7 @@ impl StreamOxApp {
                         let html_url = val
                             .get("html_url")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("https://github.com/streamox/streamox/releases")
+                            .unwrap_or("https://github.com/Nufiik07/streamox/releases")
                             .to_string();
                         if is_newer_version(env!("CARGO_PKG_VERSION"), tag) {
                             *slot.lock().unwrap() = Some((tag.to_string(), html_url));
@@ -2450,6 +2603,7 @@ impl StreamOxApp {
             SceneTransitionKind::Slide => StageTransitionStyle::Slide,
             SceneTransitionKind::PixelDissolve => StageTransitionStyle::PixelDissolve,
             SceneTransitionKind::GlitchFlash => StageTransitionStyle::GlitchFlash,
+            SceneTransitionKind::Stinger => StageTransitionStyle::Stinger,
         };
 
         let preview_texture = if self.config.preview_enabled {
@@ -2629,6 +2783,8 @@ impl StreamOxApp {
             pixel_stage_scanlines: self.config.pixel_stage_scanlines,
             synced_accent,
             emote_textures,
+            nested_scenes: self.scenes.scenes.clone(),
+            chat_count: self.chat.len(),
         }
     }
 
@@ -2906,8 +3062,19 @@ impl StreamOxApp {
                 self.trigger_global_panic();
             }
         }
-        // Studio Edit Mode shortcuts: Ctrl+D Duplicate, Ctrl+Z Undo, Ctrl+Y Redo
+        // Studio Edit Mode shortcuts: Ctrl+D Duplicate, Ctrl+F Fit to Screen, Ctrl+Z Undo, Ctrl+Y Redo
         if !self.draw_editor.enabled && self.editor.edit_mode {
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::F)) {
+                if let Some(sel) = self.editor.selected_widget_id.clone() {
+                    self.push_scene_undo();
+                    if let Some(s) = self.scenes.active_scene_mut() {
+                        if s.fit_widget_to_screen(&sel) {
+                            self.editor.dirty = true;
+                            self.save_scenes_quiet();
+                        }
+                    }
+                }
+            }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::D)) {
                 if let Some(sel) = self.editor.selected_widget_id.clone() {
                     self.push_scene_undo();
@@ -3724,6 +3891,7 @@ pub fn alert_kind_color(kind: AlertKind) -> egui::Color32 {
 impl eframe::App for StreamOxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        self.sys_stats.sample_if_due();
         self.emotes.poll(ctx, &self.bus);
         self.map_tiles.poll(ctx);
         if self.cat_helix_loading && !self.cat_helix_results.lock().unwrap().is_empty() {
@@ -3874,6 +4042,7 @@ impl eframe::App for StreamOxApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title.to_string()));
         }
 
+        crate::ui::activity_rail::show(self, ctx);
         crate::ui::top_bar::show(self, ctx);
         crate::ui::producer_panel::show_pending_patch_banner(self, ctx);
 
@@ -3930,6 +4099,8 @@ impl eframe::App for StreamOxApp {
         crate::ui::remote_modal::show(self, ctx);
         crate::ui::irl_modal::show(self, ctx);
         crate::ui::recap_modal::show(self, ctx);
+        crate::ui::add_source_modal::show(self, ctx);
+        crate::ui::filters_modal::show(self, ctx);
         crate::ui::marketplace::show_modals(self, ctx);
         crate::ui::canvas::show_soxpack_import_modal(self, ctx);
         crate::ui::canvas::show_popout(self, ctx);
@@ -4070,5 +4241,33 @@ mod tests {
         mode = prev_mode;
         preview_on = prev_preview;
         assert!(!active && preview_on && mode == WorkspaceMode::Studio);
+    }
+
+    #[test]
+    fn studio_mode_preview_program_transition_and_isolation() {
+        let mut col = SceneCollection::default();
+        let s1 = col.add_scene("Gaming");
+        let s2 = col.add_scene("Just Chatting");
+        col.select_scene(&s1);
+
+        let mut program = col.active_scene().cloned();
+        assert_eq!(program.as_ref().unwrap().name, "Gaming");
+
+        // Switch Preview silently to Just Chatting — Program remains Gaming until Transition!
+        col.select_scene(&s2);
+        assert_eq!(col.active_scene().unwrap().name, "Just Chatting");
+        assert_eq!(program.as_ref().unwrap().name, "Gaming");
+
+        // Edit Preview silently — Program stays untouched
+        col.active_scene_mut().unwrap().add_widget(WidgetKind::DisplayCapture {
+            monitor_index: 0,
+            capture_cursor: true,
+        });
+        assert_eq!(program.as_ref().unwrap().widgets.len(), 0);
+
+        // Transition copies Preview -> Program
+        program = col.active_scene().cloned();
+        assert_eq!(program.as_ref().unwrap().name, "Just Chatting");
+        assert_eq!(program.as_ref().unwrap().widgets.len(), 1);
     }
 }

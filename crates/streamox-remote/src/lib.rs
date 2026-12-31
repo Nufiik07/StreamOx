@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Local Wi-Fi QR Mobile Remote (axum + WebSockets) for StreamOx.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};

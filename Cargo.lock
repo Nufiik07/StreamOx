@@ -4138,7 +4138,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "streamox-alerts"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4154,7 +4154,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-app"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4186,7 +4186,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-bot"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4197,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-core"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4210,7 +4210,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-emotes"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -4220,7 +4220,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-engine"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-irl"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-kick"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4259,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-overlay"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4272,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-producer"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4288,7 +4288,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-remote"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4304,7 +4304,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-twitch"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4319,7 +4319,7 @@ dependencies = [
 
 [[package]]
 name = "streamox-youtube"
-version = "1.2.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "chrono",

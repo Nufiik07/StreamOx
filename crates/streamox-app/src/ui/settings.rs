@@ -912,6 +912,18 @@ fn tab_video(
         );
     });
 
+    v_card(ui, w, "VIRTUAL CAMERA OUTPUT", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "Device name",
+            Some("Output StreamOx scene into Discord, Zoom, or Teams (requires DirectShow VirtualCam sink on Windows)."),
+            |ui, cw| {
+                ui.add(egui::TextEdit::singleline(&mut d.virtual_cam_device_name).desired_width(cw));
+            },
+        );
+    });
+
     v_card(ui, w, "SCREEN CAPTURE", |ui, iw| {
         setting_row(ui, iw, "Capture method", None, |ui, cw| {
             egui::ComboBox::from_id_salt("set_cap")
@@ -1753,6 +1765,102 @@ fn tab_workspace(
     update_status: Option<&(String, String)>,
     check_updates: &mut bool,
 ) {
+    v_card(ui, w, "ABOUT, OWNERSHIP & LICENSE", |ui, iw| {
+        let p = palette();
+        let ver = env!("CARGO_PKG_VERSION");
+        let commit = option_env!("STREAMOX_GIT_HASH").unwrap_or("dev");
+        setting_row(
+            ui,
+            iw,
+            "Copyright & IP",
+            Some("All original source code, vector emblems, UI design & 16x16 pet sprites are protected under GNU AGPL-3.0-only and TRADEMARK.md."),
+            |ui, _| {
+                ui.vertical(|ui| {
+                    ui.label(bold(
+                        "© 2026 StreamOx Studio (Nufiiik) · Licensed under AGPL-3.0-only · Trademark & Brand Protected",
+                        12.0,
+                        p.text_primary,
+                    ));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Version v{ver}  ·  Commit {commit}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_muted),
+                        );
+                        ui.label(RichText::new("·").color(p.text_dim));
+                        ui.hyperlink_to("github.com/Nufiik07/streamox", "https://github.com/Nufiik07/streamox");
+                    });
+                });
+            },
+        );
+    });
+
+    v_card(ui, w, "LANGUAGE & LOCALIZATION (EN / SK / CZ)", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "Interface language",
+            Some("Instantly translates core navigation, Top Bar, Studio Mode, Add Source modal, Mixer & Easy Mode."),
+            |ui, _| {
+                ui.horizontal(|ui| {
+                    for lang in streamox_core::AppLanguage::all() {
+                        if tool_button(ui, lang.label(), d.language == lang).clicked() {
+                            d.language = lang;
+                        }
+                    }
+                });
+            },
+        );
+    });
+
+    v_card(ui, w, "PROFILES & SCENE COLLECTIONS", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "Active Profile",
+            Some("Profiles store platform, encoder, resolution, FPS & bitrate independently from scenes."),
+            |ui, _| {
+                ui.horizontal_wrapped(|ui| {
+                    let names: Vec<String> = d.profiles.iter().map(|p| p.name.clone()).collect();
+                    for name in names {
+                        if tool_button(ui, &name, d.active_profile == name).clicked() {
+                            if let Some(prof) = d.profiles.iter().find(|p| p.name == name).cloned() {
+                                d.active_profile = prof.name;
+                                d.stream_destination = prof.destination;
+                                d.resolution = prof.resolution;
+                                d.fps = prof.fps;
+                                d.bitrate_kbps = prof.bitrate_kbps;
+                                d.encoder = prof.encoder;
+                                d.audio_bitrate_kbps = prof.audio_bitrate_kbps;
+                                d.bandwidth_test = prof.bandwidth_test;
+                            }
+                        }
+                    }
+                });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Studio Mode default",
+            Some("Splits stage into Preview (Left) and Program Live (Right) with Transition button."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.studio_mode_enabled);
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Vertical dB Mixer",
+            Some("Broadcast-style vertical stereo dB VU meters instead of compact horizontal bars."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.mixer_vertical_meters);
+            },
+        );
+    });
+
     v_card(ui, w, "PORTABLE MODE & GITHUB AUTO-UPDATER", |ui, iw| {
         setting_row(
             ui,

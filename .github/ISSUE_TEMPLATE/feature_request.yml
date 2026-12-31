@@ -1,0 +1,33 @@
+name: Feature Request
+description: Propose a new native Rust feature, source type, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve for streamers?
+      description: Describe the workflow gap or OBS/StreamElements pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How should this work inside StreamOx while staying zero-Chromium and ultra-lightweight?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Primary Area
+      options:
+        - Studio / Sources / Filters
+        - Audio Mixer / DSP
+        - Overlays / Pets / Draw
+        - Twitch / Kick / YouTube Chat & Bot
+        - IRL Mode / Map / Heart Rate / Mod Producer
+        - UI / Themes / Localization
+        - Chrome Extension / Mobile Remote
+    validations:
+      required: true

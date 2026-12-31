@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! FFmpeg streaming backend, live preview & webcam capture, RNNoise DSP, local recording,
 //! vertical 9:16 clipper, native TTS, window/game enumeration, per-app audio mixer & Auto-Optimize.
 

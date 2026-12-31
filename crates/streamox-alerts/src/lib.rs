@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Real-Time Alerts & Donations:
 //! - Twitch EventSub WebSocket client (`wss://eventsub.wss.twitch.tv/ws`) for Follows, Subs, Gift Subs, Cheers, Raids
 //! - Local Donation Webhook Listener (`axum`) for Ko-fi, TipeeeStream, StreamElements, and Custom JSON webhooks

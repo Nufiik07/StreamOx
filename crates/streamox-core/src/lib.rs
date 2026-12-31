@@ -1,8 +1,12 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! StreamOx core: event bus, configuration and backend abstraction.
 
 pub mod backend;
 pub mod config;
 pub mod events;
+pub mod i18n;
 pub mod marketplace;
 pub mod pet;
 pub mod recap;
@@ -10,18 +14,19 @@ pub mod soundboard;
 
 pub use backend::StreamBackend;
 pub use config::{
-    default_audio_channels, default_macros, default_panic_shield_apps, default_title_presets,
-    filter_categories, haversine_distance_meters, is_inside_home_zone, is_newer_version,
-    resolve_data_dir_with_exe, resolve_runtime_data_dir, AppConfig, AppThemePreset,
-    AudioChannelConfig, BrandIdentity, CaptureBackend, CategoryGroupTab, ChatDockPosition,
-    CustomThemeConfig, EncoderKind, GhostHudAccent, GhostHudCorner, GhostHudLayout,
-    HeartRateConfig, HeartRateSource, IngestServer, IrlConfig, LayoutPreset, MacroStep,
-    PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget, Resolution,
-    SceneTransitionKind, SidebarPosition, StreamDestination, StudioLayoutKind, StudioMacro,
-    TitlePreset, ToolbarPosition, UiDensity, WorkspaceLayoutConfig, WorkspaceMode,
+    default_audio_channels, default_macros, default_panic_shield_apps, default_profiles,
+    default_title_presets, filter_categories, haversine_distance_meters, is_inside_home_zone,
+    is_newer_version, resolve_data_dir_with_exe, resolve_runtime_data_dir, AppConfig,
+    AppThemePreset, AudioChannelConfig, BrandIdentity, CaptureBackend, CategoryGroupTab,
+    ChatDockPosition, CustomThemeConfig, EncoderKind, GhostHudAccent, GhostHudCorner,
+    GhostHudLayout, HeartRateConfig, HeartRateSource, IngestServer, IrlConfig, LayoutPreset,
+    MacroStep, PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget, Resolution,
+    SceneTransitionKind, SidebarPosition, StreamDestination, StreamProfile, StudioLayoutKind,
+    StudioMacro, TitlePreset, ToolbarPosition, UiDensity, WorkspaceLayoutConfig, WorkspaceMode,
     CATEGORY_CREATIVE_TECH, CATEGORY_IRL_LIFESTYLE, CATEGORY_TOP_GAMES, DEFAULT_KICK_STREAM_URL,
     DEFAULT_YOUTUBE_RTMP_URL, STREAM_CATEGORY_PRESETS,
 };
+pub use i18n::{tr, AppLanguage};
 pub use events::{
     AlertKind, BridgeEvent, ChatBadge, ChatPlatform, EventBus, ModAction, RemoteCommand,
     StreamEvent, StreamState, StreamStats, TwitchConnectionState,

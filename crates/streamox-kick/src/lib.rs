@@ -1,3 +1,6 @@
+// Copyright (c) 2026 StreamOx Studio (Nufiiik) — Licensed under AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Native Kick live chat reader over Pusher WebSockets (zero browser overhead).
 
 use chrono::Utc;

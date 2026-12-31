@@ -553,6 +553,146 @@ impl OverlayPetStyle {
     }
 }
 
+/// Unlockable Stream Pets 2.0 cosmetics rendered right on the pet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PetAccessory {
+    #[default]
+    None,
+    GamingHeadset,
+    Crown,
+    Sunglasses,
+    WizardHat,
+    StreamerScarf,
+}
+
+impl PetAccessory {
+    pub fn label(self) -> &'static str {
+        match self {
+            PetAccessory::None => "None",
+            PetAccessory::GamingHeadset => "Gaming Headset",
+            PetAccessory::Crown => "Crown",
+            PetAccessory::Sunglasses => "Sunglasses",
+            PetAccessory::WizardHat => "Wizard Hat",
+            PetAccessory::StreamerScarf => "Streamer Scarf",
+        }
+    }
+
+    pub fn all() -> [PetAccessory; 6] {
+        [
+            PetAccessory::None,
+            PetAccessory::GamingHeadset,
+            PetAccessory::Crown,
+            PetAccessory::Sunglasses,
+            PetAccessory::WizardHat,
+            PetAccessory::StreamerScarf,
+        ]
+    }
+}
+
+/// Per-source composable Filter Stack entry (OBS-grade Filters modal).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "filter", rename_all = "snake_case")]
+pub enum SourceFilterKind {
+    CropPad {
+        top: f32,
+        bottom: f32,
+        left: f32,
+        right: f32,
+    },
+    ChromaKey {
+        color: String,
+        similarity: f32,
+        smoothness: f32,
+    },
+    ColorCorrection {
+        brightness: f32,
+        contrast: f32,
+        saturation: f32,
+        gamma: f32,
+        opacity: f32,
+    },
+    CornerBorder {
+        corner_radius: f32,
+        border_width: f32,
+        border_color: String,
+    },
+    BlurPixelate {
+        pixelate: bool,
+        strength: f32,
+    },
+    ShadowGlow {
+        shadow_blur: f32,
+        outer_glow: f32,
+        glow_color: String,
+    },
+    AudioNoiseSuppress {
+        rnnoise_enabled: bool,
+    },
+    AudioGain {
+        gain_db: f32,
+    },
+    AudioLimiter {
+        threshold_db: f32,
+    },
+}
+
+impl SourceFilterKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            SourceFilterKind::CropPad { .. } => "Crop / Pad",
+            SourceFilterKind::ChromaKey { .. } => "Chroma Key (Green Screen)",
+            SourceFilterKind::ColorCorrection { .. } => "Color Correction",
+            SourceFilterKind::CornerBorder { .. } => "Corner Radius & Border",
+            SourceFilterKind::BlurPixelate { .. } => "Blur / Privacy Pixelate",
+            SourceFilterKind::ShadowGlow { .. } => "Drop Shadow / Outer Glow",
+            SourceFilterKind::AudioNoiseSuppress { .. } => "Audio Noise Suppression (RNNoise)",
+            SourceFilterKind::AudioGain { .. } => "Audio Gain",
+            SourceFilterKind::AudioLimiter { .. } => "Audio Limiter",
+        }
+    }
+
+    pub fn default_presets() -> Vec<SourceFilterKind> {
+        vec![
+            SourceFilterKind::CropPad { top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            SourceFilterKind::ChromaKey { color: "#00FF00".into(), similarity: 0.34, smoothness: 0.12 },
+            SourceFilterKind::ColorCorrection { brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, opacity: 1.0 },
+            SourceFilterKind::CornerBorder { corner_radius: 10.0, border_width: 2.0, border_color: "#3B82F6".into() },
+            SourceFilterKind::BlurPixelate { pixelate: false, strength: 0.5 },
+            SourceFilterKind::ShadowGlow { shadow_blur: 10.0, outer_glow: 8.0, glow_color: "#3B82F6".into() },
+            SourceFilterKind::AudioNoiseSuppress { rnnoise_enabled: true },
+            SourceFilterKind::AudioGain { gain_db: 0.0 },
+            SourceFilterKind::AudioLimiter { threshold_db: -1.0 },
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceFilter {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: SourceFilterKind,
+}
+
+impl Default for SourceFilter {
+    fn default() -> Self {
+        Self {
+            id: "flt-1".into(),
+            name: "Color Correction".into(),
+            enabled: true,
+            kind: SourceFilterKind::ColorCorrection {
+                brightness: 0.0,
+                contrast: 1.0,
+                saturation: 1.0,
+                gamma: 1.0,
+                opacity: 1.0,
+            },
+        }
+    }
+}
+
 /// Computes elapsed whole days since a `YYYY-MM-DD` start date (clamped >= 0).
 pub fn days_since_date_str(start_date: &str) -> Option<i64> {
     let s = start_date.trim();
@@ -637,6 +777,10 @@ pub enum WidgetKind {
         style: OverlayPetStyle,
         show_speech_bubble: bool,
         show_stats_bar: bool,
+        #[serde(default)]
+        accessory: PetAccessory,
+        #[serde(default)]
+        custom_image_path: String,
     },
     CounterWidget {
         mode: CounterMode,
@@ -752,6 +896,55 @@ pub enum WidgetKind {
         show_badge: bool,
         rounded: bool,
     },
+    /// v1.3 First-class Multi-Layer Display Capture (stack multiple monitors per scene!).
+    DisplayCapture {
+        monitor_index: u32,
+        capture_cursor: bool,
+    },
+    /// v1.3 First-class Specific Window Capture layer.
+    WindowCapture {
+        title: String,
+        exe_name: String,
+        capture_cursor: bool,
+    },
+    /// v1.3 Low-overhead Game / Fullscreen Capture layer with auto-detect foreground option.
+    GameCapture {
+        exe_name: String,
+        auto_detect_foreground: bool,
+        capture_cursor: bool,
+    },
+    /// v1.3 Nested Scene layer (embed any reusable scene inside another, with cycle protection).
+    NestedScene {
+        target_scene_id: String,
+    },
+    /// v1.3 Local Image Slideshow with crossfade transition.
+    ImageSlideshow {
+        paths: Vec<String>,
+        slide_duration_secs: f32,
+        transition_secs: f32,
+        shuffle: bool,
+    },
+    /// v1.3 Scene / Global Audio Input Capture (Mic) wired into the Audio Mixer.
+    AudioInputSource {
+        device_name: String,
+        gain_pct: f32,
+        muted: bool,
+    },
+    /// v1.3 Scene / Global Audio Output Capture (Desktop Audio).
+    AudioOutputSource {
+        device_name: String,
+        gain_pct: f32,
+        muted: bool,
+        vod_track: bool,
+    },
+    /// v1.3 Per-App Audio Capture Source (Spotify, Discord, Game).
+    AppAudioSource {
+        app_name: String,
+        exe_name: String,
+        gain_pct: f32,
+        muted: bool,
+        vod_track: bool,
+    },
 }
 
 impl WidgetKind {
@@ -779,7 +972,24 @@ impl WidgetKind {
             WidgetKind::ShapeWidget { .. } => "SHAPE / BAR",
             WidgetKind::BrowserSourceWidget { .. } => "WEB SOURCE",
             WidgetKind::GuestCamWidget { .. } => "GUEST CAM",
+            WidgetKind::DisplayCapture { .. } => "DISPLAY",
+            WidgetKind::WindowCapture { .. } => "WINDOW",
+            WidgetKind::GameCapture { .. } => "GAME CAPTURE",
+            WidgetKind::NestedScene { .. } => "NESTED SCENE",
+            WidgetKind::ImageSlideshow { .. } => "SLIDESHOW",
+            WidgetKind::AudioInputSource { .. } => "AUDIO INPUT",
+            WidgetKind::AudioOutputSource { .. } => "AUDIO OUTPUT",
+            WidgetKind::AppAudioSource { .. } => "APP AUDIO",
         }
+    }
+
+    pub fn is_audio_only(&self) -> bool {
+        matches!(
+            self,
+            WidgetKind::AudioInputSource { .. }
+                | WidgetKind::AudioOutputSource { .. }
+                | WidgetKind::AppAudioSource { .. }
+        )
     }
 }
 
@@ -1078,6 +1288,8 @@ pub struct OverlayWidget {
     pub locked: bool,
     pub style: LayerStyle,
     pub anim: LayerAnimation,
+    #[serde(default)]
+    pub filters: Vec<SourceFilter>,
     pub kind: WidgetKind,
 }
 
@@ -1095,6 +1307,7 @@ impl Default for OverlayWidget {
             locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
             kind: WidgetKind::TextLabel {
                 text: "LIVE ON STREAMOX".into(),
                 font_size: 40.0,
@@ -1178,6 +1391,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::ChatBox {
                         max_messages: 12,
                         font_size: 24.0,
@@ -1196,6 +1410,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::StatusBadge {
                         mode: StatusBadgeMode::LiveTimer,
                         custom_label: "STREAMOX".into(),
@@ -1214,6 +1429,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::GoalBar {
                         label: "Follower Goal".into(),
                         current: 18,
@@ -1233,6 +1449,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::AlertBox {
                         custom_image_path: String::new(),
                         custom_sound_path: String::new(),
@@ -1268,6 +1485,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
                         text: "JUST CHATTING".into(),
                         font_size: 34.0,
@@ -1288,6 +1506,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::ChatBox {
                         max_messages: 18,
                         font_size: 26.0,
@@ -1306,6 +1525,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::GoalBar {
                         label: "Monthly Sub Goal".into(),
                         current: 6,
@@ -1325,6 +1545,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::AlertBox {
                         custom_image_path: String::new(),
                         custom_sound_path: String::new(),
@@ -1360,6 +1581,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
                         text: "STREAM STARTING SOON".into(),
                         font_size: 62.0,
@@ -1380,6 +1602,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
                         text: "Grab a drink — going live shortly".into(),
                         font_size: 30.0,
@@ -1400,6 +1623,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::ChatBox {
                         max_messages: 10,
                         font_size: 24.0,
@@ -1418,6 +1642,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::AlertBox {
                         custom_image_path: String::new(),
                         custom_sound_path: String::new(),
@@ -1453,6 +1678,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
                         text: "BE RIGHT BACK".into(),
                         font_size: 68.0,
@@ -1473,6 +1699,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::TextLabel {
                         text: "Back in a moment — keep chatting!".into(),
                         font_size: 28.0,
@@ -1493,6 +1720,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::ChatBox {
                         max_messages: 12,
                         font_size: 24.0,
@@ -1511,6 +1739,7 @@ impl OverlayScene {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::AlertBox {
                         custom_image_path: String::new(),
                         custom_sound_path: String::new(),
@@ -1565,6 +1794,17 @@ impl OverlayScene {
             WidgetKind::ShapeWidget { .. } => ("shape", "Color / Gradient Box", 360.0, 96.0, 0.90),
             WidgetKind::BrowserSourceWidget { .. } => ("web", "Web Source", 480.0, 280.0, 0.94),
             WidgetKind::GuestCamWidget { .. } => ("guest", "Guest Camera", 420.0, 240.0, 1.0),
+            WidgetKind::DisplayCapture { monitor_index, .. } => {
+                let lbl = if *monitor_index == 0 { "Display 1" } else { "Display Capture" };
+                ("display", lbl, 1920.0, 1080.0, 1.0)
+            }
+            WidgetKind::WindowCapture { .. } => ("window", "Window Capture", 1280.0, 720.0, 1.0),
+            WidgetKind::GameCapture { .. } => ("game", "Game Capture", 1920.0, 1080.0, 1.0),
+            WidgetKind::NestedScene { .. } => ("nested", "Nested Scene", 1920.0, 1080.0, 1.0),
+            WidgetKind::ImageSlideshow { .. } => ("slides", "Image Slideshow", 640.0, 360.0, 1.0),
+            WidgetKind::AudioInputSource { .. } => ("audin", "Audio Input (Mic)", 260.0, 48.0, 0.9),
+            WidgetKind::AudioOutputSource { .. } => ("audout", "Audio Output (Desktop)", 260.0, 48.0, 0.9),
+            WidgetKind::AppAudioSource { .. } => ("appaud", "Application Audio", 260.0, 48.0, 0.9),
         };
         let id = self.unique_widget_id(prefix);
         let (x, y) = match &kind {
@@ -1572,7 +1812,10 @@ impl OverlayScene {
                 let (px, py, _, _) = preset.rect_1080p();
                 (px, py)
             }
-            WidgetKind::IrlCameraWidget { .. } => (0.0, 0.0),
+            WidgetKind::IrlCameraWidget { .. }
+            | WidgetKind::DisplayCapture { .. }
+            | WidgetKind::GameCapture { .. }
+            | WidgetKind::NestedScene { .. } => (0.0, 0.0),
             _ => ((140.0 + off).min(self.canvas_width - w), (120.0 + off).min(self.canvas_height - h)),
         };
         self.widgets.push(OverlayWidget {
@@ -1587,9 +1830,39 @@ impl OverlayScene {
             locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
             kind,
         });
         id
+    }
+
+    /// Fits a source/widget to fill the full 1920x1080 canvas (`Ctrl+F`).
+    pub fn fit_widget_to_screen(&mut self, id: &str) -> bool {
+        let (cw, ch) = (self.canvas_width, self.canvas_height);
+        if let Some(w) = self.widgets.iter_mut().find(|w| w.id == id) {
+            w.x = 0.0;
+            w.y = 0.0;
+            w.width = cw;
+            w.height = ch;
+            return true;
+        }
+        false
+    }
+
+    /// Resets crop, rotation, flips, and restores default bounds cleanly.
+    pub fn reset_widget_transform(&mut self, id: &str) -> bool {
+        if let Some(w) = self.widgets.iter_mut().find(|w| w.id == id) {
+            w.style.rotation_deg = 0.0;
+            w.style.flip_h = false;
+            w.style.flip_v = false;
+            w.style.crop_top = 0.0;
+            w.style.crop_bottom = 0.0;
+            w.style.crop_left = 0.0;
+            w.style.crop_right = 0.0;
+            w.opacity = 1.0;
+            return true;
+        }
+        false
     }
 
     pub fn remove_widget(&mut self, id: &str) {
@@ -1991,6 +2264,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::ChatBox {
                             max_messages: cb.max_messages,
                             font_size: cb.font_size,
@@ -2011,6 +2285,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::TextLabel {
                             text: l.text,
                             font_size: l.font_size,
@@ -2032,6 +2307,7 @@ impl SceneCollection {
                     locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                     kind: WidgetKind::AlertBox {
                         custom_image_path: String::new(),
                         custom_sound_path: String::new(),
@@ -2175,6 +2451,7 @@ impl SceneCollection {
             locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
             kind: WidgetKind::AlertBox {
                 custom_image_path: String::new(),
                 custom_sound_path: String::new(),
@@ -2192,6 +2469,7 @@ impl SceneCollection {
             locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
             kind: WidgetKind::ChatBox {
                 max_messages: 14,
                 font_size: 24.0,
@@ -2210,6 +2488,7 @@ impl SceneCollection {
             locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
             kind: WidgetKind::GoalBar {
                 label: lbl.into(),
                 current: 18,
@@ -2229,6 +2508,7 @@ impl SceneCollection {
             locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
             kind: WidgetKind::StatusBadge {
                 mode: StatusBadgeMode::LiveTimer,
                 custom_label: "LIVE".into(),
@@ -2254,6 +2534,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::PrivacyMask {
                             mode: PrivacyMaskMode::Blur,
                             preset: PrivacyPreset::ValorantMinimap,
@@ -2321,6 +2602,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::TextLabel {
                             text: "INSERT COIN - BE RIGHT BACK".into(),
                             font_size: 46.0,
@@ -2371,6 +2653,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::CounterWidget {
                             mode: CounterMode::DaysWithoutOff,
                             label: "DAYS WITHOUT OFF".into(),
@@ -2400,6 +2683,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::CountdownWidget {
                             mode: CountdownMode::Countdown,
                             label: "GOING LIVE IN".into(),
@@ -2433,11 +2717,14 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::PetWidget {
                             species: OverlayPetSpecies::MiniOx,
                             style: OverlayPetStyle::PixelArt,
                             show_speech_bubble: true,
                             show_stats_bar: true,
+                            accessory: PetAccessory::GamingHeadset,
+                            custom_image_path: String::new(),
                         },
                     },
                     OverlayWidget {
@@ -2452,6 +2739,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::CounterWidget {
                             mode: CounterMode::DeathCounter,
                             label: "DEATHS".into(),
@@ -2481,6 +2769,7 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::CountdownWidget {
                             mode: CountdownMode::Subathon,
                             label: "SUBATHON TIMER".into(),
@@ -2506,11 +2795,14 @@ impl SceneCollection {
                         locked: false,
             style: LayerStyle::default(),
             anim: LayerAnimation::default(),
+            filters: Vec::new(),
                         kind: WidgetKind::PetWidget {
                             species: OverlayPetSpecies::MiniOx,
                             style: OverlayPetStyle::PixelArt,
                             show_speech_bubble: true,
                             show_stats_bar: true,
+                            accessory: PetAccessory::GamingHeadset,
+                            custom_image_path: String::new(),
                         },
                     },
                 ];
@@ -2518,6 +2810,49 @@ impl SceneCollection {
             }
             _ => None,
         }
+    }
+
+    /// Returns `true` if adding a `NestedScene { target_scene_id }` inside `parent_scene_id`
+    /// would create a direct or indirect recursion cycle (e.g. A -> A or A -> B -> C -> A).
+    pub fn would_create_cycle(&self, parent_scene_id: &str, target_scene_id: &str) -> bool {
+        if parent_scene_id == target_scene_id {
+            return true;
+        }
+        let mut stack = vec![target_scene_id.to_string()];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if cur == parent_scene_id {
+                return true;
+            }
+            if !visited.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(sc) = self.scenes.iter().find(|s| s.id == cur) {
+                for w in &sc.widgets {
+                    if let WidgetKind::NestedScene { target_scene_id: next_id } = &w.kind {
+                        if !next_id.is_empty() {
+                            stack.push(next_id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Lists all configured sources across all scenes for 1-click "Add Existing" reuse.
+    pub fn all_reusable_sources(&self) -> Vec<(String, OverlayWidget)> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for sc in &self.scenes {
+            for w in &sc.widgets {
+                let key = format!("{}:{}", w.kind.badge_name(), w.name.to_lowercase());
+                if seen.insert(key) {
+                    out.push((sc.name.clone(), w.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Installs a marketplace pack into this collection (`replace = true` replaces all scenes; `false` merges).
@@ -2875,5 +3210,125 @@ mod tests {
         let json = serde_json::to_string(&sc).unwrap();
         let back: OverlayScene = serde_json::from_str(&json).unwrap();
         assert_eq!(back.widgets.len(), 2);
+    }
+
+    #[test]
+    fn multilayer_capture_sources_and_source_filter_roundtrip() {
+        let mut sc = OverlayScene::empty("multi", "Dual Screen + Audio");
+        let d1 = sc.add_widget(WidgetKind::DisplayCapture { monitor_index: 0, capture_cursor: true });
+        let d2 = sc.add_widget(WidgetKind::DisplayCapture { monitor_index: 1, capture_cursor: false });
+        let _w1 = sc.add_widget(WidgetKind::WindowCapture {
+            title: "Discord".into(),
+            exe_name: "Discord.exe".into(),
+            capture_cursor: true,
+        });
+        let _g1 = sc.add_widget(WidgetKind::GameCapture {
+            exe_name: "cs2.exe".into(),
+            auto_detect_foreground: true,
+            capture_cursor: false,
+        });
+        let _sl = sc.add_widget(WidgetKind::ImageSlideshow {
+            paths: vec!["a.png".into(), "b.png".into()],
+            slide_duration_secs: 4.5,
+            transition_secs: 0.6,
+            shuffle: false,
+        });
+        let _aud = sc.add_widget(WidgetKind::AppAudioSource {
+            app_name: "Spotify".into(),
+            exe_name: "Spotify.exe".into(),
+            gain_pct: 75.0,
+            muted: false,
+            vod_track: false,
+        });
+
+        // Attach multiple filters to Display 1
+        let w = sc.find_widget_mut(&d1).unwrap();
+        w.filters.push(SourceFilter {
+            id: "f-crop".into(),
+            name: "Crop".into(),
+            enabled: true,
+            kind: SourceFilterKind::CropPad { top: 0.05, bottom: 0.05, left: 0.1, right: 0.0 },
+        });
+        w.filters.push(SourceFilter {
+            id: "f-col".into(),
+            name: "Color".into(),
+            enabled: true,
+            kind: SourceFilterKind::ColorCorrection {
+                brightness: 0.08,
+                contrast: 1.12,
+                saturation: 1.05,
+                gamma: 1.0,
+                opacity: 0.95,
+            },
+        });
+        assert_ne!(d1, d2);
+        assert!(sc.fit_widget_to_screen(&d2));
+
+        let json = serde_json::to_string(&sc).unwrap();
+        let back: OverlayScene = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.widgets.len(), 6);
+        assert_eq!(back.find_widget(&d1).unwrap().filters.len(), 2);
+        assert!(back.widgets[5].kind.is_audio_only());
+    }
+
+    #[test]
+    fn nested_scene_cycle_prevention_detects_direct_and_indirect_cycles() {
+        let mut col = SceneCollection::default();
+        let a = col.add_scene("Scene A");
+        let b = col.add_scene("Scene B");
+        let c = col.add_scene("Scene C");
+
+        // Self cycle A -> A must be blocked
+        assert!(col.would_create_cycle(&a, &a));
+        // Valid chain: A -> B -> C
+        assert!(!col.would_create_cycle(&a, &b));
+        col.scenes[0].add_widget(WidgetKind::NestedScene { target_scene_id: b.clone() });
+        assert!(!col.would_create_cycle(&b, &c));
+        col.scenes[1].add_widget(WidgetKind::NestedScene { target_scene_id: c.clone() });
+
+        // Indirect cycle C -> A (and B -> A, C -> B) must be prevented!
+        assert!(col.would_create_cycle(&c, &a));
+        assert!(col.would_create_cycle(&b, &a));
+        assert!(col.would_create_cycle(&c, &b));
+    }
+
+    #[test]
+    fn pet_widget_v2_sprite_frames_and_cosmetic_persistence() {
+        use crate::pets_sprites::{sprite_16x16, PetAnimFrame};
+        for sp in OverlayPetSpecies::all() {
+            for fr in [
+                PetAnimFrame::Idle,
+                PetAnimFrame::Walk1,
+                PetAnimFrame::Walk2,
+                PetAnimFrame::HappyJump,
+                PetAnimFrame::Eating,
+                PetAnimFrame::Sleeping,
+                PetAnimFrame::Hungry,
+            ] {
+                let rows = sprite_16x16(sp, fr);
+                assert_eq!(rows.len(), 16);
+                for r in rows {
+                    assert_eq!(r.chars().count(), 16, "sprite row must be 16px wide");
+                }
+            }
+        }
+        let mut sc = OverlayScene::empty("pet-s", "Pet");
+        let pid = sc.add_widget(WidgetKind::PetWidget {
+            species: OverlayPetSpecies::CyberCat,
+            style: OverlayPetStyle::PixelArt,
+            show_speech_bubble: true,
+            show_stats_bar: true,
+            accessory: PetAccessory::Crown,
+            custom_image_path: "custom_cat.gif".into(),
+        });
+        let json = serde_json::to_string(&sc).unwrap();
+        let back: OverlayScene = serde_json::from_str(&json).unwrap();
+        match &back.find_widget(&pid).unwrap().kind {
+            WidgetKind::PetWidget { accessory, custom_image_path, .. } => {
+                assert_eq!(*accessory, PetAccessory::Crown);
+                assert_eq!(custom_image_path, "custom_cat.gif");
+            }
+            _ => panic!("expected PetWidget"),
+        }
     }
 }

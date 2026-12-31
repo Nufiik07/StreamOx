@@ -22,12 +22,9 @@ pub fn show_category_picker_button(
     let shown = if current_label.trim().is_empty() {
         "Category".to_string()
     } else {
-        format!(
-            "Cat: {}",
-            current_label.chars().take(18).collect::<String>()
-        )
+        current_label.chars().take(22).collect::<String>()
     };
-    let resp = icons::dropdown_button(ui, &shown, height, !current_label.trim().is_empty(), false)
+    let resp = icons::dropdown_button(ui, &shown, height, false, false)
         .on_hover_text("Search & switch Stream Category (Kick / Twitch style)");
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(pid));

@@ -8,6 +8,7 @@ target/
 config.toml
 *.local.toml
 scene.json
+scenes_*.json
 bot.toml
 soundboard.toml
 points.json
@@ -21,8 +22,9 @@ clips/
 recordings/
 packs/
 sounds/
-assets/
+/assets/
 portable.txt
+release-proof.sha256
 .env
 
 # Logs / OS / editors
