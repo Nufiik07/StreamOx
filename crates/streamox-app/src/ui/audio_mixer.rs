@@ -6,7 +6,7 @@ use crate::icons::{self, Icon};
 use crate::theme::*;
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
 use streamox_core::tr;
-use streamox_engine::{compute_strip_meter, discover_audio_app_channels, supports_process_loopback, vod_excluded_count};
+use streamox_engine::{discover_audio_app_channels, supports_process_loopback, vod_excluded_count};
 
 fn gain_pct_to_db(pct: f32) -> f32 {
     if pct <= 0.5 {
@@ -78,10 +78,12 @@ fn paint_vertical_stereo_vu(
 pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let p = palette();
     let lang = app.config.language;
-    let time = ui.input(|i| i.time);
     let excluded = vod_excluded_count(&app.config.audio_channels);
+    let meters_snap = app.audio_engine.meters_snapshot();
+    let diag = meters_snap.diagnostic;
     let mut dirty = false;
     let mut scan_apps = false;
+    let mut run_mic_test = false;
     let mut remove_idx: Option<usize> = None;
 
     card_frame().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -90,11 +92,33 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
             ui.label(bold(tr(lang, "audio_mixer"), 11.0, p.text_muted));
             if supports_process_loopback() {
-                ui.label(RichText::new("WASAPI").monospace().size(10.0).color(p.text_dim));
+                ui.label(
+                    RichText::new(if diag.mic_stream_active || diag.desktop_stream_active {
+                        "WASAPI LIVE"
+                    } else {
+                        "WASAPI"
+                    })
+                    .monospace()
+                    .size(10.0)
+                    .color(if diag.mic_stream_active || diag.desktop_stream_active {
+                        EMERALD
+                    } else {
+                        p.text_dim
+                    }),
+                );
             }
             if app.config.vod_track_enabled {
                 ui.label(RichText::new(format!("VOD Shield ({excluded})")).monospace().size(10.5).color(EMERALD));
             }
+            let diag_col = if diag.testing {
+                p.accent
+            } else if diag.signal_ok {
+                EMERALD
+            } else {
+                AMBER
+            };
+            ui.label(RichText::new(&diag.status_text).size(10.5).color(diag_col));
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if ghost_toggle(
@@ -121,14 +145,30 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     app.config.vod_track_enabled = !app.config.vod_track_enabled;
                     dirty = true;
                 }
+                if ghost_toggle(ui, "Monitor Mic", app.config.mic_monitor_enabled)
+                    .on_hover_text("Play real-time processed microphone loopback to your headphones")
+                    .clicked()
+                {
+                    app.config.mic_monitor_enabled = !app.config.mic_monitor_enabled;
+                    dirty = true;
+                }
+                if ghost_button(
+                    ui,
+                    if diag.testing { "Testing Mic..." } else { "Test Mic" },
+                    diag.testing,
+                )
+                .on_hover_text("Run a 3-second real WASAPI microphone signal check")
+                .clicked()
+                {
+                    run_mic_test = true;
+                }
             });
         });
 
         ui.add_space(6.0);
-        let is_live = matches!(app.state, streamox_core::StreamState::Live { .. });
 
         if app.config.mixer_vertical_meters {
-            // Pro Broadcast Vertical Stereo dB Console
+            // Pro Broadcast Vertical Stereo dB Console (Real WASAPI RMS & Peak dBFS!)
             egui::ScrollArea::horizontal()
                 .id_salt("mixer_vert_scroll")
                 .auto_shrink([false, true])
@@ -140,9 +180,10 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                             if is_mic {
                                 ch.muted = app.config.mic_muted;
                             }
-                            let lvl_l = compute_strip_meter(ch, is_live || !ch.muted, time, idx);
-                            let lvl_r = compute_strip_meter(ch, is_live || !ch.muted, time + 0.17, idx + 7);
-                            let peak = lvl_l.max(lvl_r).min(0.98);
+                            let rm = app.audio_engine.strip_meter(&ch.id, ch.muted, ch.gain_pct);
+                            let lvl_l = rm.rms_l_norm;
+                            let lvl_r = rm.rms_r_norm;
+                            let peak = rm.peak_norm;
                             let db = gain_pct_to_db(ch.gain_pct);
 
                             egui::Frame::new()
@@ -249,13 +290,14 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 }
             });
         } else {
-            // Compact Horizontal Bars mode
+            // Compact Horizontal Bars mode (Real WASAPI RMS dBFS!)
             for (idx, ch) in app.config.audio_channels.iter_mut().enumerate() {
                 let is_mic = ch.id == "mic";
                 if is_mic {
                     ch.muted = app.config.mic_muted;
                 }
-                let level = compute_strip_meter(ch, is_live || !ch.muted, time, idx);
+                let rm = app.audio_engine.strip_meter(&ch.id, ch.muted, ch.gain_pct);
+                let level = rm.rms_l_norm.max(rm.rms_r_norm);
                 let db = gain_pct_to_db(ch.gain_pct);
 
                 egui::Frame::new()
@@ -334,7 +376,11 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             app.bus.log("Audio Mixer: no new known audio apps detected");
         }
     }
+    if run_mic_test {
+        app.audio_engine.start_mic_test();
+    }
     if dirty {
+        app.audio_engine.sync_from_config(&app.config);
         app.save_config_quiet();
     }
 }

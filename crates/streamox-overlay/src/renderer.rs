@@ -551,6 +551,47 @@ pub struct StageHeartRateState {
     pub history: Vec<u16>,
 }
 
+/// Live on-stream Instant Replay playback state rendered inside `ReplayWidget`.
+#[derive(Debug, Clone, Default)]
+pub struct StageReplayPreview {
+    pub active: bool,
+    pub texture: Option<TextureId>,
+    pub speed: f32,
+    pub progress: f32,
+    pub fade_alpha: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct StageRaceRacer {
+    pub user: String,
+    pub color_hex: String,
+    pub progress: f32,
+    pub rank: Option<usize>,
+}
+
+/// Live Cross-Platform Chat Mini-Game snapshot rendered inside `MiniGameWidget`.
+#[derive(Debug, Clone, Default)]
+pub struct StageMiniGamePreview {
+    /// `"none"`, `"race"`, `"trivia"`, `"boss"`
+    pub mode: String,
+    pub remaining_secs: f32,
+    pub headline: String,
+    pub subtext: String,
+    // Chat Race
+    pub racers: Vec<StageRaceRacer>,
+    pub podium: Vec<String>,
+    // Live Trivia
+    pub trivia_choices: [String; 4],
+    pub trivia_reveal_idx: Option<usize>,
+    pub trivia_answer_count: usize,
+    // Chat Boss Fight
+    pub boss_name: String,
+    pub boss_hp: i32,
+    pub boss_max_hp: i32,
+    pub boss_hit_flash: f32,
+    pub boss_victory: Option<bool>,
+}
+
 /// Live broadcast & transient overlay state passed to the renderer.
 #[derive(Debug, Clone, Default)]
 pub struct StageVisualState {
@@ -594,6 +635,13 @@ pub struct StageVisualState {
     pub nested_scenes: Vec<OverlayScene>,
     /// Live chat count used by Pets 2.0 to glance subtly toward incoming chat messages.
     pub chat_count: usize,
+    /// Real-time normalized WASAPI audio levels (`0.0..=1.0`) for Audio-Reactive Webcam Border & Equalizer.
+    pub mic_level_norm: f32,
+    pub desktop_level_norm: f32,
+    /// Live On-Stream Instant Replay state (`ReplayWidget`).
+    pub replay: StageReplayPreview,
+    /// Live Cross-Platform Chat Mini-Game state (`MiniGameWidget`).
+    pub minigame: StageMiniGamePreview,
 }
 
 fn scale_of(scene: &OverlayScene, rect: Rect) -> f32 {
@@ -1947,8 +1995,15 @@ fn render_widget(
             );
         }
 
-        WidgetKind::WebcamWidget { device_name, shape, chroma_key_enabled, .. } => {
-            let glow_pulse = if stage.animations_enabled {
+        WidgetKind::WebcamWidget { device_name, shape, chroma_key_enabled, audio_reactive_border, .. } => {
+            let audio_boost = if *audio_reactive_border {
+                stage.mic_level_norm.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let glow_pulse = if *audio_reactive_border {
+                (0.45 + 0.55 * audio_boost).clamp(0.35, 1.0)
+            } else if stage.animations_enabled {
                 0.65 + 0.35 * ((time as f32) * 3.0).sin().abs()
             } else {
                 0.9
@@ -1957,8 +2012,9 @@ fn render_widget(
                 spec.accent.r(),
                 spec.accent.g(),
                 spec.accent.b(),
-                (215.0 * glow_pulse * op) as u8,
+                (230.0 * glow_pulse * op) as u8,
             );
+            let _reactive_stroke_w = (3.0 + audio_boost * 4.5) * s;
             let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
             let cr = match shape {
                 WebcamShape::Rectangle => CornerRadius::ZERO,
@@ -2815,6 +2871,292 @@ fn render_widget(
                 let tag = if *vod_track { "VOD ON" } else { "NO VOD" };
                 let txt = format!("APP AUDIO · {} ({tag})", if app_name.is_empty() { "Pick App" } else { app_name });
                 painter.text(wr.center(), Align2::CENTER_CENTER, txt, FontId::monospace((11.5 * s).max(7.5)), if *muted { LIVE_RED } else { TEXT_MUTED });
+            }
+        }
+
+        WidgetKind::ReplayWidget { speed, show_badge, accent_color, .. } => {
+            let accent = if stage.synced_accent.is_some() { spec.accent } else { parse_hex_color(accent_color) };
+            let cr = radius(spec.corner_base * s);
+            if stage.replay.active {
+                let fa = (stage.replay.fade_alpha * op).clamp(0.0, 1.0);
+                let a_u8 = (fa * 255.0) as u8;
+                painter.rect_filled(wr, cr, Color32::from_rgba_unmultiplied(8, 10, 15, a_u8));
+                if let Some(tid) = stage.replay.texture {
+                    painter.image(
+                        tid,
+                        wr.shrink((2.0 * s).max(1.0)),
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, a_u8),
+                    );
+                }
+                painter.rect_stroke(wr, cr, Stroke::new((2.5 * s).max(1.5), accent.gamma_multiply(fa)), StrokeKind::Inside);
+                if *show_badge {
+                    let b = Rect::from_min_size(wr.left_top() + vec2(12.0 * s, 12.0 * s), vec2(158.0 * s, 30.0 * s));
+                    painter.rect_filled(b, radius(5.0 * s), Color32::from_rgba_unmultiplied(10, 12, 18, (220.0 * fa) as u8));
+                    painter.rect_stroke(b, radius(5.0 * s), Stroke::new(1.2_f32, accent.gamma_multiply(fa)), StrokeKind::Inside);
+                    let pulse = 0.55 + 0.45 * ((time as f32) * 5.0).sin().abs();
+                    painter.circle_filled(pos2(b.left() + 12.0 * s, b.center().y), (4.5 * s).max(2.5), LIVE_RED.gamma_multiply(pulse * fa));
+                    let spd = if stage.replay.speed > 0.05 { stage.replay.speed } else { *speed };
+                    painter.text(
+                        pos2(b.left() + 24.0 * s, b.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("REPLAY {spd:.2}x"),
+                        FontId::monospace((12.5 * s).max(8.0)),
+                        Color32::from_rgba_unmultiplied(245, 248, 255, a_u8),
+                    );
+                }
+                // Progress bar along bottom edge
+                let bar_h = (5.0 * s).max(3.0);
+                let track = Rect::from_min_max(pos2(wr.left(), wr.bottom() - bar_h), wr.max);
+                painter.rect_filled(track, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(20, 22, 30, a_u8));
+                let fill_w = track.width() * stage.replay.progress.clamp(0.0, 1.0);
+                painter.rect_filled(
+                    Rect::from_min_size(track.min, vec2(fill_w, bar_h)),
+                    CornerRadius::ZERO,
+                    accent.gamma_multiply(fa),
+                );
+            } else if edit_mode || show_placeholders {
+                paint_glass_card_animated(painter, wr, s, op * 0.85, spec, time, stage.animations_enabled);
+                painter.rect_stroke(wr, cr, Stroke::new((1.5 * s).max(1.0), accent.gamma_multiply(0.7)), StrokeKind::Inside);
+                painter.text(
+                    pos2(wr.center().x, wr.center().y - 10.0 * s),
+                    Align2::CENTER_CENTER,
+                    format!("INSTANT REPLAY ({speed:.2}x)"),
+                    FontId::monospace((16.0 * s).max(9.0)),
+                    accent,
+                );
+                painter.text(
+                    pos2(wr.center().x, wr.center().y + 14.0 * s),
+                    Align2::CENTER_CENTER,
+                    "Press F9 or click Instant Replay to play last 10–20s live!",
+                    FontId::proportional((12.5 * s).max(7.5)),
+                    TEXT_MUTED,
+                );
+            }
+        }
+
+        WidgetKind::AudioVisualizerWidget { source, bar_count, accent_color, mirror_bars } => {
+            let accent = if stage.synced_accent.is_some() { spec.accent } else { parse_hex_color(accent_color) };
+            paint_glass_card_animated(painter, wr, s, op * 0.82, spec, time, stage.animations_enabled);
+            let lvl = if source.eq_ignore_ascii_case("desktop") {
+                stage.desktop_level_norm
+            } else {
+                stage.mic_level_norm
+            };
+            let bars = (*bar_count).clamp(8, 36);
+            let pad_x = 12.0 * s;
+            let pad_y = 10.0 * s;
+            let inner = Rect::from_min_max(
+                pos2(wr.left() + pad_x, wr.top() + pad_y),
+                pos2(wr.right() - pad_x, wr.bottom() - pad_y),
+            );
+            let step = inner.width() / bars as f32;
+            let bw = (step * 0.68).max(2.0);
+            for i in 0..bars {
+                let norm_pos = i as f32 / (bars.saturating_sub(1).max(1)) as f32;
+                let center_bell = 1.0 - (norm_pos - 0.5).abs() * 1.15;
+                let wave = if stage.animations_enabled {
+                    0.5 + 0.5 * ((time as f32) * (6.0 + (i % 7) as f32 * 1.4) + i as f32 * 0.7).sin()
+                } else {
+                    0.6
+                };
+                let energy = (lvl * (0.45 + 0.55 * wave) * center_bell.max(0.25)).clamp(0.05, 1.0);
+                let bx = inner.left() + i as f32 * step + (step - bw) * 0.5;
+                let col = if energy > 0.82 { LIVE_RED } else if energy > 0.62 { AMBER } else { accent };
+                if *mirror_bars {
+                    let half_h = (inner.height() * 0.48 * energy).max(2.0);
+                    let r = Rect::from_min_max(
+                        pos2(bx, inner.center().y - half_h),
+                        pos2(bx + bw, inner.center().y + half_h),
+                    );
+                    painter.rect_filled(r, CornerRadius::same(2), col);
+                } else {
+                    let bh = (inner.height() * energy).max(3.0);
+                    let r = Rect::from_min_max(pos2(bx, inner.bottom() - bh), pos2(bx + bw, inner.bottom()));
+                    painter.rect_filled(r, CornerRadius::same(2), col);
+                }
+            }
+        }
+
+        WidgetKind::MiniGameWidget { accent_color, .. } => {
+            let accent = if stage.synced_accent.is_some() { spec.accent } else { parse_hex_color(accent_color) };
+            let cr = radius(spec.corner_base * s);
+            let mode = stage.minigame.mode.as_str();
+            if mode == "none" || mode.is_empty() {
+                if edit_mode || show_placeholders {
+                    paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+                    painter.text(
+                        pos2(wr.center().x, wr.center().y - 10.0 * s),
+                        Align2::CENTER_CENTER,
+                        "CHAT MINI-GAME STAGE",
+                        FontId::monospace((16.0 * s).max(9.0)),
+                        accent,
+                    );
+                    painter.text(
+                        pos2(wr.center().x, wr.center().y + 14.0 * s),
+                        Align2::CENTER_CENTER,
+                        "Start Chat Race, Live Trivia, or Boss Fight from Dashboard / Mobile Remote",
+                        FontId::proportional((12.0 * s).max(7.5)),
+                        TEXT_MUTED,
+                    );
+                }
+            } else {
+                paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
+                let pad = 14.0 * s;
+                // Header strip
+                painter.text(
+                    pos2(wr.left() + pad, wr.top() + pad + 8.0 * s),
+                    Align2::LEFT_CENTER,
+                    &stage.minigame.headline,
+                    FontId::monospace((15.0 * s).max(8.5)),
+                    accent,
+                );
+                painter.text(
+                    pos2(wr.right() - pad, wr.top() + pad + 8.0 * s),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}s", stage.minigame.remaining_secs.ceil()),
+                    FontId::monospace((14.0 * s).max(8.0)),
+                    AMBER,
+                );
+
+                let body_top = wr.top() + 38.0 * s;
+                let body = Rect::from_min_max(
+                    pos2(wr.left() + pad, body_top),
+                    pos2(wr.right() - pad, wr.bottom() - pad),
+                );
+
+                match mode {
+                    "race" => {
+                        // Draw finish line on right
+                        let finish_x = body.right() - 16.0 * s;
+                        painter.vline(finish_x, body.top()..=body.bottom(), Stroke::new((2.0 * s).max(1.0), GOLD));
+                        let racers = &stage.minigame.racers;
+                        if racers.is_empty() {
+                            painter.text(
+                                body.center(),
+                                Align2::CENTER_CENTER,
+                                "Type !join in Twitch / Kick / YT chat to spawn your racer!",
+                                FontId::proportional((15.0 * s).max(8.5)),
+                                TEXT_MUTED,
+                            );
+                        } else {
+                            let shown = racers.len().min(7);
+                            let lane_h = (body.height() / shown as f32).min(34.0 * s);
+                            for (i, r) in racers.iter().take(shown).enumerate() {
+                                let ly = body.top() + i as f32 * lane_h + lane_h * 0.5;
+                                painter.hline(body.left()..=finish_x, ly, Stroke::new(1.0_f32, BORDER));
+                                let rx = body.left() + r.progress.clamp(0.0, 1.0) * (finish_x - body.left() - 16.0 * s);
+                                let rc = parse_hex_color(&r.color_hex);
+                                let dot_r = Rect::from_center_size(pos2(rx + 8.0 * s, ly), vec2(16.0 * s, 12.0 * s));
+                                painter.rect_filled(dot_r, CornerRadius::same(2), rc);
+                                painter.text(
+                                    pos2(rx + 20.0 * s, ly),
+                                    Align2::LEFT_CENTER,
+                                    &r.user,
+                                    FontId::proportional((12.0 * s).max(7.5)),
+                                    TEXT_PRIMARY,
+                                );
+                            }
+                        }
+                        if !stage.minigame.podium.is_empty() {
+                            painter.text(
+                                pos2(body.center().x, body.bottom() - 8.0 * s),
+                                Align2::CENTER_CENTER,
+                                format!("PODIUM: {}", stage.minigame.podium.join(" · ")),
+                                FontId::monospace((12.0 * s).max(7.5)),
+                                GOLD_BRIGHT,
+                            );
+                        }
+                    }
+                    "trivia" => {
+                        painter.text(
+                            pos2(body.left(), body.top() + 12.0 * s),
+                            Align2::LEFT_CENTER,
+                            &stage.minigame.subtext,
+                            FontId::proportional((16.0 * s).max(9.0)),
+                            TEXT_PRIMARY,
+                        );
+                        let letters = ["!A", "!B", "!C", "!D"];
+                        let grid_top = body.top() + 36.0 * s;
+                        let cell_w = (body.width() - 10.0 * s) * 0.5;
+                        let cell_h = ((body.bottom() - grid_top - 24.0 * s) * 0.5).max(24.0 * s);
+                        for i in 0..4 {
+                            let col_i = (i % 2) as f32;
+                            let row_i = (i / 2) as f32;
+                            let cell = Rect::from_min_size(
+                                pos2(body.left() + col_i * (cell_w + 10.0 * s), grid_top + row_i * (cell_h + 8.0 * s)),
+                                vec2(cell_w, cell_h),
+                            );
+                            let is_correct = stage.minigame.trivia_reveal_idx == Some(i);
+                            let bg = if is_correct {
+                                EMERALD.gamma_multiply(0.28)
+                            } else {
+                                Color32::from_rgba_unmultiplied(18, 22, 32, 200)
+                            };
+                            painter.rect_filled(cell, radius(6.0 * s), bg);
+                            painter.rect_stroke(
+                                cell,
+                                radius(6.0 * s),
+                                Stroke::new(1.0_f32, if is_correct { EMERALD } else { BORDER }),
+                                StrokeKind::Inside,
+                            );
+                            painter.text(
+                                pos2(cell.left() + 10.0 * s, cell.center().y),
+                                Align2::LEFT_CENTER,
+                                format!("{}  {}", letters[i], stage.minigame.trivia_choices[i]),
+                                FontId::proportional((13.0 * s).max(8.0)),
+                                if is_correct { EMERALD } else { TEXT_PRIMARY },
+                            );
+                        }
+                        painter.text(
+                            pos2(body.left(), body.bottom() - 6.0 * s),
+                            Align2::LEFT_CENTER,
+                            format!("{} viewer answer(s) locked in", stage.minigame.trivia_answer_count),
+                            FontId::monospace((11.0 * s).max(7.0)),
+                            TEXT_MUTED,
+                        );
+                    }
+                    "boss" => {
+                        let hp_frac = (stage.minigame.boss_hp as f32 / stage.minigame.boss_max_hp.max(1) as f32).clamp(0.0, 1.0);
+                        let flash = stage.minigame.boss_hit_flash.clamp(0.0, 1.0);
+                        let name_col = if flash > 0.2 { LIVE_RED } else { TEXT_PRIMARY };
+                        painter.text(
+                            pos2(body.center().x, body.top() + 18.0 * s),
+                            Align2::CENTER_CENTER,
+                            &stage.minigame.boss_name,
+                            FontId::monospace((22.0 * s).max(11.0)),
+                            name_col,
+                        );
+                        let bar = Rect::from_min_size(
+                            pos2(body.left(), body.top() + 48.0 * s),
+                            vec2(body.width(), (28.0 * s).max(16.0)),
+                        );
+                        painter.rect_filled(bar, radius(6.0 * s), Color32::from_rgb(20, 16, 22));
+                        let fill_col = if hp_frac > 0.5 { LIVE_RED } else if hp_frac > 0.2 { AMBER } else { EMERALD };
+                        painter.rect_filled(
+                            Rect::from_min_size(bar.min, vec2(bar.width() * hp_frac, bar.height())),
+                            radius(6.0 * s),
+                            fill_col,
+                        );
+                        painter.rect_stroke(bar, radius(6.0 * s), Stroke::new(1.5_f32, Color32::WHITE.gamma_multiply(0.35 + 0.5 * flash)), StrokeKind::Inside);
+                        painter.text(
+                            bar.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{} / {} HP", stage.minigame.boss_hp, stage.minigame.boss_max_hp),
+                            FontId::monospace((13.0 * s).max(8.0)),
+                            Color32::WHITE,
+                        );
+                        painter.text(
+                            pos2(body.center().x, body.bottom() - 22.0 * s),
+                            Align2::CENTER_CENTER,
+                            &stage.minigame.subtext,
+                            FontId::proportional((14.0 * s).max(8.5)),
+                            if stage.minigame.boss_victory == Some(true) { EMERALD } else { TEXT_PRIMARY },
+                        );
+                    }
+                    _ => {}
+                }
+                painter.rect_stroke(wr, cr, Stroke::new(1.2_f32, accent.gamma_multiply(0.6)), StrokeKind::Inside);
             }
         }
     }

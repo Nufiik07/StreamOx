@@ -1811,6 +1811,11 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 chroma_color,
                 chroma_similarity,
                 chroma_smoothness,
+                lut,
+                lut_intensity,
+                edge_blur_enabled,
+                edge_blur_radius,
+                audio_reactive_border,
             } => {
                 ui.label(RichText::new("Camera Device").size(11.5).color(palette().text_muted));
                 ui.horizontal(|ui| {
@@ -1867,6 +1872,26 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     dirty |= ui.add(egui::Slider::new(chroma_similarity, 0.05..=0.75).text("Simil.")).changed();
                     dirty |= ui.add(egui::Slider::new(chroma_smoothness, 0.02..=0.40).text("Smooth")).changed();
                 }
+                ui.add_space(6.0);
+                section_label(ui, "CINEMA LUT & EFFECTS");
+                egui::ComboBox::from_id_salt("insp_cam_lut")
+                    .selected_text(lut.label())
+                    .width(full_w)
+                    .show_ui(ui, |ui| {
+                        for preset in streamox_overlay::WebcamLut::all() {
+                            if ui.selectable_value(lut, preset, preset.label()).changed() {
+                                dirty = true;
+                            }
+                        }
+                    });
+                if *lut != streamox_overlay::WebcamLut::Natural {
+                    dirty |= ui.add(egui::Slider::new(lut_intensity, 0.0..=1.0).text("LUT Mix")).changed();
+                }
+                dirty |= ui.checkbox(edge_blur_enabled, "Soft Background Edge Blur").changed();
+                if *edge_blur_enabled {
+                    dirty |= ui.add(egui::Slider::new(edge_blur_radius, 0.25..=0.85).text("Focus")).changed();
+                }
+                dirty |= ui.checkbox(audio_reactive_border, "Audio-Reactive Mic Border").changed();
             }
             WidgetKind::PollWidget { title, accent_color } => {
                 dirty |= ui.add(egui::TextEdit::singleline(title).desired_width(full_w)).changed();
@@ -2146,6 +2171,45 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 dirty |= ui.add(egui::Slider::new(gain_pct, 0.0..=150.0).suffix("%").text("Gain")).changed();
                 dirty |= ui.checkbox(muted, "Muted").changed();
                 dirty |= ui.checkbox(vod_track, "Include in Twitch VOD Track 2").changed();
+            }
+            WidgetKind::ReplayWidget { duration_secs, speed, show_badge, accent_color } => {
+                dirty |= ui.add(egui::Slider::new(duration_secs, 5.0..=20.0).suffix("s").text("Length")).changed();
+                ui.horizontal(|ui| {
+                    for spd in [0.5_f32, 0.75, 1.0] {
+                        if ghost_toggle(ui, &format!("{spd:.2}x"), (*speed - spd).abs() < 0.05).clicked() {
+                            *speed = spd;
+                            dirty = true;
+                        }
+                    }
+                });
+                dirty |= ui.checkbox(show_badge, "Show REPLAY badge").changed();
+                dirty |= ui.add(egui::TextEdit::singleline(accent_color).desired_width(84.0)).changed();
+            }
+            WidgetKind::AudioVisualizerWidget { source, bar_count, accent_color, mirror_bars } => {
+                ui.horizontal(|ui| {
+                    if ghost_toggle(ui, "Microphone", source == "mic").clicked() {
+                        *source = "mic".into();
+                        dirty = true;
+                    }
+                    if ghost_toggle(ui, "Desktop Audio", source == "desktop").clicked() {
+                        *source = "desktop".into();
+                        dirty = true;
+                    }
+                });
+                dirty |= ui.add(egui::Slider::new(bar_count, 8..=36).text("Bars")).changed();
+                dirty |= ui.checkbox(mirror_bars, "Mirror vertical bars").changed();
+                dirty |= ui.add(egui::TextEdit::singleline(accent_color).desired_width(84.0)).changed();
+            }
+            WidgetKind::MiniGameWidget { preferred_game, accent_color } => {
+                ui.horizontal(|ui| {
+                    for (k, lbl) in [("race", "Race"), ("trivia", "Trivia"), ("boss", "Boss")] {
+                        if ghost_toggle(ui, lbl, preferred_game == k).clicked() {
+                            *preferred_game = k.into();
+                            dirty = true;
+                        }
+                    }
+                });
+                dirty |= ui.add(egui::TextEdit::singleline(accent_color).desired_width(84.0)).changed();
             }
         }
     }

@@ -67,14 +67,10 @@ pub fn vod_excluded_count(channels: &[AudioChannelConfig]) -> usize {
     channels.iter().filter(|c| !c.vod_track && !c.muted).count()
 }
 
-/// Computes a smooth visual meter level (`0.0..=1.0`) for an audio strip based on gain, mute, and live phase.
-pub fn compute_strip_meter(channel: &AudioChannelConfig, is_active: bool, time_secs: f64, idx: usize) -> f32 {
-    if channel.muted || channel.gain_pct <= 0.5 || !is_active {
-        return 0.0;
-    }
-    let phase = time_secs * (3.2 + (idx as f64) * 0.7) + (idx as f64) * 1.9;
-    let wave = 0.35 + 0.30 * phase.sin().abs() + 0.15 * (phase * 2.3).cos().abs();
-    ((wave as f32) * (channel.gain_pct / 100.0)).clamp(0.0, 1.0)
+/// Legacy compatibility helper (returns `0.0` — real-time WASAPI RMS/Peak dBFS metering
+/// is supplied directly by [`crate::wasapi_audio::RealAudioEngine::strip_meter`]).
+pub fn compute_strip_meter(_channel: &AudioChannelConfig, _is_active: bool, _time_secs: f64, _idx: usize) -> f32 {
+    0.0
 }
 
 #[cfg(test)]

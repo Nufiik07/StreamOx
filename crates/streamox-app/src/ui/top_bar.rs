@@ -491,6 +491,16 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                         ui.label(bold(brand.prefix, 14.5, p.text_primary));
                         ui.label(bold(brand.suffix, 14.5, p.accent));
                     });
+                    status_badge_frame(AMBER.gamma_multiply(0.12), AMBER.gamma_multiply(0.42))
+                        .show(ui, |ui| {
+                            ui.set_height(15.0);
+                            ui.label(bold("BETA", 9.0, AMBER))
+                                .on_hover_text(concat!(
+                                    "StreamOx v",
+                                    env!("CARGO_PKG_VERSION"),
+                                    " (Public Beta) — feedback welcome on GitHub!"
+                                ));
+                        });
                     ui.add_space(4.0);
                     inline_status_indicator(app, ui);
 

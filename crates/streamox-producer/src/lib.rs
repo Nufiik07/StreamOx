@@ -225,6 +225,7 @@ pub fn is_command_allowed(perms: &ModeratorPermissions, cmd: &RemoteCommand) -> 
         | RemoteCommand::ToggleMute
         | RemoteCommand::SkipTts
         | RemoteCommand::SaveClip
+        | RemoteCommand::TriggerInstantReplay { .. }
         | RemoteCommand::AddMarker
         | RemoteCommand::ToggleRecord => perms.irl_and_media_controls,
 
@@ -236,6 +237,8 @@ pub fn is_command_allowed(perms: &ModeratorPermissions, cmd: &RemoteCommand) -> 
         | RemoteCommand::UpdateGoalWidget { .. }
         | RemoteCommand::StartPoll { .. }
         | RemoteCommand::EndPoll
+        | RemoteCommand::StartMiniGame { .. }
+        | RemoteCommand::StopMiniGame
         | RemoteCommand::GiveawayAction { .. }
         | RemoteCommand::TriggerSound { .. }
         | RemoteCommand::TestAlert { .. }
@@ -245,12 +248,19 @@ pub fn is_command_allowed(perms: &ModeratorPermissions, cmd: &RemoteCommand) -> 
         | RemoteCommand::SendChat { .. }
         | RemoteCommand::Moderate { .. } => perms.edit_overlays_and_engagement,
 
-        RemoteCommand::StartStream | RemoteCommand::StopStream => perms.start_stop_stream,
+        RemoteCommand::StartStream
+        | RemoteCommand::StopStream
+        | RemoteCommand::RemoteGoLive { .. }
+        | RemoteCommand::RemoteStopLive => perms.start_stop_stream,
 
-        // Telemetry streams come from streamer's own phone, not remote mods
+        // Owner-only mixer / sleep & phone telemetry streams
         RemoteCommand::IrlLocation { .. }
         | RemoteCommand::IrlGpsUpdate { .. }
-        | RemoteCommand::HeartRateSample { .. } => false,
+        | RemoteCommand::HeartRateSample { .. }
+        | RemoteCommand::ToggleSleepMode
+        | RemoteCommand::SetStripGain { .. }
+        | RemoteCommand::ToggleStripMute { .. }
+        | RemoteCommand::ToggleStripVod { .. } => false,
     }
 }
 

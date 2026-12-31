@@ -159,6 +159,11 @@ pub fn import_obs_scene_json(raw_json: &str) -> anyhow::Result<ObsImportResult> 
                             chroma_color: "#00FF00".into(),
                             chroma_similarity: 0.34,
                             chroma_smoothness: 0.12,
+                            lut: crate::scene::WebcamLut::Natural,
+                            lut_intensity: 0.75,
+                            edge_blur_enabled: false,
+                            edge_blur_radius: 0.55,
+                            audio_reactive_border: false,
                         },
                     )
                 }

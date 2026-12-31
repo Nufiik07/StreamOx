@@ -45,6 +45,9 @@ pub enum AddSourceCategory {
     PrivacyMask,
     IrlMap,
     HeartRate,
+    InstantReplay,
+    AudioVisualizer,
+    ChatMiniGame,
 }
 
 impl AddSourceCategory {
@@ -78,6 +81,9 @@ impl AddSourceCategory {
             Self::PrivacyMask => "Privacy Mask",
             Self::IrlMap => "IRL Map",
             Self::HeartRate => "Heart Rate (BPM)",
+            Self::InstantReplay => "Instant Replay",
+            Self::AudioVisualizer => "Audio Equalizer",
+            Self::ChatMiniGame => "Chat Mini-Game",
         }
     }
 
@@ -111,6 +117,9 @@ impl AddSourceCategory {
             Self::PrivacyMask => "Blur, Pixelate, or Solid Black minimap/lobby protection mask.",
             Self::IrlMap => "Live IRL map with built-in Home Privacy Zone anti-dox safety.",
             Self::HeartRate => "Live BPM monitor via Web Bluetooth, Pulsoid/webhook, or simulator.",
+            Self::InstantReplay => "On-stream animated 0.5x/0.75x/1.0x Instant Replay overlay (F9).",
+            Self::AudioVisualizer => "Audio-reactive equalizer bars driven by live WASAPI Mic or Desktop audio.",
+            Self::ChatMiniGame => "Cross-platform Chat Race, Live Trivia & Co-op Boss Fight stage.",
         }
     }
 
@@ -135,6 +144,9 @@ impl AddSourceCategory {
             Self::PrivacyMask => Icon::LockClosed,
             Self::IrlMap => Icon::MobileRemote,
             Self::HeartRate => Icon::IrlSignal,
+            Self::InstantReplay => Icon::Play,
+            Self::AudioVisualizer => Icon::Dashboard,
+            Self::ChatMiniGame => Icon::Marketplace,
         }
     }
 
@@ -181,6 +193,9 @@ impl AddSourceCategory {
                     Self::PrivacyMask,
                     Self::IrlMap,
                     Self::HeartRate,
+                    Self::InstantReplay,
+                    Self::AudioVisualizer,
+                    Self::ChatMiniGame,
                 ],
             ),
         ]
@@ -216,6 +231,9 @@ impl AddSourceCategory {
                 | (Self::PrivacyMask, "PRIVACY MASK")
                 | (Self::IrlMap, "IRL MAP")
                 | (Self::HeartRate, "HEART RATE")
+                | (Self::InstantReplay, "INSTANT REPLAY")
+                | (Self::AudioVisualizer, "AUDIO EQ")
+                | (Self::ChatMiniGame, "CHAT MINI-GAME")
         )
     }
 }
@@ -278,6 +296,11 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
                 chroma_color: "#00FF00".into(),
                 chroma_similarity: 0.34,
                 chroma_smoothness: 0.12,
+                lut: streamox_overlay::WebcamLut::Natural,
+                lut_intensity: 0.75,
+                edge_blur_enabled: false,
+                edge_blur_radius: 0.55,
+                audio_reactive_border: false,
             }
         }
         AddSourceCategory::IrlCamera => WidgetKind::IrlCameraWidget { show_signal_badge: true },
@@ -434,6 +457,22 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
                 accent_color: "#FF3B6B".into(),
             }
         }
+        AddSourceCategory::InstantReplay => WidgetKind::ReplayWidget {
+            duration_secs: 12.0,
+            speed: 0.5,
+            show_badge: true,
+            accent_color: "#3B82F6".into(),
+        },
+        AddSourceCategory::AudioVisualizer => WidgetKind::AudioVisualizerWidget {
+            source: "mic".into(),
+            bar_count: 18,
+            accent_color: "#3B82F6".into(),
+            mirror_bars: true,
+        },
+        AddSourceCategory::ChatMiniGame => WidgetKind::MiniGameWidget {
+            preferred_game: "race".into(),
+            accent_color: "#3B82F6".into(),
+        },
     }
 }
 

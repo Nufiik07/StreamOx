@@ -40,10 +40,12 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     ui.vertical(|ui| {
                         ui.set_width(left_w);
                         ui.spacing_mut().item_spacing.y = 12.0;
+                        streak_and_replay_card(app, ui);
                         stream_info_card(app, ui);
                         macros_card(app, ui);
                         quick_actions_card(app, ui);
                         live_poll_card(app, ui);
+                        minigames_card(app, ui);
                         counters_and_timers_card(app, ui);
                         if app.bot_panel_open {
                             crate::ui::bot_panel::show_bot_card(app, ui);
@@ -61,11 +63,13 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     });
                 });
             } else {
+                streak_and_replay_card(app, ui);
                 stream_info_card(app, ui);
                 irl_sensors_and_youtube_card(app, ui);
                 macros_card(app, ui);
                 quick_actions_card(app, ui);
                 live_poll_card(app, ui);
+                minigames_card(app, ui);
                 counters_and_timers_card(app, ui);
                 stream_pet_card(app, ui);
                 tts_and_points_card(app, ui);
@@ -78,6 +82,157 @@ pub fn show(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             }
             ui.add_space(16.0);
         });
+}
+
+fn streak_and_replay_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let mut dirty_streak = false;
+    let mut trigger_replay: Option<f32> = None;
+
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold("NO DAY OFF STREAK & INSTANT REPLAY", 11.5, p.text_muted));
+            let s_col = if app.streak.completed_today { EMERALD } else { AMBER };
+            status_chip(
+                ui,
+                s_col,
+                &format!(
+                    "{} day streak (best {})",
+                    app.streak.current_streak_days, app.streak.longest_streak_days
+                ),
+                p.text_primary,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if cta_button(ui, "Replay 0.5x (F9)", p.accent, p.accent_text, vec2(126.0, 26.0))
+                    .on_hover_text("Play last 10–20s live on stream in ReplayWidget at 0.5x slow-mo")
+                    .clicked()
+                {
+                    trigger_replay = Some(0.5);
+                }
+                if tool_button(ui, "0.75x", false).clicked() {
+                    trigger_replay = Some(0.75);
+                }
+                if tool_button(ui, "1.0x", false).clicked() {
+                    trigger_replay = Some(1.0);
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        let pct = app.streak.progress_pct();
+        let mins = app.streak.minutes_streamed_today();
+        let goal = app.streak.daily_goal_minutes;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Today: {mins:.1} / {goal} min{}",
+                    if app.streak.completed_today { " · COMPLETED" } else { "" }
+                ))
+                .monospace()
+                .size(11.5)
+                .color(if app.streak.completed_today { EMERALD } else { p.text_primary }),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "Freeze tokens: {} · Reminder: {}",
+                    app.streak.streak_freeze_tokens,
+                    app.streak.reminder_time_str()
+                ))
+                .size(11.0)
+                .color(p.text_muted),
+            );
+        });
+        let (bar_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+        ui.painter().rect_filled(bar_r, CornerRadius::same(3), p.bg_base);
+        ui.painter().rect_filled(
+            Rect::from_min_size(bar_r.min, vec2(bar_r.width() * pct, bar_r.height())),
+            CornerRadius::same(3),
+            if app.streak.completed_today { EMERALD } else { AMBER },
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Daily Goal").size(11.0).color(p.text_muted));
+            dirty_streak |= ui
+                .add(egui::DragValue::new(&mut app.streak.daily_goal_minutes).range(5..=360).suffix(" min"))
+                .changed();
+            ui.label(RichText::new("Reminder Hr").size(11.0).color(p.text_muted));
+            dirty_streak |= ui
+                .add(egui::DragValue::new(&mut app.streak.reminder_hour).range(0..=23).suffix(":00"))
+                .changed();
+        });
+    });
+
+    if dirty_streak {
+        app.save_streak();
+    }
+    if let Some(spd) = trigger_replay {
+        app.trigger_instant_replay(Some(spd));
+    }
+}
+
+fn minigames_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let active = app.minigames.active_kind;
+    let mut start_kind: Option<streamox_bot::MiniGameKind> = None;
+    let mut stop_now = false;
+
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold("CROSS-PLATFORM CHAT MINI-GAMES", 11.5, p.text_muted));
+            status_chip(
+                ui,
+                if active == streamox_bot::MiniGameKind::None { p.text_dim } else { EMERALD },
+                active.label(),
+                p.text_primary,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if active != streamox_bot::MiniGameKind::None
+                    && cta_button(ui, "Stop Game", LIVE_RED, Color32::WHITE, vec2(86.0, 24.0)).clicked()
+                {
+                    stop_now = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for kind in streamox_bot::MiniGameKind::all_playable() {
+                if tool_button(ui, kind.label(), active == kind).clicked() {
+                    start_kind = Some(kind);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let hint = match active {
+            streamox_bot::MiniGameKind::ChatRace => format!(
+                "Racers: {} · Viewers type !join & !boost (Twitch + Kick + YT)",
+                app.minigames.race.racers.len()
+            ),
+            streamox_bot::MiniGameKind::LiveTrivia => format!(
+                "Answers: {} · Viewers type !a, !b, !c, or !d (editable trivia.json)",
+                app.minigames.trivia.answers.len()
+            ),
+            streamox_bot::MiniGameKind::ChatBossFight => format!(
+                "{} HP: {}/{} · Viewers type !attack or !heal",
+                app.minigames.boss.boss_name, app.minigames.boss.hp, app.minigames.boss.max_hp
+            ),
+            streamox_bot::MiniGameKind::None => {
+                "Add a Chat Mini-Game widget to your BRB or Just Chatting scene and launch in 1 click.".into()
+            }
+        };
+        ui.label(RichText::new(hint).size(11.0).color(p.text_muted));
+    });
+
+    if let Some(k) = start_kind {
+        app.start_minigame(k);
+    }
+    if stop_now {
+        app.stop_minigame();
+    }
 }
 
 fn quick_scenes_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {

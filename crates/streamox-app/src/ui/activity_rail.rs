@@ -216,6 +216,23 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 {
                     app.irl_modal_open = !app.irl_modal_open;
                 }
+
+                // 0. AI Director (Ctrl+K) & MCP Status
+                let mcp_dot = (app.config.mcp_enabled && app.remote_server.is_some()).then_some(p.accent);
+                if rail_utility_btn(
+                    ui,
+                    Icon::AiSparkle,
+                    app.ai_director.open,
+                    mcp_dot,
+                    "AI Director (Ctrl+K) — Natural Language Scene & Audio Control (MCP)",
+                )
+                .clicked()
+                {
+                    app.ai_director.open = !app.ai_director.open;
+                    if app.ai_director.open {
+                        app.ai_director.focus_input = true;
+                    }
+                }
             });
 
             // Theme Popover (opens cleanly above the bottom rail button)

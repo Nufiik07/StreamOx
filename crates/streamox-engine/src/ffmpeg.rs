@@ -1,4 +1,5 @@
 use crate::progress::parse_ffmpeg_progress;
+use crate::wasapi_audio::{spawn_named_pipe_audio_feeder, AudioPipeFeederHandle, RealAudioEngine};
 use async_trait::async_trait;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -31,6 +32,17 @@ pub fn build_ffmpeg_args_with_overlay(
     encoder_override: Option<EncoderKind>,
     overlay_png: Option<&std::path::Path>,
 ) -> Vec<String> {
+    build_ffmpeg_args_with_pipes(config, encoder_override, overlay_png, None)
+}
+
+/// Builds the FFmpeg argument list with optional real WASAPI Named Pipe PCM audio input
+/// (`\\.\pipe\streamox_audio_live_...`, `48000 Hz` stereo `s16le`) and optional overlay PNG compositing.
+pub fn build_ffmpeg_args_with_pipes(
+    config: &AppConfig,
+    encoder_override: Option<EncoderKind>,
+    overlay_png: Option<&std::path::Path>,
+    live_audio_pipe: Option<&str>,
+) -> Vec<String> {
     let encoder = encoder_override.unwrap_or(config.encoder);
     let (w, h) = config.resolution.dimensions();
     let fps = config.fps.max(1);
@@ -56,15 +68,33 @@ pub fn build_ffmpeg_args_with_overlay(
         CaptureBackend::DdaGrab => None,
     };
 
-    // Audio source (honors mic_muted)
-    let active_audio = if config.mic_muted {
-        None
+    // Audio source: prefer real WASAPI Mixed Named Pipe PCM when available (zero dshow quoting issues!)
+    let mut audio_out_rate = "44100";
+    if let Some(pipe_path) = live_audio_pipe.filter(|s| !s.trim().is_empty()) {
+        push(&[
+            "-thread_queue_size",
+            "1024",
+            "-f",
+            "s16le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            pipe_path,
+        ]);
+        audio_out_rate = "48000";
     } else {
-        config.audio_device.as_deref().map(str::trim).filter(|d| !d.is_empty())
-    };
-    match active_audio {
-        Some(dev) => push(&["-thread_queue_size", "512", "-f", "dshow", "-rtbufsize", "100M", "-i", &format!("audio={dev}")]),
-        None => push(&["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]),
+        // Legacy fallback for unit tests or headless mode without RealAudioEngine
+        let active_audio = if config.mic_muted {
+            None
+        } else {
+            config.audio_device.as_deref().map(str::trim).filter(|d| !d.is_empty())
+        };
+        match active_audio {
+            Some(dev) => push(&["-thread_queue_size", "512", "-f", "dshow", "-rtbufsize", "100M", "-i", &format!("audio={dev}")]),
+            None => push(&["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]),
+        }
     }
     let audio_idx = next_idx;
     next_idx += 1;
@@ -142,7 +172,7 @@ pub fn build_ffmpeg_args_with_overlay(
         "-b:v", &format!("{bitrate}k"),
         "-maxrate", &format!("{bitrate}k"),
         "-bufsize", &format!("{}k", bitrate * 2),
-        "-c:a", "aac", "-b:a", &format!("{audio_kbps}k"), "-ar", "44100", "-ac", "2",
+        "-c:a", "aac", "-b:a", &format!("{audio_kbps}k"), "-ar", audio_out_rate, "-ac", "2",
     ]);
 
     let targets = config.active_rtmp_targets();
@@ -165,6 +195,37 @@ pub fn build_ffmpeg_args_with_overlay(
     a
 }
 
+/// Formats an FFmpeg command line for diagnostic logging with all stream keys & secrets strictly redacted.
+pub fn redact_ffmpeg_args(args: &[String], config: &AppConfig) -> String {
+    let secrets: Vec<&str> = [
+        config.stream_key.trim(),
+        config.kick_stream_key.trim(),
+        config.youtube_stream_key.trim(),
+        config.twitch_oauth_token.trim(),
+        config.youtube_api_key.trim(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
+
+    let mut out = String::from("ffmpeg");
+    for arg in args {
+        let mut clean = arg.clone();
+        for s in &secrets {
+            clean = clean.replace(s, "********");
+        }
+        out.push(' ');
+        if clean.contains(' ') {
+            out.push('"');
+            out.push_str(&clean);
+            out.push('"');
+        } else {
+            out.push_str(&clean);
+        }
+    }
+    out
+}
+
 struct Inner {
     state: Mutex<StreamState>,
     stats: Mutex<StreamStats>,
@@ -173,6 +234,7 @@ struct Inner {
     pid: AtomicU32,
     running: AtomicBool,
     bus: EventBus,
+    audio_engine: Option<RealAudioEngine>,
 }
 
 /// FFmpeg-process-backed [`StreamBackend`]. Cheap to clone (shared state).
@@ -188,6 +250,15 @@ enum RunOutcome {
 
 impl FfmpegBackend {
     pub fn new(bus: EventBus) -> Self {
+        Self::create(bus, None)
+    }
+
+    /// Creates an FFmpeg backend wired directly to the real Windows WASAPI [`RealAudioEngine`].
+    pub fn with_audio_engine(bus: EventBus, audio_engine: RealAudioEngine) -> Self {
+        Self::create(bus, Some(audio_engine))
+    }
+
+    fn create(bus: EventBus, audio_engine: Option<RealAudioEngine>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(StreamState::Offline),
@@ -197,6 +268,7 @@ impl FfmpegBackend {
                 pid: AtomicU32::new(0),
                 running: AtomicBool::new(false),
                 bus,
+                audio_engine,
             }),
         }
     }
@@ -239,13 +311,32 @@ impl Inner {
     }
 
     async fn run_once(self: &Arc<Self>, config: &AppConfig, encoder: EncoderKind) -> RunOutcome {
-        let args = build_ffmpeg_args(config, Some(encoder));
+        let mut _live_audio_feeder: Option<AudioPipeFeederHandle> = None;
+        if let Some(eng) = &self.audio_engine {
+            match spawn_named_pipe_audio_feeder(eng, "stream_live", false) {
+                Ok(h) => _live_audio_feeder = Some(h),
+                Err(e) => self.bus.log(format!("Audio pipe warning (stream): {e}")),
+            }
+        }
+        let default_ov = std::path::Path::new("overlay_compositor.png");
+        let ov = if config.composite_overlays_into_stream && default_ov.exists() {
+            Some(default_ov)
+        } else {
+            None
+        };
+        let args = build_ffmpeg_args_with_pipes(
+            config,
+            Some(encoder),
+            ov,
+            _live_audio_feeder.as_ref().map(|h| h.pipe_path.as_str()),
+        );
         self.bus.log(format!(
             "Starting FFmpeg ({}, {}) -> {}",
             encoder.ffmpeg_codec(),
             config.active_destination_label(),
             config.redacted_destination_summary()
         ));
+        self.bus.log(format!("FFmpeg cmd: {}", redact_ffmpeg_args(&args, config)));
 
         let mut cmd = tokio::process::Command::new("ffmpeg");
         cmd.args(&args)
@@ -354,6 +445,7 @@ impl Inner {
             }
         };
         drop(stdin);
+        drop(_live_audio_feeder);
         self.pid.store(0, Ordering::SeqCst);
 
         let tail = tokio::time::timeout(Duration::from_secs(2), reader)
@@ -568,5 +660,28 @@ mod tests {
         assert!(args.iter().any(|s| s == "overlay_compositor.png"));
         let fc = args.iter().find(|s| s.contains("overlay=0:0")).unwrap();
         assert!(fc.contains("[base][ov]overlay=0:0"));
+    }
+
+    #[test]
+    fn named_pipe_audio_and_secret_redaction_args() {
+        let mut c = cfg();
+        c.kick_stream_key = "kick_super_secret".into();
+        c.youtube_stream_key = "yt_super_secret".into();
+        let args = build_ffmpeg_args_with_pipes(
+            &c,
+            Some(EncoderKind::X264),
+            None,
+            Some(r"\\.\pipe\streamox_audio_stream_live_42"),
+        );
+        let j = args.join(" ");
+        assert!(j.contains(r"-thread_queue_size 1024 -f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_stream_live_42"));
+        assert!(j.contains("-ar 48000 -ac 2"));
+        assert!(!j.contains("anullsrc"));
+
+        let redacted = redact_ffmpeg_args(&args, &c);
+        assert!(!redacted.contains("live_key"));
+        assert!(!redacted.contains("kick_super_secret"));
+        assert!(!redacted.contains("yt_super_secret"));
+        assert!(redacted.contains("********"));
     }
 }

@@ -13,6 +13,7 @@ bot.toml
 soundboard.toml
 points.json
 pet_state.toml
+streak.toml
 producer.toml
 alert_studio.toml
 alerts.json
@@ -33,3 +34,8 @@ release-proof.sha256
 Thumbs.db
 .vscode/
 .idea/
+
+# Flutter Mobile build outputs
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins*

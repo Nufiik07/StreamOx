@@ -19,6 +19,17 @@ pub struct WebcamFrame {
     pub seq: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WebcamLutPreset {
+    #[default]
+    Natural,
+    CinematicWarm,
+    CoolStudio,
+    EsportsCrisp,
+    CyberNeon,
+    NoirBw,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WebcamEffectParams {
     pub flip_h: bool,
@@ -29,6 +40,11 @@ pub struct WebcamEffectParams {
     pub chroma_rgb: [u8; 3],
     pub chroma_similarity: f32,
     pub chroma_smoothness: f32,
+    pub lut_preset: WebcamLutPreset,
+    pub lut_intensity: f32,
+    pub edge_blur_enabled: bool,
+    pub edge_blur_radius: f32,
+    pub edge_blur_strength: f32,
 }
 
 impl Default for WebcamEffectParams {
@@ -42,8 +58,62 @@ impl Default for WebcamEffectParams {
             chroma_rgb: [0x00, 0xFF, 0x00],
             chroma_similarity: 0.34,
             chroma_smoothness: 0.12,
+            lut_preset: WebcamLutPreset::Natural,
+            lut_intensity: 0.75,
+            edge_blur_enabled: false,
+            edge_blur_radius: 0.55,
+            edge_blur_strength: 0.65,
         }
     }
+}
+
+/// Real-time 1-click LUT-style RGB color grading with adjustable `intensity` (`0.0..=1.0`).
+#[inline]
+pub fn apply_lut_pixel(r: u8, g: u8, b: u8, preset: WebcamLutPreset, intensity: f32) -> (u8, u8, u8) {
+    let mix = intensity.clamp(0.0, 1.0);
+    if preset == WebcamLutPreset::Natural || mix <= 0.001 {
+        return (r, g, b);
+    }
+    let rf = r as f32;
+    let gf = g as f32;
+    let bf = b as f32;
+    let (tr, tg, tb) = match preset {
+        WebcamLutPreset::Natural => (rf, gf, bf),
+        WebcamLutPreset::CinematicWarm => (
+            (rf * 1.12 + 10.0).min(255.0),
+            (gf * 1.03 + 3.0).min(255.0),
+            (bf * 0.86).min(255.0),
+        ),
+        WebcamLutPreset::CoolStudio => (
+            (rf * 0.90).min(255.0),
+            (gf * 1.01 + 2.0).min(255.0),
+            (bf * 1.14 + 10.0).min(255.0),
+        ),
+        WebcamLutPreset::EsportsCrisp => {
+            let luma = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+            let sat = 1.24;
+            let c = 1.10;
+            (
+                (((luma + (rf - luma) * sat) - 128.0) * c + 128.0).clamp(0.0, 255.0),
+                (((luma + (gf - luma) * sat) - 128.0) * c + 128.0).clamp(0.0, 255.0),
+                (((luma + (bf - luma) * sat) - 128.0) * c + 128.0).clamp(0.0, 255.0),
+            )
+        }
+        WebcamLutPreset::CyberNeon => (
+            (rf * 1.10 + 14.0).min(255.0),
+            (gf * 0.88 + 6.0).min(255.0),
+            (bf * 1.22 + 18.0).min(255.0),
+        ),
+        WebcamLutPreset::NoirBw => {
+            let luma = (0.299 * rf + 0.587 * gf + 0.114 * bf - 128.0) * 1.18 + 128.0;
+            let v = luma.clamp(0.0, 255.0);
+            (v, v, v)
+        }
+    };
+    let or = (rf + (tr - rf) * mix).clamp(0.0, 255.0).round() as u8;
+    let og = (gf + (tg - gf) * mix).clamp(0.0, 255.0).round() as u8;
+    let ob = (bf + (tb - bf) * mix).clamp(0.0, 255.0).round() as u8;
+    (or, og, ob)
 }
 
 fn rgb_to_cb_cr(r: u8, g: u8, b: u8) -> (f32, f32) {
@@ -96,9 +166,13 @@ pub fn process_webcam_frame(
                 let f = ((v as f32 - 128.0) * contrast + 128.0 + bright).clamp(0.0, 255.0);
                 f.round() as u8
             };
-            let r = adj(src_rgba[si]);
-            let g = adj(src_rgba[si + 1]);
-            let b = adj(src_rgba[si + 2]);
+            let (r, g, b) = apply_lut_pixel(
+                adj(src_rgba[si]),
+                adj(src_rgba[si + 1]),
+                adj(src_rgba[si + 2]),
+                params.lut_preset,
+                params.lut_intensity,
+            );
             let mut a = src_rgba[si + 3];
 
             if params.chroma_key_enabled {
@@ -118,6 +192,49 @@ pub fn process_webcam_frame(
             out[di + 3] = a;
         }
     }
+
+    // Optional lightweight Soft Background Edge Blur & subtle studio vignette outside center focus
+    if params.edge_blur_enabled && w >= 4 && h >= 4 {
+        let focus_r = params.edge_blur_radius.clamp(0.20, 0.90);
+        let strength = params.edge_blur_strength.clamp(0.10, 1.0);
+        let blurred = out.clone();
+        let rad: isize = 3;
+        for y in 0..h {
+            let ny = (y as f32 - half_h) / half_h.max(1.0);
+            for x in 0..w {
+                let nx = (x as f32 - half_w) / half_w.max(1.0);
+                let dist = (nx * nx + ny * ny).sqrt();
+                if dist <= focus_r {
+                    continue;
+                }
+                let blend = (((dist - focus_r) / (1.35 - focus_r).max(0.1)) * strength).clamp(0.0, 1.0);
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut count = 0u32;
+                for dy in [-rad, 0, rad] {
+                    let yy = (y as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                    for dx in [-rad, 0, rad] {
+                        let xx = (x as isize + dx).clamp(0, (w - 1) as isize) as usize;
+                        let bi = (yy * w + xx) * 4;
+                        sr += blurred[bi] as u32;
+                        sg += blurred[bi + 1] as u32;
+                        sb += blurred[bi + 2] as u32;
+                        count += 1;
+                    }
+                }
+                let di = (y * w + x) * 4;
+                let vig = 1.0 - 0.16 * blend;
+                let br = (sr / count) as f32 * vig;
+                let bg = (sg / count) as f32 * vig;
+                let bb = (sb / count) as f32 * vig;
+                out[di] = (blurred[di] as f32 + (br - blurred[di] as f32) * blend).round().clamp(0.0, 255.0) as u8;
+                out[di + 1] = (blurred[di + 1] as f32 + (bg - blurred[di + 1] as f32) * blend).round().clamp(0.0, 255.0) as u8;
+                out[di + 2] = (blurred[di + 2] as f32 + (bb - blurred[di + 2] as f32) * blend).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
     out
 }
 
@@ -260,6 +377,7 @@ mod tests {
             chroma_rgb: [0x00, 0xFF, 0x00],
             chroma_similarity: 0.30,
             chroma_smoothness: 0.10,
+            ..Default::default()
         };
         let out = process_webcam_frame(2, 1, &src, params);
         // Green pixel must become transparent (alpha == 0)
@@ -271,5 +389,42 @@ mod tests {
         let flipped = process_webcam_frame(2, 1, &src, WebcamEffectParams { flip_h: true, ..params });
         assert_eq!(flipped[3], 255);
         assert_eq!(flipped[7], 0);
+    }
+
+    #[test]
+    fn lut_color_grading_and_soft_edge_blur_math() {
+        // Intensity 0 -> exact identity
+        assert_eq!(apply_lut_pixel(120, 140, 160, WebcamLutPreset::NoirBw, 0.0), (120, 140, 160));
+        // Noir B&W at 100% -> R == G == B grayscale
+        let (nr, ng, nb) = apply_lut_pixel(200, 120, 60, WebcamLutPreset::NoirBw, 1.0);
+        assert_eq!(nr, ng);
+        assert_eq!(ng, nb);
+        // Cinematic Warm warms red and cools blue
+        let (wr, _, wb) = apply_lut_pixel(150, 150, 150, WebcamLutPreset::CinematicWarm, 1.0);
+        assert!(wr > 150 && wb < 150);
+        // Cool Studio boosts blue over red
+        let (cr, _, cb) = apply_lut_pixel(150, 150, 150, WebcamLutPreset::CoolStudio, 1.0);
+        assert!(cb > 150 && cr < 150);
+
+        // Edge blur softens outer pixels while preserving center focus region
+        let mut img = vec![200u8; 8 * 8 * 4];
+        for i in 0..64 {
+            img[i * 4 + 3] = 255;
+        }
+        let blurred = process_webcam_frame(
+            8,
+            8,
+            &img,
+            WebcamEffectParams {
+                flip_h: false,
+                edge_blur_enabled: true,
+                edge_blur_radius: 0.45,
+                edge_blur_strength: 0.9,
+                ..Default::default()
+            },
+        );
+        // Center pixel stays unchanged (200), corner pixel gets subtle vignette darkening (< 200)
+        assert_eq!(blurred[(4 * 8 + 4) * 4], 200);
+        assert!(blurred[0] < 200);
     }
 }

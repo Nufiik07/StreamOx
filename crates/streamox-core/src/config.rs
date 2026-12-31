@@ -547,19 +547,19 @@ impl BrandIdentity {
                 prefix: "Kick",
                 suffix: "Ox",
                 full_name: "KickOx",
-                window_title: "KickOx v1.2",
+                window_title: "KickOx v1.5.0-beta",
             },
             AppThemePreset::Twitch => Self {
                 prefix: "Twitch",
                 suffix: "Ox",
                 full_name: "TwitchOx",
-                window_title: "TwitchOx v1.2",
+                window_title: "TwitchOx v1.5.0-beta",
             },
             AppThemePreset::YouTube => Self {
                 prefix: "YouTube",
                 suffix: "Ox",
                 full_name: "YouTubeOx",
-                window_title: "YouTubeOx v1.2",
+                window_title: "YouTubeOx v1.5.0-beta",
             },
             _ => {
                 if auto_platform_brand && destination == StreamDestination::Kick {
@@ -567,21 +567,21 @@ impl BrandIdentity {
                         prefix: "Kick",
                         suffix: "Ox",
                         full_name: "KickOx",
-                        window_title: "KickOx v1.2",
+                        window_title: "KickOx v1.5.0-beta",
                     }
                 } else if auto_platform_brand && destination == StreamDestination::YouTube {
                     Self {
                         prefix: "YouTube",
                         suffix: "Ox",
                         full_name: "YouTubeOx",
-                        window_title: "YouTubeOx v1.2",
+                        window_title: "YouTubeOx v1.5.0-beta",
                     }
                 } else {
                     Self {
                         prefix: "Stream",
                         suffix: "Ox",
                         full_name: "StreamOx",
-                        window_title: "StreamOx v1.2",
+                        window_title: "StreamOx v1.5.0-beta",
                     }
                 }
             }
@@ -1410,6 +1410,55 @@ impl Default for HeartRateConfig {
     }
 }
 
+/// AI Director LLM provider for the `Ctrl+K` natural-language studio command bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    #[default]
+    Anthropic,
+    OpenAi,
+    Ollama,
+    Custom,
+}
+
+impl AiProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProvider::Anthropic => "Anthropic (Claude API)",
+            AiProvider::OpenAi => "OpenAI (GPT / Codex API)",
+            AiProvider::Ollama => "Local Ollama (Free & Private)",
+            AiProvider::Custom => "Custom OpenAI-Compatible",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            AiProvider::Anthropic => "claude-sonnet-4-20250514",
+            AiProvider::OpenAi => "gpt-4o-mini",
+            AiProvider::Ollama => "llama3.1",
+            AiProvider::Custom => "gpt-4o-mini",
+        }
+    }
+
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            AiProvider::Anthropic => "https://api.anthropic.com",
+            AiProvider::OpenAi => "https://api.openai.com",
+            AiProvider::Ollama => "http://127.0.0.1:11434",
+            AiProvider::Custom => "http://127.0.0.1:8080",
+        }
+    }
+
+    pub fn all() -> [AiProvider; 4] {
+        [
+            AiProvider::Anthropic,
+            AiProvider::OpenAi,
+            AiProvider::Ollama,
+            AiProvider::Custom,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -1452,10 +1501,12 @@ pub struct AppConfig {
     /// gdigrab window title; empty = full desktop.
     pub capture_window: String,
 
-    // Audio & Pro Mic DSP (v0.10)
+    // Audio & Pro Mic DSP (v0.10 + v1.4 Real WASAPI Engine)
     pub audio_device: Option<String>,
+    pub desktop_audio_device: Option<String>,
     pub audio_bitrate_kbps: u32,
     pub mic_muted: bool,
+    pub mic_monitor_enabled: bool,
     pub mic_ai_noise_cancel: bool,
     pub mic_auto_ducking: bool,
     pub mic_duck_depth_db: f32,
@@ -1502,6 +1553,14 @@ pub struct AppConfig {
     pub active_profile: String,
     pub active_collection: String,
     pub scene_collections: Vec<String>,
+
+    // v1.4 Native MCP Server & In-App AI Director (`Ctrl+K`)
+    pub mcp_enabled: bool,
+    pub mcp_require_pin: bool,
+    pub ai_provider: AiProvider,
+    pub ai_api_key: String,
+    pub ai_model: String,
+    pub ai_base_url: String,
 
     // Overlays & alerts
     pub scene_path: PathBuf,
@@ -1609,8 +1668,10 @@ impl Default for AppConfig {
             capture_monitor: 0,
             capture_window: String::new(),
             audio_device: None,
+            desktop_audio_device: None,
             audio_bitrate_kbps: 160,
             mic_muted: false,
+            mic_monitor_enabled: false,
             mic_ai_noise_cancel: true,
             mic_auto_ducking: false,
             mic_duck_depth_db: -8.0,
@@ -1645,6 +1706,12 @@ impl Default for AppConfig {
             active_profile: "Default".into(),
             active_collection: "Default".into(),
             scene_collections: vec!["Default".into()],
+            mcp_enabled: true,
+            mcp_require_pin: false,
+            ai_provider: AiProvider::Ollama,
+            ai_api_key: String::new(),
+            ai_model: "llama3.1".into(),
+            ai_base_url: "http://127.0.0.1:11434".into(),
             scene_path: PathBuf::from("scene.json"),
             overlay_animations_enabled: true,
             alert_duration_secs: 5.0,
@@ -2059,15 +2126,15 @@ mod tests {
     fn dynamic_platform_branding_resolution() {
         let kick = BrandIdentity::resolve(AppThemePreset::Kick, StreamDestination::Twitch, true);
         assert_eq!(kick.full_name, "KickOx");
-        assert_eq!(kick.window_title, "KickOx v1.2");
+        assert_eq!(kick.window_title, "KickOx v1.5.0-beta");
 
         let twitch = BrandIdentity::resolve(AppThemePreset::Twitch, StreamDestination::Kick, true);
         assert_eq!(twitch.full_name, "TwitchOx");
-        assert_eq!(twitch.window_title, "TwitchOx v1.2");
+        assert_eq!(twitch.window_title, "TwitchOx v1.5.0-beta");
 
         let yt = BrandIdentity::resolve(AppThemePreset::YouTube, StreamDestination::Twitch, true);
         assert_eq!(yt.full_name, "YouTubeOx");
-        assert_eq!(yt.window_title, "YouTubeOx v1.2");
+        assert_eq!(yt.window_title, "YouTubeOx v1.5.0-beta");
 
         let auto_kick = BrandIdentity::resolve(AppThemePreset::Modern, StreamDestination::Kick, true);
         assert_eq!(auto_kick.full_name, "KickOx");

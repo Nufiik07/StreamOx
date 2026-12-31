@@ -13,11 +13,12 @@ members = [
     "crates/streamox-alerts",
     "crates/streamox-irl",
     "crates/streamox-producer",
+    "crates/streamox-mcp",
     "crates/streamox-app",
 ]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.5.0-beta.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 authors = ["StreamOx Studio (Nufiiik)"]
@@ -36,6 +37,7 @@ streamox-bot = { path = "crates/streamox-bot" }
 streamox-alerts = { path = "crates/streamox-alerts" }
 streamox-irl = { path = "crates/streamox-irl" }
 streamox-producer = { path = "crates/streamox-producer" }
+streamox-mcp = { path = "crates/streamox-mcp" }
 nnnoiseless = "0.5"
 cpal = "0.15"
 

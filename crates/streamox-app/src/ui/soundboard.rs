@@ -34,6 +34,7 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     .clicked()
                 {
                     crate::audio::stop_all_sounds();
+                    app.audio_engine.clear_soundboard_queue();
                     app.bus.hud_notice("Stopped all sounds");
                 }
                 if cta_button(ui, "+ Add Clip", ACCENT, ACCENT_TEXT, vec2(88.0, 26.0)).clicked() {

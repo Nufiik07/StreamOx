@@ -388,6 +388,50 @@ impl Default for SceneSourceBinding {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum WebcamLut {
+    #[default]
+    Natural,
+    CinematicWarm,
+    CoolStudio,
+    EsportsCrisp,
+    CyberNeon,
+    NoirBw,
+}
+
+impl WebcamLut {
+    pub fn label(self) -> &'static str {
+        match self {
+            WebcamLut::Natural => "Natural",
+            WebcamLut::CinematicWarm => "Cinematic Warm",
+            WebcamLut::CoolStudio => "Cool Studio",
+            WebcamLut::EsportsCrisp => "Esports Crisp",
+            WebcamLut::CyberNeon => "Cyber Neon",
+            WebcamLut::NoirBw => "Noir B&W",
+        }
+    }
+
+    pub fn all() -> [WebcamLut; 6] {
+        [
+            WebcamLut::Natural,
+            WebcamLut::CinematicWarm,
+            WebcamLut::CoolStudio,
+            WebcamLut::EsportsCrisp,
+            WebcamLut::CyberNeon,
+            WebcamLut::NoirBw,
+        ]
+    }
+}
+
+fn default_lut_intensity() -> f32 {
+    0.75
+}
+
+fn default_edge_blur_radius() -> f32 {
+    0.55
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum WebcamShape {
     Rectangle,
     #[default]
@@ -815,6 +859,16 @@ pub enum WidgetKind {
         chroma_color: String,
         chroma_similarity: f32,
         chroma_smoothness: f32,
+        #[serde(default)]
+        lut: WebcamLut,
+        #[serde(default = "default_lut_intensity")]
+        lut_intensity: f32,
+        #[serde(default)]
+        edge_blur_enabled: bool,
+        #[serde(default = "default_edge_blur_radius")]
+        edge_blur_radius: f32,
+        #[serde(default)]
+        audio_reactive_border: bool,
     },
     PollWidget {
         title: String,
@@ -945,6 +999,26 @@ pub enum WidgetKind {
         muted: bool,
         vod_track: bool,
     },
+    /// v1.5 Live On-Stream Instant Replay overlay (`0.5x` / `0.75x` / `1.0x` + REPLAY badge + progress bar).
+    ReplayWidget {
+        duration_secs: f32,
+        speed: f32,
+        show_badge: bool,
+        accent_color: String,
+    },
+    /// v1.5 Audio-Reactive Equalizer / Spectrum Visualizer driven by live WASAPI Mic or Desktop audio.
+    AudioVisualizerWidget {
+        /// `"mic"` or `"desktop"`
+        source: String,
+        bar_count: usize,
+        accent_color: String,
+        mirror_bars: bool,
+    },
+    /// v1.5 Cross-Platform Chat Mini-Game Stage (`Chat Race`, `Live Trivia`, `Chat Boss Fight`).
+    MiniGameWidget {
+        preferred_game: String,
+        accent_color: String,
+    },
 }
 
 impl WidgetKind {
@@ -980,6 +1054,9 @@ impl WidgetKind {
             WidgetKind::AudioInputSource { .. } => "AUDIO INPUT",
             WidgetKind::AudioOutputSource { .. } => "AUDIO OUTPUT",
             WidgetKind::AppAudioSource { .. } => "APP AUDIO",
+            WidgetKind::ReplayWidget { .. } => "INSTANT REPLAY",
+            WidgetKind::AudioVisualizerWidget { .. } => "AUDIO EQ",
+            WidgetKind::MiniGameWidget { .. } => "CHAT MINI-GAME",
         }
     }
 
@@ -1805,6 +1882,9 @@ impl OverlayScene {
             WidgetKind::AudioInputSource { .. } => ("audin", "Audio Input (Mic)", 260.0, 48.0, 0.9),
             WidgetKind::AudioOutputSource { .. } => ("audout", "Audio Output (Desktop)", 260.0, 48.0, 0.9),
             WidgetKind::AppAudioSource { .. } => ("appaud", "Application Audio", 260.0, 48.0, 0.9),
+            WidgetKind::ReplayWidget { .. } => ("replay", "Instant Replay", 720.0, 405.0, 0.98),
+            WidgetKind::AudioVisualizerWidget { .. } => ("eq", "Audio Equalizer", 420.0, 96.0, 0.92),
+            WidgetKind::MiniGameWidget { .. } => ("game", "Chat Mini-Game", 640.0, 290.0, 0.94),
         };
         let id = self.unique_widget_id(prefix);
         let (x, y) = match &kind {

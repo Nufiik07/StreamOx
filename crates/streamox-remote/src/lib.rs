@@ -4,7 +4,7 @@
 //! Local Wi-Fi QR Mobile Remote (axum + WebSockets) for StreamOx.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, options, post};
@@ -12,12 +12,19 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use streamox_core::{BridgeEvent, ChatBadge, ChatPlatform, EventBus, RemoteCommand, StreamEvent};
+use streamox_core::{
+    BridgeEvent, ChatBadge, ChatPlatform, EventBus, RemoteCommand, StreakApiPayload, StreamEvent,
+};
+use streamox_mcp::{
+    handle_mcp_request, mcp_resources_list, mcp_tools_list, sanitize_mcp_value, JsonRpcRequest,
+    JsonRpcResponse, McpToolBridgeRequest, MCP_PROTOCOL_VERSION, MCP_SERVER_NAME,
+    MCP_SERVER_VERSION,
+};
 use streamox_producer::{describe_mod_command, ModeratorPermissions, ProducerConfig};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 const WEB_APP_HTML: &str = include_str!("web_app.html");
 const IRL_CAM_HTML: &str = include_str!("irl_cam.html");
@@ -57,6 +64,69 @@ pub struct RemoteTextWidgetItem {
     pub id: String,
     pub name: String,
     pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RemoteAudioStrip {
+    pub id: String,
+    pub label: String,
+    pub gain_pct: f32,
+    pub muted: bool,
+    pub vod_track: bool,
+}
+
+/// Request payload for `POST /api/remote/go-live`.
+/// SAFETY: `confirm_hold` MUST be `true` (sent only after 2-second hold gesture).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RemoteGoLiveRequest {
+    #[serde(default)]
+    pub scene: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub confirm_hold: bool,
+}
+
+impl RemoteGoLiveRequest {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.confirm_hold {
+            return Err("confirm_hold must be true (hold Go Live button for 2 seconds)");
+        }
+        Ok(())
+    }
+}
+
+/// Readiness checklist returned by `GET /api/remote/preflight`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RemotePreflightResponse {
+    pub ready: bool,
+    pub ffmpeg_ok: bool,
+    pub mic_signal_ok: bool,
+    pub active_scene_id: String,
+    pub active_category: String,
+    pub stream_title: String,
+    pub configured_platforms: Vec<String>,
+    pub sleep_mode_active: bool,
+    pub is_live: bool,
+}
+
+impl From<&RemoteSnapshot> for RemotePreflightResponse {
+    fn from(s: &RemoteSnapshot) -> Self {
+        let ready = s.ffmpeg_ok && !s.configured_platforms.is_empty();
+        Self {
+            ready,
+            ffmpeg_ok: s.ffmpeg_ok,
+            mic_signal_ok: s.mic_signal_ok,
+            active_scene_id: s.active_scene_id.clone(),
+            active_category: s.active_category.clone(),
+            stream_title: s.stream_title.clone(),
+            configured_platforms: s.configured_platforms.clone(),
+            sleep_mode_active: s.sleep_mode_active,
+            is_live: s.is_live,
+        }
+    }
 }
 
 /// Bridge payload for `POST /bridge/heartrate` (Pulsoid / HypeRate / custom watch webhook).
@@ -273,6 +343,23 @@ pub struct RemoteSnapshot {
     pub text_widgets: Vec<RemoteTextWidgetItem>,
     pub recent_chat: Vec<RemoteChatEntry>,
     pub last_notice: Option<String>,
+    // v1.5 Streak, Pre-Flight, Audio Strips, Replay & Mini-Games
+    #[serde(default)]
+    pub streak: StreakApiPayload,
+    #[serde(default)]
+    pub ffmpeg_ok: bool,
+    #[serde(default)]
+    pub mic_signal_ok: bool,
+    #[serde(default)]
+    pub configured_platforms: Vec<String>,
+    #[serde(default)]
+    pub sleep_mode_active: bool,
+    #[serde(default)]
+    pub active_minigame: String,
+    #[serde(default)]
+    pub replay_active: bool,
+    #[serde(default)]
+    pub audio_strips: Vec<RemoteAudioStrip>,
 }
 
 /// Strictly sanitized Moderator Producer state snapshot.
@@ -348,6 +435,9 @@ struct AppState {
     irl_seq: Arc<std::sync::atomic::AtomicU64>,
     guest_frame: Arc<std::sync::Mutex<Option<BrowserIrlFrame>>>,
     guest_seq: Arc<std::sync::atomic::AtomicU64>,
+    mcp_enabled: Arc<AtomicBool>,
+    mcp_require_pin: Arc<AtomicBool>,
+    mcp_tx: mpsc::UnboundedSender<McpToolBridgeRequest>,
 }
 
 /// Generates a 6-character uppercase alphanumeric session PIN for local Wi-Fi pairing.
@@ -394,21 +484,38 @@ pub fn detect_local_ipv4() -> Option<String> {
     }
 }
 
-/// Running Mobile Remote server handle. Shuts down gracefully on drop or `shutdown()`.
+/// Running Mobile Remote + Local MCP server handle. Shuts down gracefully on drop or `shutdown()`.
 pub struct RemoteServerHandle {
     pub port: u16,
     pub pin: String,
+    pub lan_bound: bool,
     pub guest_token: Arc<RwLock<String>>,
     pub lan_ip: String,
     pub snapshot: Arc<RwLock<RemoteSnapshot>>,
     pub producer: Arc<RwLock<ProducerConfig>>,
     pub browser_irl_frame: Arc<std::sync::Mutex<Option<BrowserIrlFrame>>>,
     pub guest_cam_frame: Arc<std::sync::Mutex<Option<BrowserIrlFrame>>>,
+    pub mcp_enabled: Arc<AtomicBool>,
+    pub mcp_require_pin: Arc<AtomicBool>,
+    mcp_rx: Option<mpsc::UnboundedReceiver<McpToolBridgeRequest>>,
     clients: Arc<AtomicUsize>,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
 impl RemoteServerHandle {
+    pub fn mcp_url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    pub fn set_mcp_settings(&self, enabled: bool, require_pin: bool) {
+        self.mcp_enabled.store(enabled, Ordering::SeqCst);
+        self.mcp_require_pin.store(require_pin, Ordering::SeqCst);
+    }
+
+    pub fn take_mcp_receiver(&mut self) -> Option<mpsc::UnboundedReceiver<McpToolBridgeRequest>> {
+        self.mcp_rx.take()
+    }
+
     pub fn url(&self) -> String {
         format!("http://{}:{}/?token={}", self.lan_ip, self.port, self.pin)
     }
@@ -473,9 +580,32 @@ impl Drop for RemoteServerHandle {
     }
 }
 
-/// Starts the local Wi-Fi Mobile Remote server on `0.0.0.0:{port}`.
+/// Starts the local Wi-Fi Mobile Remote + `/mcp` server on `0.0.0.0:{port}`.
 pub async fn start_remote_server(
     port: u16,
+    bus: EventBus,
+    initial_snapshot: RemoteSnapshot,
+) -> anyhow::Result<RemoteServerHandle> {
+    start_server_internal(port, true, true, false, bus, initial_snapshot).await
+}
+
+/// Starts the server on either `0.0.0.0:{port}` (Mobile Remote + MCP) or strictly `127.0.0.1:{port}` (MCP-only).
+pub async fn start_server_with_options(
+    port: u16,
+    bind_lan: bool,
+    mcp_enabled: bool,
+    mcp_require_pin: bool,
+    bus: EventBus,
+    initial_snapshot: RemoteSnapshot,
+) -> anyhow::Result<RemoteServerHandle> {
+    start_server_internal(port, bind_lan, mcp_enabled, mcp_require_pin, bus, initial_snapshot).await
+}
+
+async fn start_server_internal(
+    port: u16,
+    bind_lan: bool,
+    mcp_enabled_init: bool,
+    mcp_require_pin_init: bool,
     bus: EventBus,
     initial_snapshot: RemoteSnapshot,
 ) -> anyhow::Result<RemoteServerHandle> {
@@ -489,6 +619,9 @@ pub async fn start_remote_server(
     let irl_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let guest_frame = Arc::new(std::sync::Mutex::new(None));
     let guest_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mcp_enabled = Arc::new(AtomicBool::new(mcp_enabled_init));
+    let mcp_require_pin = Arc::new(AtomicBool::new(mcp_require_pin_init));
+    let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
 
     let state = AppState {
         token: pin.clone(),
@@ -501,6 +634,9 @@ pub async fn start_remote_server(
         irl_seq,
         guest_frame: guest_frame.clone(),
         guest_seq,
+        mcp_enabled: mcp_enabled.clone(),
+        mcp_require_pin: mcp_require_pin.clone(),
+        mcp_tx,
     };
 
     let router = Router::new()
@@ -513,6 +649,14 @@ pub async fn start_remote_server(
         .route("/ws/irl-cam", get(ws_irl_cam_handler))
         .route("/ws/guest", get(ws_guest_cam_handler))
         .route("/ws/mod", get(ws_mod_handler))
+        // Native StreamOx MCP JSON-RPC 2.0 endpoint (localhost / optional Bearer PIN)
+        .route("/mcp", post(mcp_jsonrpc_handler).options(bridge_preflight))
+        // v1.5 Streak & Safe Remote Go Live REST API (Owner-PIN protected)
+        .route("/api/streak", get(api_get_streak).options(bridge_preflight))
+        .route("/api/remote/preflight", get(api_remote_preflight).options(bridge_preflight))
+        .route("/api/remote/go-live", post(api_remote_go_live).options(bridge_preflight))
+        .route("/api/remote/stop-live", post(api_remote_stop_live).options(bridge_preflight))
+        .route("/api/{*rest}", options(bridge_preflight))
         // Local Chrome / Edge Extension & Sensor Bridge (`/bridge/*`, PIN-authenticated + CORS)
         .route("/bridge/ping", get(bridge_ping).options(bridge_preflight))
         .route("/bridge/emote-sync", post(bridge_emote_sync).options(bridge_preflight))
@@ -524,33 +668,203 @@ pub async fn start_remote_server(
         .route("/bridge/{*rest}", options(bridge_preflight))
         .with_state(state);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = if bind_lan {
+        SocketAddr::from(([0, 0, 0, 0], port))
+    } else {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let (tx, rx) = oneshot::channel::<()>();
 
-    bus.log(format!("Mobile Remote listening on http://{lan_ip}:{port} (PIN {pin})"));
+    if bind_lan {
+        bus.log(format!("Mobile Remote + MCP listening on http://{lan_ip}:{port} (PIN {pin}, MCP http://127.0.0.1:{port}/mcp)"));
+    } else {
+        bus.log(format!("StreamOx MCP Server listening on http://127.0.0.1:{port}/mcp"));
+    }
 
     tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+        let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+        let server = axum::serve(listener, svc).with_graceful_shutdown(async {
             let _ = rx.await;
         });
         if let Err(e) = server.await {
-            bus.log(format!("Mobile Remote error: {e}"));
+            bus.log(format!("Remote/MCP server error: {e}"));
         }
     });
 
     Ok(RemoteServerHandle {
         port,
         pin,
+        lan_bound: bind_lan,
         guest_token,
         lan_ip,
         snapshot,
         producer,
         browser_irl_frame: irl_frame,
         guest_cam_frame: guest_frame,
+        mcp_enabled,
+        mcp_require_pin,
+        mcp_rx: Some(mcp_rx),
         clients,
         shutdown_tx: Some(tx),
     })
+}
+
+async fn mcp_jsonrpc_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuthQuery>,
+    Json(req): Json<JsonRpcRequest>,
+) -> Response {
+    if !state.mcp_enabled.load(Ordering::SeqCst) {
+        return bridge_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req.id.unwrap_or(serde_json::Value::Null),
+                "error": { "code": -32001, "message": "StreamOx MCP server is disabled in Settings -> AI & MCP." }
+            }),
+        );
+    }
+
+    // Security: strictly require loopback peer OR valid PIN/Bearer token
+    let bearer_tok = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")));
+    let hdr_tok = headers
+        .get("x-streamox-token")
+        .and_then(|v| v.to_str().ok());
+    let provided = bearer_tok.or(hdr_tok).or(q.token.as_deref());
+    let require_pin = state.mcp_require_pin.load(Ordering::SeqCst);
+
+    if (!peer.ip().is_loopback() || require_pin) && !validate_token(&state.token, provided) {
+        return bridge_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req.id.unwrap_or(serde_json::Value::Null),
+                "error": { "code": -32002, "message": "Unauthorized MCP request (provide Bearer PIN or connect from localhost)." }
+            }),
+        );
+    }
+
+    let id = req.id.clone().unwrap_or(serde_json::Value::Null);
+    match req.method.as_str() {
+        "initialize" => (
+            StatusCode::OK,
+            cors_headers(),
+            Json(JsonRpcResponse::ok(
+                id,
+                serde_json::json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "resources": { "subscribe": false, "listChanged": false }
+                    },
+                    "serverInfo": {
+                        "name": MCP_SERVER_NAME,
+                        "version": MCP_SERVER_VERSION
+                    }
+                }),
+            )),
+        )
+            .into_response(),
+        "notifications/initialized" | "notifications/cancelled" => {
+            (StatusCode::NO_CONTENT, cors_headers()).into_response()
+        }
+        "ping" => (
+            StatusCode::OK,
+            cors_headers(),
+            Json(JsonRpcResponse::ok(id, serde_json::json!({}))),
+        )
+            .into_response(),
+        "tools/list" => (
+            StatusCode::OK,
+            cors_headers(),
+            Json(JsonRpcResponse::ok(
+                id,
+                serde_json::json!({ "tools": mcp_tools_list() }),
+            )),
+        )
+            .into_response(),
+        "resources/list" => (
+            StatusCode::OK,
+            cors_headers(),
+            Json(JsonRpcResponse::ok(
+                id,
+                serde_json::json!({ "resources": mcp_resources_list() }),
+            )),
+        )
+            .into_response(),
+        "tools/call" | "resources/read" => {
+            let (tool_name, args) = if req.method == "resources/read" {
+                ("streamox_get_state".to_string(), serde_json::json!({}))
+            } else {
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let a = req
+                    .params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                (name, a)
+            };
+
+            if tool_name == "start_stream" || tool_name == "streamox_start_stream" {
+                let resp = handle_mcp_request(&req, |_, _| Err("forbidden".into()))
+                    .unwrap_or_else(|| JsonRpcResponse::err(id, -32600, "blocked"));
+                return (StatusCode::OK, cors_headers(), Json(resp)).into_response();
+            }
+
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if state
+                .mcp_tx
+                .send(McpToolBridgeRequest {
+                    tool_name,
+                    arguments: args,
+                    reply_tx,
+                })
+                .is_err()
+            {
+                return (
+                    StatusCode::OK,
+                    cors_headers(),
+                    Json(JsonRpcResponse::err(
+                        id,
+                        -32003,
+                        "StreamOx UI bridge is not attached",
+                    )),
+                )
+                    .into_response();
+            }
+
+            let exec_res = match tokio::time::timeout(std::time::Duration::from_secs(6), reply_rx).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) => Err("StreamOx UI closed before answering".into()),
+                Err(_) => Err("Timed out waiting for StreamOx UI response".into()),
+            };
+
+            let resp = handle_mcp_request(&req, |_, _| {
+                exec_res.map(|mut v| {
+                    sanitize_mcp_value(&mut v);
+                    v
+                })
+            })
+            .unwrap_or_else(|| JsonRpcResponse::ok(id, serde_json::json!({})));
+            (StatusCode::OK, cors_headers(), Json(resp)).into_response()
+        }
+        _ => {
+            let resp = handle_mcp_request(&req, |_, _| Err("unsupported".into()))
+                .unwrap_or_else(|| JsonRpcResponse::ok(id, serde_json::json!({})));
+            (StatusCode::OK, cors_headers(), Json(resp)).into_response()
+        }
+    }
 }
 
 async fn serve_guest_cam(State(st): State<AppState>, Query(q): Query<AuthQuery>) -> Response {
@@ -675,7 +989,7 @@ fn cors_headers() -> HeaderMap {
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("content-type, x-streamox-token"),
+        HeaderValue::from_static("content-type, x-streamox-token, authorization"),
     );
     h
 }
@@ -693,6 +1007,98 @@ fn check_bridge_auth(state: &AppState, headers: &HeaderMap, q: &AuthQuery) -> bo
 
 async fn bridge_preflight(_method: Method) -> impl IntoResponse {
     (StatusCode::NO_CONTENT, cors_headers())
+}
+
+fn check_owner_api_auth(state: &AppState, headers: &HeaderMap, q: &AuthQuery) -> bool {
+    let bearer_tok = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")));
+    let hdr_tok = headers
+        .get("x-streamox-token")
+        .and_then(|v| v.to_str().ok());
+    validate_token(&state.token, bearer_tok.or(hdr_tok).or(q.token.as_deref()))
+}
+
+async fn api_get_streak(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuthQuery>,
+) -> Response {
+    if !check_owner_api_auth(&state, &headers, &q) {
+        return bridge_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "owner PIN required"}),
+        );
+    }
+    let snap = state.snapshot.read().ok().map(|g| g.clone()).unwrap_or_default();
+    bridge_response(StatusCode::OK, serde_json::json!(snap.streak))
+}
+
+async fn api_remote_preflight(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuthQuery>,
+) -> Response {
+    if !check_owner_api_auth(&state, &headers, &q) {
+        return bridge_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "owner PIN required"}),
+        );
+    }
+    let snap = state.snapshot.read().ok().map(|g| g.clone()).unwrap_or_default();
+    let pre = RemotePreflightResponse::from(&snap);
+    bridge_response(StatusCode::OK, serde_json::json!(pre))
+}
+
+async fn api_remote_go_live(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuthQuery>,
+    Json(req): Json<RemoteGoLiveRequest>,
+) -> Response {
+    if !check_owner_api_auth(&state, &headers, &q) {
+        return bridge_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "unauthorized: valid owner PIN required for Go Live"}),
+        );
+    }
+    if let Err(e) = req.validate() {
+        return bridge_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"ok": false, "error": e}),
+        );
+    }
+    state.bus.publish(StreamEvent::RemoteCommand(RemoteCommand::RemoteGoLive {
+        scene: req.scene,
+        category: req.category,
+        title: req.title,
+        confirm_hold: true,
+    }));
+    bridge_response(
+        StatusCode::OK,
+        serde_json::json!({"ok": true, "message": "Remote Go Live dispatched"}),
+    )
+}
+
+async fn api_remote_stop_live(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuthQuery>,
+) -> Response {
+    if !check_owner_api_auth(&state, &headers, &q) {
+        return bridge_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "unauthorized: valid owner PIN required"}),
+        );
+    }
+    state
+        .bus
+        .publish(StreamEvent::RemoteCommand(RemoteCommand::RemoteStopLive));
+    bridge_response(
+        StatusCode::OK,
+        serde_json::json!({"ok": true, "message": "Remote Stop Live dispatched"}),
+    )
 }
 
 async fn bridge_ping(
@@ -1176,5 +1582,39 @@ mod tests {
         assert!(!json.contains("client_id"));
         assert!(json.contains("\"heart_rate_bpm\":112"));
         assert!(json.contains("\"active_category\":\"IRL\""));
+    }
+
+    #[test]
+    fn safe_remote_go_live_auth_and_preflight_validation() {
+        // Go Live strictly rejects requests without confirm_hold == true
+        let bad = RemoteGoLiveRequest {
+            scene: Some("Gaming".into()),
+            category: Some("Counter-Strike 2".into()),
+            title: None,
+            confirm_hold: false,
+        };
+        assert!(bad.validate().is_err());
+
+        let ok = RemoteGoLiveRequest {
+            confirm_hold: true,
+            ..bad
+        };
+        assert!(ok.validate().is_ok());
+
+        // Owner PIN check rejects mod token or empty token
+        assert!(validate_token("A7K9P2", Some("A7K9P2")));
+        assert!(!validate_token("A7K9P2", Some("mod_token_123")));
+        assert!(!validate_token("A7K9P2", None));
+
+        // Preflight readiness requires FFmpeg + at least one configured platform
+        let mut snap = RemoteSnapshot::default();
+        assert!(!RemotePreflightResponse::from(&snap).ready);
+        snap.ffmpeg_ok = true;
+        assert!(!RemotePreflightResponse::from(&snap).ready);
+        snap.configured_platforms = vec!["Twitch".into()];
+        let pre = RemotePreflightResponse::from(&snap);
+        assert!(pre.ready);
+        assert!(pre.ffmpeg_ok);
+        assert_eq!(pre.configured_platforms, vec!["Twitch".to_string()]);
     }
 }

@@ -11,12 +11,13 @@ pub mod marketplace;
 pub mod pet;
 pub mod recap;
 pub mod soundboard;
+pub mod streak;
 
 pub use backend::StreamBackend;
 pub use config::{
     default_audio_channels, default_macros, default_panic_shield_apps, default_profiles,
     default_title_presets, filter_categories, haversine_distance_meters, is_inside_home_zone,
-    is_newer_version, resolve_data_dir_with_exe, resolve_runtime_data_dir, AppConfig,
+    is_newer_version, resolve_data_dir_with_exe, resolve_runtime_data_dir, AiProvider, AppConfig,
     AppThemePreset, AudioChannelConfig, BrandIdentity, CaptureBackend, CategoryGroupTab,
     ChatDockPosition, CustomThemeConfig, EncoderKind, GhostHudAccent, GhostHudCorner,
     GhostHudLayout, HeartRateConfig, HeartRateSource, IngestServer, IrlConfig, LayoutPreset,
@@ -35,3 +36,4 @@ pub use marketplace::{CommunityDesigner, MarketplacePack, MarketplaceRegistry, P
 pub use pet::{PetAction, PetArtStyle, PetSpecies, PetState};
 pub use recap::{format_hms, format_youtube_chapters, StreamRecapSummary, TimelineChapter};
 pub use soundboard::{SoundCategory, SoundClip, SoundboardConfig};
+pub use streak::{StreakApiPayload, StreakState};

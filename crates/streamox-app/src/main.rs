@@ -9,6 +9,7 @@ mod emotes;
 mod icons;
 mod logo;
 mod map_tiles;
+mod mcp_dispatch;
 mod sys_stats;
 mod theme;
 mod ui;
@@ -16,7 +17,7 @@ mod win_hud;
 
 use std::sync::Arc;
 use streamox_core::{AppConfig, EventBus};
-use streamox_engine::FfmpegBackend;
+use streamox_engine::{FfmpegBackend, RealAudioEngine};
 use streamox_overlay::SceneCollection;
 
 fn main() -> anyhow::Result<()> {
@@ -43,7 +44,8 @@ fn main() -> anyhow::Result<()> {
     if portable_mode {
         bus.log(format!("Portable Mode active (portable.txt detected) -> {}", data_dir.display()));
     }
-    let backend = FfmpegBackend::new(bus.clone());
+    let audio_engine = RealAudioEngine::start(&config);
+    let backend = FfmpegBackend::with_audio_engine(bus.clone(), audio_engine.clone());
     let ffmpeg_version = rt.block_on(streamox_engine::check_ffmpeg_available());
     let icon = Arc::new(logo::build_window_icon());
 
@@ -57,7 +59,7 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
 
-    let app = app::StreamOxApp::new(rt, bus, backend, config, config_path, scenes, ffmpeg_version);
+    let app = app::StreamOxApp::new(rt, bus, backend, audio_engine, config, config_path, scenes, ffmpeg_version);
     eframe::run_native(
         "StreamOx",
         native,

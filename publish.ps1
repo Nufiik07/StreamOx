@@ -49,10 +49,10 @@ function Step([string]$Text) {
     Write-Host "==> $Text" -ForegroundColor Cyan
 }
 
-# 0. Validate optional release tag format early
+# 0. Validate optional release tag format early (supports stable v1.5.0 and beta v1.5.0-beta.1)
 if (-not [string]::IsNullOrWhiteSpace($Release)) {
-    if ($Release -notmatch '^v\d+\.\d+\.\d+$') {
-        Fail "Invalid -Release tag '$Release'. Expected semantic version like 'v1.3.0'."
+    if ($Release -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+        Fail "Invalid -Release tag '$Release'. Expected semantic version like 'v1.5.0-beta.1' or 'v1.5.0'."
     }
 }
 
@@ -110,7 +110,7 @@ if (-not $stagedFiles) {
     }
 }
 
-$forbiddenFilePattern = '(^|/)(config\.toml|scene\.json|scenes_.*\.json|bot\.toml|soundboard\.toml|points\.json|pet_state\.toml|producer\.toml|alerts\.json|portable\.txt|\.env)$|^(target|clips|recordings|packs)/'
+$forbiddenFilePattern = '(^|/)(config\.toml|scene\.json|scenes_.*\.json|bot\.toml|soundboard\.toml|points\.json|pet_state\.toml|streak\.toml|producer\.toml|alerts\.json|portable\.txt|\.env)$|^(target|clips|recordings|packs)/'
 foreach ($f in $stagedFiles) {
     if ($f -match $forbiddenFilePattern) {
         & git reset | Out-Null
@@ -200,7 +200,7 @@ if (-not [string]::IsNullOrWhiteSpace($Release)) {
         Fail "git push origin $Release failed."
     }
     Write-Host ""
-    Write-Host "[DONE] Published $Release! GitHub Actions is now building StreamOx-Windows-x64.zip." -ForegroundColor Green
+    Write-Host "[DONE] Published $Release! GitHub Actions is now building StreamOx-$Release-windows-x64.zip & StreamOx-Mobile APK." -ForegroundColor Green
 } else {
     Write-Host ""
     Write-Host "[DONE] Pushed commit $commitHash to origin/main." -ForegroundColor Green

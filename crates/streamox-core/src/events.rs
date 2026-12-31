@@ -215,6 +215,34 @@ pub enum RemoteCommand {
         action: String,
         url: Option<String>,
     },
+    /// v1.5 On-Stream Instant Replay trigger (`0.5x` / `0.75x` / `1.0x`).
+    TriggerInstantReplay {
+        speed: Option<f32>,
+    },
+    /// v1.5 Cross-Platform Chat Mini-Game controls (`"race"`, `"trivia"`, `"boss"`).
+    StartMiniGame {
+        kind: String,
+    },
+    StopMiniGame,
+    /// v1.5 Safe Remote Go Live (owner-PIN authenticated + `confirm_hold: true` guard).
+    RemoteGoLive {
+        scene: Option<String>,
+        category: Option<String>,
+        title: Option<String>,
+        confirm_hold: bool,
+    },
+    RemoteStopLive,
+    ToggleSleepMode,
+    SetStripGain {
+        strip_id: String,
+        gain_pct: f32,
+    },
+    ToggleStripMute {
+        strip_id: String,
+    },
+    ToggleStripVod {
+        strip_id: String,
+    },
 }
 
 /// Incoming event from the local Chrome / Edge Extension bridge (`/bridge/*`).

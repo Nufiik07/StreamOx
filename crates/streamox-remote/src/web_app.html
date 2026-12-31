@@ -85,14 +85,19 @@
       <div class="grid" id="soundGrid"></div>
     </div>
     <div class="card">
-      <div class="card-title">Studio Controls</div>
+      <div class="card-title">Studio Controls · <span id="streakPill" style="color:#F59E0B">Streak: 0d</span></div>
       <div class="grid">
-        <button id="btnStream" class="btn primary" onclick="confirmStream()">Start Stream</button>
+        <button id="btnStream" class="btn primary" style="grid-column:span 2;position:relative;overflow:hidden" onpointerdown="startHoldLive()" onpointerup="cancelHoldLive()" onpointerleave="cancelHoldLive()">Hold 2s to Go Live</button>
         <button id="btnRec" class="btn" onclick="sendCmd({cmd:'toggle_record'})">Record (Rec)</button>
+        <button class="btn" onclick="sendCmd({cmd:'trigger_instant_replay',speed:0.5})">Instant Replay (0.5x)</button>
         <button id="btnMute" class="btn" onclick="sendCmd({cmd:'toggle_mute'})">Mute Mic</button>
         <button id="btnBrb" class="btn" onclick="sendCmd({cmd:'toggle_brb'})">BRB Overlay</button>
         <button class="btn" onclick="sendCmd({cmd:'save_clip'})">Save Clip (9:16)</button>
         <button class="btn" onclick="sendCmd({cmd:'skip_tts'})">Skip TTS</button>
+        <button class="btn" onclick="sendCmd({cmd:'start_mini_game',kind:'race'})">Start Chat Race</button>
+        <button class="btn" onclick="sendCmd({cmd:'start_mini_game',kind:'trivia'})">Start Trivia</button>
+        <button class="btn" onclick="sendCmd({cmd:'start_mini_game',kind:'boss'})">Start Boss Fight</button>
+        <button class="btn" onclick="sendCmd({cmd:'stop_mini_game'})">Stop Mini-Game</button>
         <button class="btn" onclick="sendCmd({cmd:'add_marker'})">Stream Marker</button>
         <button id="btnPriv" class="btn" onclick="sendCmd({cmd:'toggle_privacy_masks'})">Privacy Blur</button>
         <button class="btn" onclick="sendCmd({cmd:'clear_drawings'})">Clear Drawings</button>
@@ -253,13 +258,37 @@ function sendChat(){ const i=document.getElementById('chatInput'); const t=i.val
 function closeModal(){ document.getElementById('modalBg').classList.add('hidden'); }
 function openModal(html){ document.getElementById('modalBody').innerHTML=html; document.getElementById('modalBg').classList.remove('hidden'); }
 
-function confirmStream(){
+let holdTimer = null, holdStart = 0;
+function startHoldLive(){
   if(!snap) return;
+  cancelHoldLive();
+  holdStart = Date.now();
+  const bs = document.getElementById('btnStream');
   const live = snap.is_live;
-  openModal(`<h3 style="margin:0 0 8px">${live?'Stop Stream?':'Start Stream?'}</h3>
-    <p style="color:var(--muted);font-size:13px;margin:0 0 14px">${live?'This will end your live broadcast on Twitch.':'Confirm starting broadcast from your PC.'}</p>
-    <div class="grid"><button class="btn" onclick="closeModal()">Cancel</button>
-    <button class="btn ${live?'danger':'primary'}" onclick="sendCmd({cmd:'${live?'stop_stream':'start_stream'}'});closeModal()">${live?'Stop':'Go Live'}</button></div>`);
+  bs.textContent = live ? 'Holding... (End Stream)' : 'Holding 2s... (Go Live)';
+  holdTimer = setTimeout(async () => {
+    holdTimer = null;
+    try {
+      if(live){
+        await fetch(`/api/remote/stop-live?token=${encodeURIComponent(token)}`, {method:'POST'});
+        showToast('Stop Live sent!');
+      } else {
+        await fetch(`/api/remote/go-live?token=${encodeURIComponent(token)}`, {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({confirm_hold: true})
+        });
+        showToast('Safe Go Live dispatched!');
+      }
+    } catch(e){ showToast('Go Live request failed'); }
+  }, 2000);
+}
+function cancelHoldLive(){
+  if(holdTimer){ clearTimeout(holdTimer); holdTimer = null; }
+  const bs = document.getElementById('btnStream');
+  if(bs && snap){
+    bs.textContent = snap.is_live ? 'Hold 2s to End Stream' : 'Hold 2s to Go Live';
+  }
 }
 
 function openMod(idx){
@@ -289,8 +318,14 @@ function render(){
   document.getElementById('sDrop').textContent = `${snap.dropped_frames||0} dropped`;
 
   const bs = document.getElementById('btnStream');
-  bs.textContent = snap.is_live ? 'Stop Stream' : 'Start Stream';
+  if(!holdTimer){
+    bs.textContent = snap.is_live ? 'Hold 2s to End Stream' : 'Hold 2s to Go Live';
+  }
   bs.className = 'btn ' + (snap.is_live ? 'danger' : 'primary');
+  const sp = document.getElementById('streakPill');
+  if(sp && snap.streak){
+    sp.textContent = `No Day Off: ${snap.streak.current_streak_days}d (${Math.round(snap.streak.minutes_streamed_today||0)}/${snap.streak.daily_goal_minutes||30}m)`;
+  }
   const br = document.getElementById('btnRec');
   if(br){ br.textContent = snap.is_recording ? 'Stop Rec' : 'Record (Rec)'; br.className = 'btn ' + (snap.is_recording ? 'danger' : ''); }
   document.getElementById('btnMute').className = 'btn ' + (snap.mic_muted ? 'danger' : '');

@@ -42,6 +42,7 @@ pub enum Icon {
     SleepMoon,
     RecordDot,
     Duplicate,
+    AiSparkle,
 }
 
 /// Paints a crisp vector icon centered inside `rect` with stroke color `color`.
@@ -404,6 +405,23 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let front = Rect::from_min_max(pos2(c.x - r * 0.30, c.y - r * 0.30), pos2(c.x + r * 0.90, c.y + r * 0.90));
             painter.rect_stroke(back, CornerRadius::same(1), thin, StrokeKind::Inside);
             painter.rect_stroke(front, CornerRadius::same(1), thin, StrokeKind::Inside);
+        }
+        Icon::AiSparkle => {
+            let s = r * 0.95;
+            let m = s * 0.28;
+            let pts = vec![
+                pos2(c.x, c.y - s),
+                pos2(c.x + m, c.y - m),
+                pos2(c.x + s, c.y),
+                pos2(c.x + m, c.y + m),
+                pos2(c.x, c.y + s),
+                pos2(c.x - m, c.y + m),
+                pos2(c.x - s, c.y),
+                pos2(c.x - m, c.y - m),
+                pos2(c.x, c.y - s),
+            ];
+            painter.add(egui::Shape::line(pts, st));
+            painter.circle_filled(pos2(c.x + s * 0.72, c.y - s * 0.72), 1.4, color);
         }
     }
 }

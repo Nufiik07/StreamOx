@@ -4,15 +4,18 @@
 
 <br /><br />
 
+[![Status: Public Beta](https://img.shields.io/badge/Status-Public%20Beta-F59E0B?style=flat&labelColor=111114)](https://github.com/Nufiik07/streamox/releases)
 [![CI Build](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml/badge.svg)](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/Nufiik07/streamox?style=flat&color=3B82F6)](https://github.com/Nufiik07/streamox/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/Nufiik07/streamox?include_prereleases&style=flat&color=3B82F6)](https://github.com/Nufiik07/streamox/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0--only-232329?style=flat&labelColor=111114&color=3B82F6)](LICENSE)
 [![Rust 100% Native](https://img.shields.io/badge/Rust-100%25%20Native%20egui-111114?style=flat&color=10B981)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/Platforms-Twitch%20%7C%20Kick%20%7C%20YouTube-111114?style=flat&color=232329)](#multi-platform-broadcast--unified-chat)
 
 **An ultra-lightweight, open-source, 100% native Rust streaming studio replacing OBS + StreamElements + paid IRL relays — with zero Electron, zero CEF, and zero browser-source bloat.**
 
-[Download Release](https://github.com/Nufiik07/streamox/releases/latest) · [Features](#feature-highlights) · [OBS 1-Click Migration](#1-click-migration-from-obs-studio) · [Architecture](#workspace-architecture) · [Build from Source](#build-from-source)
+> **Public Beta (`v1.5.0-beta.1`):** StreamOx Desktop (Windows) & StreamOx Mobile (Flutter Android/iOS) are in active public beta. Feedback, bug reports, and ideas are very welcome on [GitHub Issues](https://github.com/Nufiik07/streamox/issues)!
+
+[Download Beta Release](https://github.com/Nufiik07/streamox/releases) · [Features](#feature-highlights) · [StreamOx Mobile](mobile/README.md) · [OBS 1-Click Migration](#1-click-migration-from-obs-studio) · [Architecture](#workspace-architecture) · [Build from Source](#build-from-source)
 
 </div>
 
@@ -24,7 +27,7 @@ Traditional streaming setups force creators to juggle **OBS Studio + Chromium Br
 
 **StreamOx** compiles into a single native Rust binary with GPU-accelerated `egui`/`eframe` rendering, direct FFmpeg hardware encoding (`NVENC` / `AMF` / `QSV` / `x264`), and every creator tool built right in — while starting cleanly on a **blank canvas** so you only enable what you actually use.
 
-| Capability | **StreamOx v1.3** | OBS Studio + StreamElements + LiveU / IRLToolkit |
+| Capability | **StreamOx v1.5 Beta** | OBS Studio + StreamElements + LiveU / IRLToolkit |
 |---|---|---|
 | **Chromium / CEF Overhead** | **0 MB** (100% native Rust UI & overlays) | 400 MB – 2.5 GB across browser docks & overlays |
 | **Idle Studio RAM Footprint** | **~35–70 MB** (drops further in `F12` Sleep Mode) | 500 MB – 1.8 GB+ |

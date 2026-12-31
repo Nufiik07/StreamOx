@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 streamox-core = { workspace = true }
 streamox-producer = { workspace = true }
+streamox-mcp = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }

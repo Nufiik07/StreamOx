@@ -20,8 +20,8 @@ pub use renderer::{
     parse_donation_amount_eur, render_clean_surface_with_state, render_draw_layer,
     render_overlay_canvas, DrawEditorState, OverlayChatMessage, OverlayEditorState,
     StageAlertPreview, StageGiveawayPreview, StageHeartRateState, StageIrlMapState,
-    StageIrlPreview, StagePetPreview, StagePollOption, StagePollPreview, StageTransitionStyle,
-    StageVisualState,
+    StageIrlPreview, StageMiniGamePreview, StagePetPreview, StagePollOption, StagePollPreview,
+    StageRaceRacer, StageReplayPreview, StageTransitionStyle, StageVisualState,
 };
 pub use scene::{
     days_since_date_str, ease_out_cubic, ensure_readable_on_dark, evaluate_layer_animation,
@@ -30,6 +30,6 @@ pub use scene::{
     IdleAnim, LayerAnimation, LayerBlendMode, LayerStyle, OverlayPetSpecies, OverlayPetStyle,
     OverlayScene, OverlayTheme, OverlayWidget, PetAccessory, PrivacyMaskMode, PrivacyPreset,
     SceneCollection, SceneSourceBinding, SourceFilter, SourceFilterKind, StatusBadgeMode,
-    WebcamShape, WidgetKind, DEFAULT_DRAW_FADE_SECS,
+    WebcamLut, WebcamShape, WidgetKind, DEFAULT_DRAW_FADE_SECS,
 };
 pub use soxpack::{export_soxpack, import_soxpack, ExportSummary, ImportMode, ImportSummary};

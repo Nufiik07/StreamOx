@@ -4,6 +4,12 @@
 //! Native Twitch Chat Bot (commands, timers, variables) & Live Giveaways engine.
 //! Persisted cleanly in `bot.toml`.
 
+pub mod minigames;
+pub use minigames::{
+    BossFightState, ChatRaceState, LiveTriviaState, MiniGameKind, MiniGameManager,
+    MiniGameStepOutcome, RaceEntrant, TriviaPack, TriviaQuestion,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

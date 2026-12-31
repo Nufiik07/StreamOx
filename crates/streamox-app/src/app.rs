@@ -7,7 +7,8 @@ use streamox_alerts::{
     EventSubHandle, WebhookServerHandle,
 };
 use streamox_bot::{
-    BotConfig, BotContext, BotEngine, GiveawayManager, LivePoll, PointsCommandResult, PointsStore,
+    BotConfig, BotContext, BotEngine, GiveawayManager, LivePoll, MiniGameKind, MiniGameManager,
+    PointsCommandResult, PointsStore,
 };
 use streamox_core::{
     is_inside_home_zone, is_newer_version, resolve_runtime_data_dir, AlertKind, AppConfig,
@@ -15,16 +16,18 @@ use streamox_core::{
     EventBus, GhostHudCorner, LayoutPreset, MacroStep, MarketplacePack, MarketplaceRegistry,
     ModAction, PackCategory, PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget,
     PetAction, PetState, RemoteCommand, SceneTransitionKind, SidebarPosition, SoundCategory,
-    SoundClip, SoundboardConfig, StreamBackend, StreamEvent, StreamRecapSummary, StreamState,
-    StreamStats, TimelineChapter, TwitchConnectionState, WorkspaceLayoutConfig, WorkspaceMode,
+    SoundClip, SoundboardConfig, StreakState, StreamBackend, StreamEvent, StreamRecapSummary,
+    StreamState, StreamStats, TimelineChapter, TwitchConnectionState, WorkspaceLayoutConfig,
+    WorkspaceMode,
 };
 use streamox_emotes::EmoteProviderFlags;
 use streamox_engine::{
-    get_foreground_exe, list_dshow_video_devices, list_visible_windows, list_windows_tts_voices,
-    matches_process_list, process_webcam_frame, run_auto_optimize, FfmpegBackend, HypeConfig,
-    HypeDetector, LocalRecorder, OptimizeReport, PreviewCapture, PreviewTarget, ReplayBuffer,
-    TtsEngine, TtsRequest, VideoDecodeSpec, VideoSourcePlayer, WebcamCapture, WebcamEffectParams,
-    WindowInfo,
+    get_foreground_exe, list_dshow_video_devices, list_visible_windows, list_wasapi_input_devices,
+    list_wasapi_output_devices, list_windows_tts_voices, matches_process_list,
+    process_webcam_frame, run_auto_optimize, FfmpegBackend, HypeConfig, HypeDetector,
+    LocalRecorder, OptimizeReport, PreviewCapture, PreviewFrame, PreviewTarget, RealAudioEngine,
+    ReplayBuffer, TtsEngine, TtsRequest, VideoDecodeSpec, VideoSourcePlayer, WebcamCapture,
+    WebcamEffectParams, WebcamLutPreset, WindowInfo,
 };
 use streamox_irl::{
     detect_network_ips, format_privacy_location, DisconnectProtector, IrlSignalState,
@@ -33,19 +36,20 @@ use streamox_irl::{
 use streamox_kick::{spawn_kick_client, KickClientConfig, KickClientHandle};
 use streamox_overlay::{
     export_soxpack, import_obs_scene_file, import_soxpack, merge_obs_import_into,
-    parse_donation_amount_eur, parse_hex_color, DrawEditorState, DrawLayer, ImportMode,
-    OverlayChatMessage, OverlayEditorState, OverlayMediaCache, SceneCollection,
+    parse_donation_amount_eur, parse_hex_color, CounterMode, DrawEditorState, DrawLayer,
+    ImportMode, OverlayChatMessage, OverlayEditorState, OverlayMediaCache, SceneCollection,
     SceneSourceBinding, StageAlertPreview, StageGiveawayPreview, StageHeartRateState,
-    StageIrlMapState, StageIrlPreview, StagePetPreview, StagePollOption, StagePollPreview,
-    StageTransitionStyle, StageVisualState, WidgetKind, DEFAULT_DRAW_FADE_SECS,
+    StageIrlMapState, StageIrlPreview, StageMiniGamePreview, StagePetPreview, StagePollOption,
+    StagePollPreview, StageRaceRacer, StageReplayPreview, StageTransitionStyle, StageVisualState,
+    WebcamLut, WidgetKind, DEFAULT_DRAW_FADE_SECS,
 };
 use streamox_producer::{
     parse_sox_chat_command, CloudflareTunnelHandle, GithubGistSyncPlugin, LocalFilePatchPlugin,
     ModPatch, ProducerConfig, ProducerSyncPlugin, SoxChatCommand,
 };
 use streamox_remote::{
-    start_remote_server, RemoteChatEntry, RemoteMacroItem, RemoteSceneItem, RemoteServerHandle,
-    RemoteSnapshot, RemoteSoundItem, RemoteTextWidgetItem,
+    start_server_with_options, RemoteAudioStrip, RemoteChatEntry, RemoteMacroItem, RemoteSceneItem,
+    RemoteServerHandle, RemoteSnapshot, RemoteSoundItem, RemoteTextWidgetItem,
 };
 use streamox_twitch::{
     moderate_chat, parse_tags, search_categories, spawn_twitch_client, update_channel_info,
@@ -134,6 +138,7 @@ pub enum SettingsTab {
     GhostHud,
     IrlMode,
     Moderators,
+    AiMcp,
     Workspace,
 }
 
@@ -149,10 +154,11 @@ impl SettingsTab {
             SettingsTab::GhostHud => "Ghost HUD",
             SettingsTab::IrlMode => "IRL & Sensors",
             SettingsTab::Moderators => "Moderators & Producer",
+            SettingsTab::AiMcp => "AI & MCP",
             SettingsTab::Workspace => "Workspace & General",
         }
     }
-    pub fn all() -> [SettingsTab; 10] {
+    pub fn all() -> [SettingsTab; 11] {
         [
             SettingsTab::Account,
             SettingsTab::Video,
@@ -163,6 +169,7 @@ impl SettingsTab {
             SettingsTab::GhostHud,
             SettingsTab::IrlMode,
             SettingsTab::Moderators,
+            SettingsTab::AiMcp,
             SettingsTab::Workspace,
         ]
     }
@@ -188,6 +195,16 @@ pub struct ActivityItem {
     pub headline: String,
     pub detail: String,
     pub timestamp: String,
+}
+
+#[derive(Clone)]
+pub struct InstantReplayPlayback {
+    pub frames: Vec<PreviewFrame>,
+    pub speed: f32,
+    pub elapsed_secs: f32,
+    pub total_duration_secs: f32,
+    pub texture: Option<egui::TextureHandle>,
+    pub last_idx: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -420,13 +437,34 @@ pub struct StreamOxApp {
 
     pub ffmpeg_version: Option<String>,
     pub audio_devices: Arc<Mutex<Vec<String>>>,
+    pub output_audio_devices: Arc<Mutex<Vec<String>>>,
+
+    // v1.4 Real WASAPI Audio Engine, Native MCP Bridge & AI Director (`Ctrl+K`)
+    pub audio_engine: RealAudioEngine,
+    pub mcp_rx: Option<tokio::sync::mpsc::UnboundedReceiver<streamox_mcp::McpToolBridgeRequest>>,
+    pub ai_director: crate::ui::ai_director::AiDirectorState,
+    pub ai_undo_stack: Vec<crate::mcp_dispatch::AiUndoSnapshot>,
+    pub ai_action_log: VecDeque<crate::mcp_dispatch::AiActionEntry>,
+    pub show_ai_key: bool,
+
+    // v1.5 Instant Replay Overlay, No Day Off Streak & Cross-Platform Chat Mini-Games
+    pub streak: StreakState,
+    pub streak_path: PathBuf,
+    pub streak_last_tick: Instant,
+    pub minigames: MiniGameManager,
+    pub trivia_path: PathBuf,
+    pub replay_ring: VecDeque<PreviewFrame>,
+    pub last_replay_ring_sample: Instant,
+    pub replay_playback: Option<InstantReplayPlayback>,
 }
 
 impl StreamOxApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         rt: Arc<tokio::runtime::Runtime>,
         bus: EventBus,
         backend: FfmpegBackend,
+        audio_engine: RealAudioEngine,
         config: AppConfig,
         config_path: PathBuf,
         scenes: SceneCollection,
@@ -449,10 +487,15 @@ impl StreamOxApp {
         let pet_state = PetState::load_or_default(&pet_state_path);
         let points_path = PathBuf::from("points.json");
         let points_store = PointsStore::load_or_default(&points_path);
-        let recorder = LocalRecorder::new(bus.clone());
+        let recorder = LocalRecorder::with_audio_engine(bus.clone(), audio_engine.clone());
         let irl_endpoints = detect_network_ips();
         let producer_config_path = PathBuf::from("producer.toml");
         let producer_config = ProducerConfig::load_or_default(&producer_config_path);
+        let streak_path = PathBuf::from("streak.toml");
+        let streak = StreakState::load_or_default(&streak_path);
+        let trivia_path = PathBuf::from("trivia.json");
+        let mut minigames = MiniGameManager::default();
+        minigames.load_trivia(&trivia_path);
         let (_, portable_mode) = resolve_runtime_data_dir();
 
         Self {
@@ -643,6 +686,21 @@ impl StreamOxApp {
             stream_info_status: None,
             ffmpeg_version,
             audio_devices: Arc::new(Mutex::new(Vec::new())),
+            output_audio_devices: Arc::new(Mutex::new(Vec::new())),
+            audio_engine,
+            mcp_rx: None,
+            ai_director: crate::ui::ai_director::AiDirectorState::default(),
+            ai_undo_stack: Vec::new(),
+            ai_action_log: VecDeque::with_capacity(12),
+            show_ai_key: false,
+            streak,
+            streak_path,
+            streak_last_tick: Instant::now(),
+            minigames,
+            trivia_path,
+            replay_ring: VecDeque::with_capacity(160),
+            last_replay_ring_sample: Instant::now(),
+            replay_playback: None,
         }
     }
 
@@ -668,7 +726,7 @@ impl StreamOxApp {
             let _g = self.rt.enter();
             self.irl_ingest.start(&self.config.irl, self.bus.clone());
         }
-        if self.config.remote_enabled {
+        if self.config.remote_enabled || self.config.mcp_enabled {
             self.start_remote_server_if_needed();
         }
         if self.alert_studio.eventsub_enabled {
@@ -782,6 +840,7 @@ impl StreamOxApp {
         let vol = (clip.volume * self.soundboard.master_volume).clamp(0.0, 1.0);
         if !clip.path.trim().is_empty() {
             crate::audio::play_alert_sound(&clip.path, vol, self.bus.clone());
+            self.audio_engine.inject_audio_file(&clip.path, vol);
         }
         let who = triggered_by.unwrap_or_else(|| "Soundboard".to_string());
         self.bus.hud_notice(format!("Blerp: {}", clip.name));
@@ -847,6 +906,7 @@ impl StreamOxApp {
             h.shutdown();
         }
         self.save_pet_state();
+        self.save_streak();
         self.kick_state = TwitchConnectionState::Disconnected;
         if !self.config.has_kick_channel() {
             return;
@@ -895,6 +955,7 @@ impl StreamOxApp {
         }
         self.pet_speech = Some((speech.clone(), Instant::now()));
         self.save_pet_state();
+        self.save_streak();
         if leveled {
             self.bus.system(format!("{} reached Level {}!", self.pet_state.name, self.pet_state.level));
             self.bus.hud_notice(format!("{} Lv.{}!", self.pet_state.name, self.pet_state.level));
@@ -1141,6 +1202,78 @@ impl StreamOxApp {
             self.irl_ingest.start(&self.config.irl, self.bus.clone());
         }
         self.save_config_quiet();
+    }
+
+    pub fn save_streak(&self) {
+        if let Err(e) = self.streak.save(&self.streak_path) {
+            self.bus.log(format!("ERROR: could not save streak.toml: {e}"));
+        }
+    }
+
+    /// Triggers an animated on-stream Instant Replay (`ReplayWidget`) from the rolling frame buffer.
+    pub fn trigger_instant_replay(&mut self, speed_override: Option<f32>) {
+        let (speed, dur_secs) = self
+            .scenes
+            .active_scene()
+            .and_then(|sc| {
+                sc.widgets.iter().find_map(|w| match w.kind {
+                    WidgetKind::ReplayWidget { duration_secs, speed, .. } => Some((speed, duration_secs)),
+                    _ => None,
+                })
+            })
+            .unwrap_or((0.5, 12.0));
+        let eff_speed = speed_override.unwrap_or(speed).clamp(0.25, 1.5);
+        let max_frames = ((dur_secs * 10.0).round() as usize).clamp(20, 160);
+        let available = self.replay_ring.len();
+        let start = available.saturating_sub(max_frames);
+        let frames: Vec<PreviewFrame> = self.replay_ring.iter().skip(start).cloned().collect();
+        if frames.is_empty() {
+            self.bus.hud_notice("Instant Replay: enable Live Preview to buffer frames");
+            self.bus.log("Instant Replay: no rolling preview frames buffered yet.");
+            return;
+        }
+        let raw_secs = (frames.len() as f32 / 10.0).max(2.0);
+        let total_duration = (raw_secs / eff_speed).clamp(4.0, 30.0);
+        self.replay_playback = Some(InstantReplayPlayback {
+            frames,
+            speed: eff_speed,
+            elapsed_secs: 0.0,
+            total_duration_secs: total_duration,
+            texture: None,
+            last_idx: usize::MAX,
+        });
+        self.bus.system(format!("Instant Replay triggered ({eff_speed:.2}x, {total_duration:.1}s)"));
+        self.bus.hud_notice(format!("REPLAY {eff_speed:.2}x"));
+    }
+
+    pub fn start_minigame(&mut self, kind: MiniGameKind) {
+        if kind == MiniGameKind::LiveTrivia && !self.trivia_path.exists() {
+            let _ = self.minigames.trivia_pack.save(&self.trivia_path);
+        }
+        if let Some(msg) = self.minigames.start(kind) {
+            self.bus.system(msg.clone());
+            self.bus.hud_notice(format!("Mini-Game: {}", kind.label()));
+            self.bus.publish(StreamEvent::SendChat(msg));
+        }
+    }
+
+    pub fn stop_minigame(&mut self) {
+        self.minigames.stop();
+        self.bus.hud_notice("Mini-Game stopped");
+    }
+
+    fn apply_minigame_outcome(&mut self, out: streamox_bot::MiniGameStepOutcome) {
+        if !out.point_rewards.is_empty() {
+            for (u, pts) in out.point_rewards {
+                let cur = self.points_store.balance(&u);
+                self.points_store.balances.insert(u.to_lowercase(), cur.saturating_add(pts));
+            }
+            self.save_points();
+        }
+        if let Some(msg) = out.announcement {
+            self.bus.system(msg.clone());
+            self.bus.publish(StreamEvent::SendChat(msg));
+        }
     }
 
     pub fn save_points(&self) {
@@ -2037,13 +2170,19 @@ impl StreamOxApp {
     }
 
     pub fn refresh_audio_devices(&self) {
-        let devices = self.audio_devices.clone();
+        let in_devices = self.audio_devices.clone();
+        let out_devices = self.output_audio_devices.clone();
         let bus = self.bus.clone();
         self.rt.spawn(async move {
-            match streamox_engine::list_dshow_audio_devices().await {
-                Ok(d) => *devices.lock().unwrap() = d,
-                Err(e) => bus.log(format!("Could not list audio devices: {e}")),
-            }
+            let inputs = list_wasapi_input_devices();
+            let outputs = list_wasapi_output_devices();
+            bus.log(format!(
+                "WASAPI audio scan: {} input(s), {} output(s) detected",
+                inputs.len(),
+                outputs.len()
+            ));
+            *in_devices.lock().unwrap() = inputs;
+            *out_devices.lock().unwrap() = outputs;
         });
     }
 
@@ -2164,33 +2303,52 @@ impl StreamOxApp {
     }
 
     pub fn toggle_remote_server(&mut self) {
-        if let Some(mut srv) = self.remote_server.take() {
-            srv.shutdown();
+        if self.config.remote_enabled {
             self.config.remote_enabled = false;
+            self.restart_remote_or_mcp_server();
             self.save_config_quiet();
-            self.bus.log("Mobile Remote server stopped");
+            self.bus.log("Mobile Remote LAN server stopped");
         } else {
             self.config.remote_enabled = true;
+            self.restart_remote_or_mcp_server();
             self.save_config_quiet();
+        }
+    }
+
+    pub fn restart_remote_or_mcp_server(&mut self) {
+        if let Some(mut srv) = self.remote_server.take() {
+            srv.shutdown();
+        }
+        self.mcp_rx = None;
+        if self.config.remote_enabled || self.config.mcp_enabled {
             self.start_remote_server_if_needed();
         }
     }
 
     pub fn start_remote_server_if_needed(&mut self) {
         if self.remote_server.is_some() {
+            if let Some(srv) = &self.remote_server {
+                srv.set_mcp_settings(self.config.mcp_enabled, self.config.mcp_require_pin);
+            }
             return;
         }
         let port = self.config.remote_port;
+        let bind_lan = self.config.remote_enabled;
+        let mcp_en = self.config.mcp_enabled;
+        let mcp_pin = self.config.mcp_require_pin;
         let bus = self.bus.clone();
         let snap = self.build_remote_snapshot();
-        match self.rt.block_on(start_remote_server(port, bus, snap)) {
-            Ok(handle) => {
+        match self.rt.block_on(start_server_with_options(
+            port, bind_lan, mcp_en, mcp_pin, bus, snap,
+        )) {
+            Ok(mut handle) => {
                 handle.update_producer_config(self.producer_config.clone());
+                self.mcp_rx = handle.take_mcp_receiver();
                 self.remote_server = Some(handle);
             }
             Err(e) => {
                 self.config.remote_enabled = false;
-                self.bus.log(format!("ERROR: Failed to start Mobile Remote on port {port}: {e}"));
+                self.bus.log(format!("ERROR: Failed to start Remote/MCP server on port {port}: {e}"));
             }
         }
     }
@@ -2290,6 +2448,37 @@ impl StreamOxApp {
                 .unwrap_or_default(),
             recent_chat,
             last_notice: self.hud_notice.as_ref().map(|(t, _)| t.clone()),
+            streak: self.streak.to_api_payload(chrono::Local::now()),
+            ffmpeg_ok: self.ffmpeg_version.is_some(),
+            mic_signal_ok: self.audio_engine.meters_snapshot().diagnostic.signal_ok,
+            configured_platforms: {
+                let mut plats = Vec::new();
+                if self.config.streams_to_twitch() && !self.config.stream_key.trim().is_empty() {
+                    plats.push("Twitch".into());
+                }
+                if self.config.streams_to_kick() && !self.config.kick_stream_key.trim().is_empty() {
+                    plats.push("Kick".into());
+                }
+                if self.config.streams_to_youtube() && !self.config.youtube_stream_key.trim().is_empty() {
+                    plats.push("YouTube".into());
+                }
+                plats
+            },
+            sleep_mode_active: self.perf_sleep_active,
+            active_minigame: self.minigames.active_kind.label().to_string(),
+            replay_active: self.replay_playback.is_some(),
+            audio_strips: self
+                .config
+                .audio_channels
+                .iter()
+                .map(|c| RemoteAudioStrip {
+                    id: c.id.clone(),
+                    label: c.label.clone(),
+                    gain_pct: c.gain_pct,
+                    muted: c.muted,
+                    vod_track: c.vod_track,
+                })
+                .collect(),
         }
     }
 
@@ -2416,6 +2605,7 @@ impl StreamOxApp {
     }
 
     pub fn save_config_quiet(&self) {
+        self.audio_engine.sync_from_config(&self.config);
         if let Err(e) = self.config.save(&self.config_path) {
             self.bus.log(format!("ERROR: could not save config: {e}"));
         }
@@ -2785,6 +2975,85 @@ impl StreamOxApp {
             emote_textures,
             nested_scenes: self.scenes.scenes.clone(),
             chat_count: self.chat.len(),
+            mic_level_norm: {
+                let m = self.audio_engine.meters_snapshot();
+                m.mic.rms_l_norm.max(m.mic.rms_r_norm)
+            },
+            desktop_level_norm: {
+                let m = self.audio_engine.meters_snapshot();
+                m.desktop.rms_l_norm.max(m.desktop.rms_r_norm)
+            },
+            replay: match &self.replay_playback {
+                Some(rp) => {
+                    let progress = (rp.elapsed_secs / rp.total_duration_secs.max(0.1)).clamp(0.0, 1.0);
+                    let fade_in = (rp.elapsed_secs / 0.35).clamp(0.0, 1.0);
+                    let fade_out = ((rp.total_duration_secs - rp.elapsed_secs) / 0.65).clamp(0.0, 1.0);
+                    StageReplayPreview {
+                        active: true,
+                        texture: rp.texture.as_ref().map(|t| t.id()),
+                        speed: rp.speed,
+                        progress,
+                        fade_alpha: fade_in.min(fade_out),
+                    }
+                }
+                None => StageReplayPreview::default(),
+            },
+            minigame: match self.minigames.active_kind {
+                MiniGameKind::None => StageMiniGamePreview::default(),
+                MiniGameKind::ChatRace => StageMiniGamePreview {
+                    mode: "race".into(),
+                    remaining_secs: self.minigames.race.remaining_secs,
+                    headline: "CHAT RACE (!join / !boost)".into(),
+                    subtext: format!("{} racer(s)", self.minigames.race.racers.len()),
+                    racers: self
+                        .minigames
+                        .race
+                        .racers
+                        .iter()
+                        .map(|r| StageRaceRacer {
+                            user: r.user.clone(),
+                            color_hex: r.color_hex.clone(),
+                            progress: r.progress,
+                            rank: r.finished_rank,
+                        })
+                        .collect(),
+                    podium: self.minigames.race.podium.clone(),
+                    ..Default::default()
+                },
+                MiniGameKind::LiveTrivia => {
+                    let q = self.minigames.current_trivia_question();
+                    StageMiniGamePreview {
+                        mode: "trivia".into(),
+                        remaining_secs: if self.minigames.trivia.reveal_secs > 0.0 {
+                            self.minigames.trivia.reveal_secs
+                        } else {
+                            self.minigames.trivia.remaining_secs
+                        },
+                        headline: "LIVE TRIVIA (!a !b !c !d)".into(),
+                        subtext: q.map(|x| x.prompt.clone()).unwrap_or_default(),
+                        trivia_choices: q.map(|x| x.choices.clone()).unwrap_or_default(),
+                        trivia_reveal_idx: if self.minigames.trivia.reveal_secs > 0.0 {
+                            q.map(|x| x.correct_idx)
+                        } else {
+                            None
+                        },
+                        trivia_answer_count: self.minigames.trivia.answers.len(),
+                        ..Default::default()
+                    }
+                }
+                MiniGameKind::ChatBossFight => StageMiniGamePreview {
+                    mode: "boss".into(),
+                    remaining_secs: self.minigames.boss.remaining_secs,
+                    headline: "CO-OP BOSS FIGHT (!attack / !heal)".into(),
+                    subtext: self.minigames.boss.last_event_text.clone(),
+                    boss_name: self.minigames.boss.boss_name.clone(),
+                    boss_hp: self.minigames.boss.hp,
+                    boss_max_hp: self.minigames.boss.max_hp,
+                    boss_hit_flash: self.minigames.boss.last_hit_flash,
+                    boss_victory: self.minigames.boss.victory,
+                    ..Default::default()
+                },
+            },
         }
     }
 
@@ -2800,6 +3069,13 @@ impl StreamOxApp {
         if let Some(frame) = self.preview.take_latest() {
             if frame.seq != self.last_preview_seq {
                 self.last_preview_seq = frame.seq;
+                if self.last_replay_ring_sample.elapsed() >= Duration::from_millis(100) {
+                    self.last_replay_ring_sample = Instant::now();
+                    self.replay_ring.push_back(frame.clone());
+                    while self.replay_ring.len() > 160 {
+                        self.replay_ring.pop_front();
+                    }
+                }
                 let img = egui::ColorImage::from_rgba_unmultiplied(
                     [frame.width as usize, frame.height as usize],
                     &frame.rgba,
@@ -2831,10 +3107,22 @@ impl StreamOxApp {
                     chroma_color,
                     chroma_similarity,
                     chroma_smoothness,
+                    lut,
+                    lut_intensity,
+                    edge_blur_enabled,
+                    edge_blur_radius,
                     ..
                 } = &w.kind
                 {
                     let c = parse_hex_color(chroma_color);
+                    let lut_preset = match lut {
+                        WebcamLut::Natural => WebcamLutPreset::Natural,
+                        WebcamLut::CinematicWarm => WebcamLutPreset::CinematicWarm,
+                        WebcamLut::CoolStudio => WebcamLutPreset::CoolStudio,
+                        WebcamLut::EsportsCrisp => WebcamLutPreset::EsportsCrisp,
+                        WebcamLut::CyberNeon => WebcamLutPreset::CyberNeon,
+                        WebcamLut::NoirBw => WebcamLutPreset::NoirBw,
+                    };
                     Some((
                         device_name.clone(),
                         WebcamEffectParams {
@@ -2846,6 +3134,11 @@ impl StreamOxApp {
                             chroma_rgb: [c.r(), c.g(), c.b()],
                             chroma_similarity: *chroma_similarity,
                             chroma_smoothness: *chroma_smoothness,
+                            lut_preset,
+                            lut_intensity: *lut_intensity,
+                            edge_blur_enabled: *edge_blur_enabled,
+                            edge_blur_radius: *edge_blur_radius,
+                            edge_blur_strength: 0.72,
                         },
                     ))
                 } else {
@@ -2954,6 +3247,7 @@ impl StreamOxApp {
                             chroma_rgb: [c.r(), c.g(), c.b()],
                             chroma_similarity: *chroma_similarity,
                             chroma_smoothness: *chroma_smoothness,
+                            ..Default::default()
                         },
                     ))
                 } else {
@@ -3046,6 +3340,12 @@ impl StreamOxApp {
                 "Ghost HUD Unlocked (Drag & Resize)"
             };
             self.bus.hud_notice(msg);
+        }
+        // Shift+F9 (or F9 when Ghost HUD is off) -> Live On-Stream Instant Replay (v1.5)
+        if ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::F9))
+            || (!self.config.ghost_hud_enabled && ctx.input(|i| i.key_pressed(egui::Key::F9)))
+        {
+            self.trigger_instant_replay(None);
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F10)) {
             self.toggle_draw_mode();
@@ -3339,6 +3639,12 @@ impl StreamOxApp {
                                     }
                                 }
                             }
+                        }
+
+                        // v1.5 Cross-Platform Chat Mini-Games (`!join`, `!boost`, `!a..d`, `!attack`, `!heal`)
+                        if !id.starts_with("local-") && self.minigames.active_kind != MiniGameKind::None {
+                            let mg_out = self.minigames.on_chat_message(&user, platform, &text, now);
+                            self.apply_minigame_outcome(mg_out);
                         }
 
                         // v0.5 Native Chat Bot Command Evaluator (skip own local echo to prevent loops)
@@ -3754,6 +4060,74 @@ impl StreamOxApp {
                                 }
                             }
                         }
+                        RemoteCommand::TriggerInstantReplay { speed } => {
+                            self.trigger_instant_replay(speed);
+                        }
+                        RemoteCommand::StartMiniGame { kind } => {
+                            let k = match kind.trim().to_lowercase().as_str() {
+                                "trivia" | "live_trivia" => MiniGameKind::LiveTrivia,
+                                "boss" | "boss_fight" | "chat_boss_fight" => MiniGameKind::ChatBossFight,
+                                _ => MiniGameKind::ChatRace,
+                            };
+                            self.start_minigame(k);
+                        }
+                        RemoteCommand::StopMiniGame => {
+                            self.stop_minigame();
+                        }
+                        RemoteCommand::RemoteGoLive { scene, category, title, confirm_hold } => {
+                            if confirm_hold {
+                                if self.perf_sleep_active {
+                                    self.wake_from_perf_sleep();
+                                }
+                                if let Some(sc) = scene.filter(|s| !s.trim().is_empty()) {
+                                    if let Some(found) = self
+                                        .scenes
+                                        .scenes
+                                        .iter()
+                                        .find(|s| s.id == sc || s.name.eq_ignore_ascii_case(&sc))
+                                        .map(|s| s.id.clone())
+                                    {
+                                        self.switch_scene(&found);
+                                    }
+                                }
+                                if let Some(cat) = category.filter(|s| !s.trim().is_empty()) {
+                                    self.set_live_category(cat, title);
+                                } else if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+                                    self.config.stream_title = t;
+                                    self.save_config_quiet();
+                                }
+                                self.start_stream_now();
+                                self.bus.hud_notice("Safe Remote Go Live!");
+                            }
+                        }
+                        RemoteCommand::RemoteStopLive => {
+                            self.stop_stream();
+                            self.bus.hud_notice("Remote Stop Live");
+                        }
+                        RemoteCommand::ToggleSleepMode => {
+                            self.toggle_perf_sleep();
+                        }
+                        RemoteCommand::SetStripGain { strip_id, gain_pct } => {
+                            if let Some(ch) = self.config.audio_channels.iter_mut().find(|c| c.id == strip_id) {
+                                ch.gain_pct = gain_pct.clamp(0.0, 150.0);
+                                self.save_config_quiet();
+                            }
+                        }
+                        RemoteCommand::ToggleStripMute { strip_id } => {
+                            if let Some(ch) = self.config.audio_channels.iter_mut().find(|c| c.id == strip_id) {
+                                ch.muted = !ch.muted;
+                                if ch.id == "mic" {
+                                    self.config.mic_muted = ch.muted;
+                                }
+                                self.save_config_quiet();
+                            }
+                        }
+                        RemoteCommand::ToggleStripVod { strip_id } => {
+                            if let Some(ch) = self.config.audio_channels.iter_mut().find(|c| c.id == strip_id) {
+                                ch.vod_track = !ch.vod_track;
+                                self.save_config_quiet();
+                            }
+                        }
                     },
                     StreamEvent::Bridge(bev) => match bev {
                         BridgeEvent::EmoteSync { provider, channel, emotes } => {
@@ -3891,6 +4265,7 @@ pub fn alert_kind_color(kind: AlertKind) -> egui::Color32 {
 impl eframe::App for StreamOxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        self.poll_mcp_requests(ctx);
         self.sys_stats.sample_if_due();
         self.emotes.poll(ctx, &self.bus);
         self.map_tiles.poll(ctx);
@@ -3967,6 +4342,68 @@ impl eframe::App for StreamOxApp {
         let dt = now.saturating_duration_since(self.last_frame_at).as_secs_f64().min(0.5);
         self.last_frame_at = now;
         self.pet_state.tick_decay(dt as f32);
+
+        // v1.5 Cross-Platform Chat Mini-Game tick (60 FPS physics & timers)
+        if self.minigames.active_kind != MiniGameKind::None {
+            let mg_step = self.minigames.tick(dt as f32);
+            self.apply_minigame_outcome(mg_step);
+        }
+
+        // v1.5 Live On-Stream Instant Replay frame advancement & auto fade-out
+        if let Some(rp) = self.replay_playback.as_mut() {
+            rp.elapsed_secs += dt as f32;
+            if rp.elapsed_secs >= rp.total_duration_secs {
+                self.replay_playback = None;
+            } else if !rp.frames.is_empty() {
+                let frac = (rp.elapsed_secs / rp.total_duration_secs).clamp(0.0, 0.999);
+                let idx = (frac * rp.frames.len() as f32) as usize;
+                if idx != rp.last_idx {
+                    rp.last_idx = idx;
+                    let f = &rp.frames[idx];
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [f.width as usize, f.height as usize],
+                        &f.rgba,
+                    );
+                    if let Some(tex) = &mut rp.texture {
+                        tex.set(img, egui::TextureOptions::LINEAR);
+                    } else {
+                        rp.texture = Some(ctx.load_texture(
+                            "instant_replay_tex",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // v1.5 "No Day Off" Daily Stream Streak tick (once per second while LIVE)
+        if self.streak_last_tick.elapsed() >= Duration::from_secs(1) {
+            let elapsed = self.streak_last_tick.elapsed().as_secs();
+            self.streak_last_tick = Instant::now();
+            let today = chrono::Local::now().date_naive();
+            if matches!(self.state, StreamState::Live { .. }) {
+                if self.streak.record_live_seconds(elapsed, today) {
+                    let days = self.streak.current_streak_days;
+                    self.bus.system(format!("NO DAY OFF STREAK COMPLETE! Day #{days} locked in!"));
+                    self.bus.hud_notice(format!("Streak Day #{days} Complete!"));
+                    // Sync with any "Days Without Off" CounterWidget on the active scene!
+                    for sc in &mut self.scenes.scenes {
+                        for w in &mut sc.widgets {
+                            if let WidgetKind::CounterWidget { mode: CounterMode::DaysWithoutOff, value, .. } = &mut w.kind {
+                                *value = days as i64;
+                            }
+                        }
+                    }
+                    self.save_scenes_quiet();
+                    self.save_streak();
+                } else if self.streak.seconds_streamed_today % 60 < elapsed {
+                    self.save_streak();
+                }
+            } else {
+                self.streak.sync_date(today);
+            }
+        }
 
         // Live Poll expiry check
         if let Some((win, total)) = self.live_poll.poll_expire() {
@@ -4101,6 +4538,7 @@ impl eframe::App for StreamOxApp {
         crate::ui::recap_modal::show(self, ctx);
         crate::ui::add_source_modal::show(self, ctx);
         crate::ui::filters_modal::show(self, ctx);
+        crate::ui::ai_director::show(self, ctx);
         crate::ui::marketplace::show_modals(self, ctx);
         crate::ui::canvas::show_soxpack_import_modal(self, ctx);
         crate::ui::canvas::show_popout(self, ctx);
@@ -4147,6 +4585,7 @@ impl eframe::App for StreamOxApp {
         self.cloudflare_tunnel.stop();
         self.irl_ingest.stop();
         self.recorder.force_stop_sync();
+        self.audio_engine.shutdown();
         self.tts.skip_current();
         crate::audio::stop_all_sounds();
         self.save_points();
@@ -4173,6 +4612,7 @@ impl eframe::App for StreamOxApp {
             h.shutdown();
         }
         self.save_pet_state();
+        self.save_streak();
         let backend = self.backend.clone();
         let _ = self.rt.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), backend.stop()).await

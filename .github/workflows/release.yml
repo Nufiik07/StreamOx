@@ -3,7 +3,13 @@ name: Release Windows Build
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.5.0-beta.1)"
+        required: true
+        default: "v1.5.0-beta.1"
 
 permissions:
   contents: write
@@ -16,8 +22,18 @@ jobs:
     name: Build & Publish StreamOx Windows Release
     runs-on: windows-latest
     steps:
-      - name: Checkout tag
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve Release Tag & Pre-release Flag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $isPre = if ($tag -match '(?i)(alpha|beta|rc)') { "true" } else { "false" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved release tag=$tag prerelease=$isPre"
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -28,15 +44,17 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build release binaries (streamox + streamox-mcp)
+        run: cargo build --release --workspace
 
       - name: Package StreamOx-Windows-x64.zip & SHA256SUMS.txt
         shell: pwsh
         run: |
-          $stage = "dist/StreamOx-Windows-x64"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $stage = "dist/StreamOx-$tag-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/streamox.exe" "$stage/streamox.exe"
+          Copy-Item "target/release/streamox-mcp.exe" "$stage/streamox-mcp.exe"
           Copy-Item "config.example.toml" "$stage/config.example.toml"
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "NOTICE" "$stage/NOTICE"
@@ -44,34 +62,48 @@ jobs:
           Copy-Item "README.md" "$stage/README.md"
           Copy-Item -Recurse "extensions/streamox-chrome" "$stage/extensions/streamox-chrome"
 
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/StreamOx-Windows-x64.zip" -Force
-          Copy-Item "target/release/streamox.exe" "dist/streamox.exe"
+          $zipName = "StreamOx-$tag-windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
+          Copy-Item "dist/$zipName" "dist/StreamOx-Windows-x64.zip" -Force
+          Copy-Item "target/release/streamox.exe" "dist/streamox.exe" -Force
+          Copy-Item "target/release/streamox-mcp.exe" "dist/streamox-mcp.exe" -Force
 
-          $hZip = (Get-FileHash "dist/StreamOx-Windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          $hVer = (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower()
           $hExe = (Get-FileHash "dist/streamox.exe" -Algorithm SHA256).Hash.ToLower()
+          $hMcp = (Get-FileHash "dist/streamox-mcp.exe" -Algorithm SHA256).Hash.ToLower()
           @(
-            "$hZip  StreamOx-Windows-x64.zip"
+            "$hVer  $zipName"
             "$hExe  streamox.exe"
+            "$hMcp  streamox-mcp.exe"
           ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          name: "StreamOx ${{ github.ref_name }}"
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "StreamOx ${{ steps.meta.outputs.tag }} (Public Beta)"
+          prerelease: ${{ steps.meta.outputs.prerelease }}
           generate_release_notes: true
           body: |
-            ## StreamOx ${{ github.ref_name }} — Zero-Chromium Rust Streaming Studio
+            ## StreamOx ${{ steps.meta.outputs.tag }} — Public Beta (Zero-Chromium Rust Streaming Studio)
+
+            > **Public Beta Notice:** StreamOx is in active public beta. Features evolve rapidly — bug reports and feature suggestions are very welcome on [GitHub Issues](https://github.com/Nufiik07/streamox/issues)!
 
             ### Quick Install (Windows x64)
-            1. Download **`StreamOx-Windows-x64.zip`** below and extract anywhere.
+            1. Download **`StreamOx-${{ steps.meta.outputs.tag }}-windows-x64.zip`** below and extract anywhere.
             2. Ensure **FFmpeg** is in your PATH (`winget install Gyan.FFmpeg`).
             3. Run **`streamox.exe`**. *(Tip: drop an empty `portable.txt` next to `streamox.exe` for USB Portable Mode.)*
-            4. Optional Chrome / Edge Extension: load the bundled `extensions/streamox-chrome` folder via `chrome://extensions` → **Load unpacked**.
+            4. Optional **Native MCP Server**: connect Claude / Codex / Cursor to the bundled **`streamox-mcp.exe`** (1-click JSON copy in `Settings → AI & MCP`).
+            5. Optional Chrome / Edge Extension: load the bundled `extensions/streamox-chrome` folder via `chrome://extensions` → **Load unpacked**.
 
             ### Verification
             Checksums are included in **`SHA256SUMS.txt`**.
             Licensed strictly under **GNU AGPL-3.0-only** — Copyright © 2026 StreamOx Studio (Nufiiik).
           files: |
+            dist/StreamOx-*-windows-x64.zip
             dist/StreamOx-Windows-x64.zip
             dist/streamox.exe
+            dist/streamox-mcp.exe
             dist/SHA256SUMS.txt

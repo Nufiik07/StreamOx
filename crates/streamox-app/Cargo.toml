@@ -23,6 +23,7 @@ streamox-bot = { workspace = true }
 streamox-alerts = { workspace = true }
 streamox-irl = { workspace = true }
 streamox-producer = { workspace = true }
+streamox-mcp = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 image = { workspace = true }

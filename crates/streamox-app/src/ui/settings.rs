@@ -8,8 +8,8 @@ use egui::{
     pos2, vec2, Align, Align2, Color32, Layout, Margin, Order, Rect, RichText, Sense, Stroke,
 };
 use streamox_core::{
-    AppThemePreset, CaptureBackend, ChatDockPosition, EncoderKind, GhostHudAccent, GhostHudCorner,
-    GhostHudLayout, HeartRateSource, IngestServer, LayoutPreset, PanicShieldAction,
+    AiProvider, AppThemePreset, CaptureBackend, ChatDockPosition, EncoderKind, GhostHudAccent,
+    GhostHudCorner, GhostHudLayout, HeartRateSource, IngestServer, LayoutPreset, PanicShieldAction,
     PerformanceSleepTarget, Resolution, SceneTransitionKind, SidebarPosition, StreamDestination,
     StudioLayoutKind, ToolbarPosition, UiDensity, WorkspaceLayoutConfig, WorkspaceMode,
     DEFAULT_KICK_STREAM_URL, DEFAULT_YOUTUBE_RTMP_URL,
@@ -103,6 +103,10 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let mut import_obs = false;
     let mut trigger_sleep = false;
     let mut check_updates = false;
+    let mut run_mic_test = false;
+    let mut copy_mcp_cfg = false;
+    let mut undo_ai_change = false;
+    let mut open_ai_director = false;
     let emote_count = app.emotes.catalog.len();
     let tts_voices = app.tts_voices.lock().unwrap().clone();
     let portable_mode = app.portable_mode;
@@ -121,8 +125,15 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let mut show_yt_key = app.show_yt_key;
     let mut show_yt_api = app.show_yt_api;
     let mut show_token = app.show_token;
+    let mut show_ai_key = app.show_ai_key;
     let mut tab = app.settings_tab;
     let devices = app.audio_devices.lock().unwrap().clone();
+    let out_devices = app.output_audio_devices.lock().unwrap().clone();
+    let audio_diag = app.audio_engine.meters_snapshot().diagnostic;
+    let mcp_running = app.remote_server.is_some() && app.config.mcp_enabled;
+    let mcp_port = app.config.remote_port;
+    let ai_action_log = app.ai_action_log.clone();
+    let can_undo_ai = !app.ai_undo_stack.is_empty();
     let opt_running = app.optimize_running;
     let opt_report = app.optimize_report.lock().unwrap().clone();
 
@@ -286,8 +297,11 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                             content_w,
                                             d,
                                             &devices,
+                                            &out_devices,
+                                            &audio_diag,
                                             &tts_voices,
                                             &mut refresh_audio,
+                                            &mut run_mic_test,
                                             &mut test_tts,
                                             &mut skip_tts,
                                         );
@@ -328,6 +342,21 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                     SettingsTab::Moderators => {
                                         crate::ui::producer_panel::show_settings_tab(app, ui, content_w);
                                     }
+                                    SettingsTab::AiMcp => {
+                                        tab_ai_mcp(
+                                            ui,
+                                            content_w,
+                                            d,
+                                            &mut show_ai_key,
+                                            mcp_running,
+                                            mcp_port,
+                                            &ai_action_log,
+                                            can_undo_ai,
+                                            &mut copy_mcp_cfg,
+                                            &mut undo_ai_change,
+                                            &mut open_ai_director,
+                                        );
+                                    }
                                     SettingsTab::Workspace => {
                                         tab_workspace(
                                             ui,
@@ -352,9 +381,33 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     app.show_yt_key = show_yt_key;
     app.show_yt_api = show_yt_api;
     app.show_token = show_token;
+    app.show_ai_key = show_ai_key;
 
     if refresh_audio {
         app.refresh_audio_devices();
+    }
+    if run_mic_test {
+        app.audio_engine.start_mic_test();
+    }
+    if copy_mcp_cfg {
+        let exe_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("streamox-mcp.exe")))
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| r"C:\Projects\streamox\target\release\streamox-mcp.exe".to_string());
+        let json_cfg = streamox_mcp::build_claude_codex_mcp_config_json(&exe_path, app.config.remote_port);
+        ctx.copy_text(json_cfg);
+        app.bus.system("Copied Claude / Codex MCP config JSON to clipboard");
+        app.bus.hud_notice("MCP Config Copied!");
+    }
+    if undo_ai_change {
+        app.undo_last_ai_change(ctx);
+    }
+    if open_ai_director {
+        app.draft = None;
+        app.ai_director.open = true;
+        app.ai_director.focus_input = true;
     }
     if run_opt {
         app.run_auto_optimize_wizard();
@@ -447,10 +500,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         let emotes_changed = d.emotes_7tv_enabled != app.config.emotes_7tv_enabled
             || d.emotes_bttv_enabled != app.config.emotes_bttv_enabled
             || d.emotes_ffz_enabled != app.config.emotes_ffz_enabled;
-        let remote_changed = d.remote_enabled != app.config.remote_enabled || d.remote_port != app.config.remote_port;
+        let remote_changed = d.remote_enabled != app.config.remote_enabled
+            || d.remote_port != app.config.remote_port
+            || d.mcp_enabled != app.config.mcp_enabled
+            || d.mcp_require_pin != app.config.mcp_require_pin;
         let hud_lock_changed = d.ghost_hud_locked != app.config.ghost_hud_locked;
         app.config = d;
         app.sync_chat_dock_flags_from_layout();
+        app.audio_engine.sync_from_config(&app.config);
         set_active_theme(ctx, app.config.theme_preset, &app.config.custom_theme);
         app.save_config();
         app.sync_preview_target();
@@ -459,12 +516,7 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
             app.ghost_hud_applied_lock = None;
         }
         if remote_changed {
-            if let Some(mut srv) = app.remote_server.take() {
-                srv.shutdown();
-            }
-            if app.config.remote_enabled {
-                app.start_remote_server_if_needed();
-            }
+            app.restart_remote_or_mcp_server();
         }
         if app.editor.dirty {
             app.save_scenes();
@@ -960,29 +1012,115 @@ fn tab_audio(
     w: f32,
     d: &mut streamox_core::AppConfig,
     devices: &[String],
+    out_devices: &[String],
+    diag: &streamox_engine::AudioDiagnostic,
     tts_voices: &[String],
     refresh_audio: &mut bool,
+    run_mic_test: &mut bool,
     test_tts: &mut bool,
     skip_tts: &mut bool,
 ) {
-    v_card(ui, w, "MICROPHONE & STREAM AUDIO", |ui, iw| {
-        setting_row(ui, iw, "Input device", None, |ui, cw| {
-            ui.horizontal(|ui| {
-                let cur = d.audio_device.clone().unwrap_or_else(|| "(Silence / No mic)".into());
-                egui::ComboBox::from_id_salt("set_aud")
+    v_card(ui, w, "WINDOWS WASAPI AUDIO ENGINE (MIC & DESKTOP LOOPBACK)", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "Microphone (Input)",
+            Some(&format!("Active WASAPI capture: {}", diag.active_mic_name)),
+            |ui, cw| {
+                ui.horizontal(|ui| {
+                    let cur = d
+                        .audio_device
+                        .clone()
+                        .unwrap_or_else(|| "System Default (Auto)".into());
+                    egui::ComboBox::from_id_salt("set_aud")
+                        .selected_text(cur)
+                        .width((cw - 80.0).max(160.0))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut d.audio_device, None, "System Default (Auto)");
+                            for dev in devices {
+                                ui.selectable_value(&mut d.audio_device, Some(dev.clone()), dev);
+                            }
+                        });
+                    if tool_button(ui, "Refresh", false).clicked() {
+                        *refresh_audio = true;
+                    }
+                });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Desktop / Game Audio",
+            Some(&format!(
+                "WASAPI Loopback (captures games, Discord, music): {}",
+                diag.active_desktop_name
+            )),
+            |ui, cw| {
+                let cur = d
+                    .desktop_audio_device
+                    .clone()
+                    .unwrap_or_else(|| "System Default Output (Loopback)".into());
+                egui::ComboBox::from_id_salt("set_aud_out")
                     .selected_text(cur)
-                    .width((cw - 80.0).max(160.0))
+                    .width(cw.min(320.0))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut d.audio_device, None, "(Silence / No mic)");
-                        for dev in devices {
-                            ui.selectable_value(&mut d.audio_device, Some(dev.clone()), dev);
+                        ui.selectable_value(
+                            &mut d.desktop_audio_device,
+                            None,
+                            "System Default Output (Loopback)",
+                        );
+                        for dev in out_devices {
+                            ui.selectable_value(
+                                &mut d.desktop_audio_device,
+                                Some(dev.clone()),
+                                dev,
+                            );
                         }
                     });
-                if tool_button(ui, "Refresh", false).clicked() {
-                    *refresh_audio = true;
-                }
-            });
-        });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Audio Diagnostic",
+            Some("Speak into your mic during the 3-second check to confirm real WASAPI signal before going live."),
+            |ui, _| {
+                ui.horizontal_wrapped(|ui| {
+                    if tool_button(
+                        ui,
+                        if diag.testing { "Listening..." } else { "Test Audio (3s Mic Check)" },
+                        diag.testing,
+                    )
+                    .clicked()
+                    {
+                        *run_mic_test = true;
+                    }
+                    let col = if diag.testing {
+                        palette().accent
+                    } else if diag.signal_ok {
+                        EMERALD
+                    } else {
+                        AMBER
+                    };
+                    ui.label(bold(&diag.status_text, 11.5, col));
+                    ui.label(
+                        RichText::new(format!("(Live: {:.1} dB)", diag.current_db))
+                            .monospace()
+                            .size(10.5)
+                            .color(palette().text_muted),
+                    );
+                });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Monitor Mic (Loopback)",
+            Some("Plays your real-time RNNoise/Limiter-processed mic directly to headphones."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.mic_monitor_enabled);
+            },
+        );
         setting_row(ui, iw, "Audio bitrate", None, |ui, _| {
             ui.horizontal(|ui| {
                 for kbps in [128u32, 160, 192, 320] {
@@ -992,14 +1130,14 @@ fn tab_audio(
                 }
             });
         });
-        setting_row(ui, iw, "Mute microphone", Some("Streams a silent AAC track while muted."), |ui, _| {
+        setting_row(ui, iw, "Mute microphone", Some("Silences microphone in live mix & recordings."), |ui, _| {
             toggle_switch(ui, &mut d.mic_muted);
         });
         setting_row(
             ui,
             iw,
             "Twitch VOD Track 2",
-            Some("Separates apps marked NO VOD in the Audio Mixer (e.g., Spotify) out of VODs."),
+            Some("Writes dual audio tracks in MKV recordings and separates NO-VOD strips cleanly."),
             |ui, _| {
                 toggle_switch(ui, &mut d.vod_track_enabled);
             },
@@ -1789,6 +1927,14 @@ fn tab_workspace(
                                 .size(11.0)
                                 .color(p.text_muted),
                         );
+                        egui::Frame::new()
+                            .fill(AMBER.gamma_multiply(0.14))
+                            .stroke(Stroke::new(1.0_f32, AMBER.gamma_multiply(0.45)))
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(bold("PUBLIC BETA", 9.5, AMBER));
+                            });
                         ui.label(RichText::new("·").color(p.text_dim));
                         ui.hyperlink_to("github.com/Nufiik07/streamox", "https://github.com/Nufiik07/streamox");
                     });
@@ -1996,5 +2142,234 @@ fn tab_workspace(
         setting_row(ui, iw, "Auto-Game switch", None, |ui, _| {
             toggle_switch(ui, &mut d.auto_game_switch_enabled);
         });
+    });
+}
+
+// ============================================================================
+// Tab 10: AI & MCP (Native MCP Server + In-App AI Director Ctrl+K + Undo Log)
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn tab_ai_mcp(
+    ui: &mut egui::Ui,
+    w: f32,
+    d: &mut streamox_core::AppConfig,
+    show_ai_key: &mut bool,
+    mcp_running: bool,
+    mcp_port: u16,
+    ai_action_log: &std::collections::VecDeque<crate::mcp_dispatch::AiActionEntry>,
+    can_undo_ai: bool,
+    copy_mcp_cfg: &mut bool,
+    undo_ai_change: &mut bool,
+    open_ai_director: &mut bool,
+) {
+    let p = palette();
+
+    v_card(ui, w, "NATIVE MCP SERVER (CLAUDE / CODEX / CURSOR / ANTIGRAVITY)", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "MCP status",
+            Some("Local JSON-RPC 2.0 MCP endpoint + standalone `streamox-mcp.exe` stdio bridge. Credentials are strictly redacted and `start_stream` is blocked."),
+            |ui, _| {
+                ui.horizontal_wrapped(|ui| {
+                    let (txt, col) = if mcp_running {
+                        (format!("Running on http://127.0.0.1:{mcp_port}/mcp"), EMERALD)
+                    } else if d.mcp_enabled {
+                        ("Will start after Save & Apply".to_string(), AMBER)
+                    } else {
+                        ("Stopped (disabled)".to_string(), p.text_muted)
+                    };
+                    ui.label(bold(&txt, 12.0, col));
+                });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Enable MCP server",
+            Some("Binds strictly to 127.0.0.1 unless Mobile Remote LAN mode is also enabled."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.mcp_enabled);
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Require Bearer PIN",
+            Some("Optional extra authentication for localhost MCP clients (send `Authorization: Bearer <PIN>`)."),
+            |ui, _| {
+                toggle_switch(ui, &mut d.mcp_require_pin);
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            "Stdio binary path",
+            Some("Compiled alongside streamox.exe for Claude Desktop, Claude Code, Codex, and Cursor."),
+            |ui, _| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(r"C:\Projects\streamox\target\release\streamox-mcp.exe")
+                            .monospace()
+                            .size(11.0)
+                            .color(p.accent_hover),
+                    );
+                    ui.add_space(6.0);
+                    if cta_button(
+                        ui,
+                        "Copy Claude / Codex MCP Config",
+                        p.accent,
+                        p.accent_text,
+                        vec2(228.0, 28.0),
+                    )
+                    .clicked()
+                    {
+                        *copy_mcp_cfg = true;
+                    }
+                });
+            },
+        );
+    });
+
+    v_card(ui, w, "IN-APP AI DIRECTOR (CTRL+K COMMAND BAR)", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            "AI Provider",
+            Some("Press Ctrl+K anywhere in StreamOx to build scenes, configure WASAPI audio, or style overlays in plain English/SK/CZ."),
+            |ui, cw| {
+                egui::ComboBox::from_id_salt("set_ai_provider")
+                    .selected_text(d.ai_provider.label())
+                    .width(cw.min(280.0))
+                    .show_ui(ui, |ui| {
+                        for prov in AiProvider::all() {
+                            if ui
+                                .selectable_value(&mut d.ai_provider, prov, prov.label())
+                                .changed()
+                            {
+                                d.ai_model = prov.default_model().to_string();
+                                d.ai_base_url = prov.default_base_url().to_string();
+                            }
+                        }
+                    });
+            },
+        );
+        setting_row(ui, iw, "Model", None, |ui, cw| {
+            ui.add(
+                egui::TextEdit::singleline(&mut d.ai_model)
+                    .hint_text(d.ai_provider.default_model())
+                    .desired_width(cw),
+            );
+        });
+        setting_row(
+            ui,
+            iw,
+            "Base URL",
+            Some("For Local Ollama default is http://127.0.0.1:11434 (free & 100% local)."),
+            |ui, cw| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.ai_base_url)
+                        .hint_text(d.ai_provider.default_base_url())
+                        .desired_width(cw),
+                );
+            },
+        );
+        if d.ai_provider != AiProvider::Ollama {
+            setting_row(
+                ui,
+                iw,
+                "API Key",
+                Some("Stored locally in config.toml only — NEVER sent over MCP."),
+                |ui, cw| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.ai_api_key)
+                                .password(!*show_ai_key)
+                                .hint_text("sk-...")
+                                .desired_width((cw - 62.0).max(120.0)),
+                        );
+                        if tool_button(
+                            ui,
+                            if *show_ai_key { "Hide" } else { "Show" },
+                            *show_ai_key,
+                        )
+                        .clicked()
+                        {
+                            *show_ai_key = !*show_ai_key;
+                        }
+                    });
+                },
+            );
+        }
+        setting_row(ui, iw, "Quick launch", None, |ui, _| {
+            if tool_button(ui, "Open AI Director (Ctrl+K)", false).clicked() {
+                *open_ai_director = true;
+            }
+        });
+    });
+
+    v_card(ui, w, "AI ACTION LOG (LAST 10 CALLS) & UNDO", |ui, _iw| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Every MCP / AI Director mutation snapshots scenes + config automatically.")
+                    .size(11.5)
+                    .color(p.text_muted),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        can_undo_ai,
+                        egui::Button::new(
+                            RichText::new("Undo Last AI Change")
+                                .font(bold_font(11.5))
+                                .color(if can_undo_ai { p.text_primary } else { p.text_dim }),
+                        )
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(p.ctrl_radius),
+                    )
+                    .clicked()
+                {
+                    *undo_ai_change = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if ai_action_log.is_empty() {
+            ui.label(
+                RichText::new("No AI or MCP tool calls recorded yet in this session.")
+                    .size(11.5)
+                    .color(p.text_dim),
+            );
+        } else {
+            for entry in ai_action_log {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&entry.timestamp)
+                            .monospace()
+                            .size(10.5)
+                            .color(p.text_dim),
+                    );
+                    ui.label(
+                        RichText::new(format!("[{}]", entry.source))
+                            .monospace()
+                            .size(10.5)
+                            .color(p.accent_hover),
+                    );
+                    ui.label(
+                        RichText::new(&entry.tool_name)
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(&entry.summary)
+                            .size(11.0)
+                            .color(if entry.ok { EMERALD } else { LIVE_RED }),
+                    );
+                });
+            }
+        }
     });
 }

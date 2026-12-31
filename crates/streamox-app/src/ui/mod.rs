@@ -1,5 +1,6 @@
 pub mod activity_rail;
 pub mod add_source_modal;
+pub mod ai_director;
 pub mod audio_mixer;
 pub mod bot_panel;
 pub mod canvas;
