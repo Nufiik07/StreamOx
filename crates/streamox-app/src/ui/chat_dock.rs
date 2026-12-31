@@ -10,8 +10,8 @@ use egui::{
 use std::time::Instant;
 use crate::i18n::tr;
 use streamox_core::{
-    ChatBadge, ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatPlatform, ModAction,
-    StreamEvent, StreamState, TwitchConnectionState, WorkspaceMode,
+    AppThemePreset, ChatBadge, ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatPlatform,
+    ModAction, StreamEvent, StreamState, TwitchConnectionState, WorkspaceMode,
 };
 use streamox_emotes::{tokenize_message, EmoteSpan};
 use streamox_overlay::{ensure_readable_on_dark, fallback_user_color, parse_hex_color};
@@ -495,10 +495,85 @@ pub fn render_chat_panel(
                     names.join(" / ")
                 };
                 let label_color = if !has_t && !has_k && !has_y { p.text_muted } else { p.text_primary };
-                ui.add(egui::Label::new(bold(title, 13.0, label_color)).wrap_mode(TextWrapMode::Truncate))
-                    .on_hover_text(&status_tip);
+                match p.preset {
+                    AppThemePreset::Twitch => {
+                        ui.add(
+                            egui::Label::new(bold("STREAM CHAT", 11.5, p.text_primary))
+                                .wrap_mode(TextWrapMode::Truncate),
+                        )
+                        .on_hover_text(format!("{title} — {status_tip}"));
+                    }
+                    AppThemePreset::YouTube => {
+                        let yt_hdr = if app.yt_chat_live_mode { "Live chat ▾" } else { "Top chat ▾" };
+                        if ui
+                            .add(
+                                egui::Label::new(bold(yt_hdr, 12.5, p.text_primary))
+                                    .sense(Sense::click())
+                                    .wrap_mode(TextWrapMode::Truncate),
+                            )
+                            .on_hover_text(format!("Switch Top chat / Live chat ({title})"))
+                            .clicked()
+                        {
+                            app.yt_chat_live_mode = !app.yt_chat_live_mode;
+                        }
+                    }
+                    _ => {
+                        ui.add(egui::Label::new(bold(title, 13.0, label_color)).wrap_mode(TextWrapMode::Truncate))
+                            .on_hover_text(&status_tip);
+                    }
+                }
             },
         );
+
+        // Authentic Kick.com Leaderboard / Top Supporters compact pill strip (#191B1F)
+        if p.preset == AppThemePreset::Kick {
+            ui.add_space(4.0);
+            let mut leaders: Vec<(String, usize)> = app
+                .session_chat_counts
+                .iter()
+                .map(|(u, c)| (u.clone(), *c))
+                .collect();
+            leaders.sort_by(|a, b| b.1.cmp(&a.1));
+            leaders.truncate(3);
+
+            egui::Frame::new()
+                .fill(Color32::from_rgb(0x19, 0x1B, 0x1F))
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(bold("TOP", 9.5, KICK_GREEN));
+                        let medal_cols = [
+                            Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                            Color32::from_rgb(0xCB, 0xD5, 0xE1),
+                            Color32::from_rgb(0xD9, 0x77, 0x06),
+                        ];
+                        if leaders.is_empty() {
+                            ui.label(
+                                RichText::new("Leaderboard · Top Supporters")
+                                    .size(10.5)
+                                    .color(p.text_muted),
+                            );
+                        } else {
+                            for (rank, (user, count)) in leaders.iter().enumerate() {
+                                let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                                ui.painter().circle_filled(dr.center(), 3.0, medal_cols[rank]);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{user} ({count})"))
+                                            .size(10.5)
+                                            .color(p.text_primary),
+                                    )
+                                    .wrap_mode(TextWrapMode::Truncate),
+                                );
+                            }
+                        }
+                    });
+                });
+        }
 
         // Compact borderless ghost Quick Filter Strip (`All` | `Questions & @` | `VIP / Mod` | `Subs & Alerts`)
         ui.add_space(3.0);
@@ -594,6 +669,16 @@ pub fn render_chat_panel(
             if auth {
                 let input_id = Id::new((salt, "input"));
                 let focused = ui.memory(|m| m.has_focus(input_id));
+                let hint = match p.preset {
+                    AppThemePreset::Kick => "Send a message...",
+                    AppThemePreset::Twitch => "Send a message",
+                    AppThemePreset::YouTube => "Chat...",
+                    _ => "Send a message",
+                };
+                let send_lbl = match p.preset {
+                    AppThemePreset::Twitch => "Chat",
+                    _ => tr(lang, "chat_send"),
+                };
                 egui::Frame::new()
                     .fill(p.bg_surface)
                     .stroke(Stroke::new(p.border_w, if focused { p.accent } else { p.border }))
@@ -601,18 +686,17 @@ pub fn render_chat_panel(
                     .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let send_w = 58.0;
+                            let send_w = if p.preset == AppThemePreset::Twitch { 52.0 } else { 58.0 };
                             let w = (ui.available_width() - send_w - 10.0).max(40.0);
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut app.chat_input)
                                     .id(input_id)
                                     .frame(false)
-                                    .hint_text("Send a message")
+                                    .hint_text(hint)
                                     .desired_width(w),
                             );
-                            let send_lbl = tr(lang, "chat_send");
                             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            let clicked = cta_button(ui, send_lbl, ACCENT, ACCENT_TEXT, vec2(send_w, 26.0)).clicked();
+                            let clicked = cta_button(ui, send_lbl, p.accent, p.accent_text, vec2(send_w, 26.0)).clicked();
                             if (enter || clicked) && !app.chat_input.trim().is_empty() {
                                 send_text = Some(app.chat_input.trim().to_string());
                                 app.chat_input.clear();
@@ -716,9 +800,10 @@ pub fn render_chat_panel(
                     };
                     rendered_row += 1;
 
+                    let yt_avatar_pad = if p.preset == AppThemePreset::YouTube { 24.0 } else { 0.0 };
                     let resp = if !has_emotes {
                         let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = (w - 18.0).max(20.0);
+                        job.wrap.max_width = (w - 18.0 - yt_avatar_pad).max(20.0);
                         if show_ts {
                             job.append(
                                 &format!("{}  ", m.timestamp_hm),
@@ -805,7 +890,8 @@ pub fn render_chat_panel(
                             );
                         }
                         let galley = ui.painter().layout_job(job);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(w, galley.size().y + pad_y + 2.0), Sense::click());
+                        let row_h = (galley.size().y + pad_y + 2.0).max(if yt_avatar_pad > 0.0 { 24.0 } else { 0.0 });
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
                         let bg = if resp.hovered() || is_selected { p.bg_row_hover } else { zebra_bg };
                         if bg != Color32::TRANSPARENT {
                             ui.painter().rect_filled(rect, p.ctrl_radius, bg);
@@ -815,7 +901,13 @@ pub fn render_chat_panel(
                             let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(2.0, (rect.height() - 4.0).max(4.0)));
                             ui.painter().rect_filled(bar, CornerRadius::same(1), bar_col);
                         }
-                        ui.painter().galley(rect.min + vec2(8.0, pad_y * 0.5 + 1.0), galley, p.text_primary);
+                        if yt_avatar_pad > 0.0 {
+                            let ac = pos2(rect.left() + 15.0, rect.top() + pad_y * 0.5 + 10.0);
+                            ui.painter().circle_filled(ac, 9.0, user_col.gamma_multiply(0.85));
+                            let ch = m.user.chars().next().unwrap_or('U').to_uppercase().to_string();
+                            ui.painter().text(ac, Align2::CENTER_CENTER, ch, bold_font(9.5), Color32::WHITE);
+                        }
+                        ui.painter().galley(rect.min + vec2(8.0 + yt_avatar_pad, pad_y * 0.5 + 1.0), galley, p.text_primary);
                         resp
                     } else {
                         // Inline 7TV / BTTV / FFZ emote rendering row
@@ -827,6 +919,12 @@ pub fn render_chat_panel(
                             ui.set_width((w - 16.0).max(20.0));
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
+                                if yt_avatar_pad > 0.0 {
+                                    let (ar, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    ui.painter().circle_filled(ar.center(), 8.5, user_col.gamma_multiply(0.85));
+                                    let ch = m.user.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                    ui.painter().text(ar.center(), Align2::CENTER_CENTER, ch, bold_font(9.0), Color32::WHITE);
+                                }
                                 if show_ts {
                                     ui.label(RichText::new(&m.timestamp_hm).size((font_sz - 2.5).max(10.0)).color(p.text_dim));
                                 }
@@ -905,9 +1003,9 @@ pub fn render_chat_panel(
                     // Inline action bar: Pin-to-Reply (always) + 1-click moderation (when Twitch auth present)
                     if is_selected && !m.deleted {
                         egui::Frame::new()
-                            .fill(BG_BASE)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(CTRL_RADIUS)
+                            .fill(p.bg_base)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(p.ctrl_radius)
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {

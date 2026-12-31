@@ -30,8 +30,14 @@ fn inline_status_indicator(app: &StreamOxApp, ui: &mut egui::Ui) {
     let live = matches!(app.state, StreamState::Live { .. });
     let reconnecting = matches!(app.state, StreamState::Reconnecting { .. });
 
+    let live_color = match p.preset {
+        AppThemePreset::Twitch => Color32::from_rgb(0xEB, 0x04, 0x00),
+        AppThemePreset::YouTube => Color32::from_rgb(0xFF, 0x00, 0x00),
+        AppThemePreset::Kick => KICK_GREEN,
+        _ => LIVE_RED,
+    };
     let (col, label) = match &app.state {
-        StreamState::Live { test_mode: false } => (LIVE_RED, "LIVE"),
+        StreamState::Live { test_mode: false } => (live_color, "LIVE"),
         StreamState::Live { test_mode: true } => (AMBER, "TEST"),
         StreamState::Reconnecting { .. } => (AMBER, "RECONNECT"),
         StreamState::Starting => (AMBER, "STARTING"),
@@ -42,10 +48,28 @@ fn inline_status_indicator(app: &StreamOxApp, ui: &mut egui::Ui) {
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-        let dot_col = if live || reconnecting { col.gamma_multiply(pulse) } else { col };
-        ui.painter().circle_filled(dr.center(), 3.0, dot_col);
-        ui.label(bold(label, 11.0, if live || reconnecting { col } else { p.text_dim }));
+        let is_solid_live_pill = live
+            && matches!(app.state, StreamState::Live { test_mode: false })
+            && matches!(p.preset, AppThemePreset::Twitch | AppThemePreset::YouTube);
+        if is_solid_live_pill {
+            let cr = if p.preset == AppThemePreset::YouTube {
+                PILL_RADIUS
+            } else {
+                egui::CornerRadius::same(3)
+            };
+            egui::Frame::new()
+                .fill(live_color)
+                .corner_radius(cr)
+                .inner_margin(Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.label(bold("LIVE", 10.0, Color32::WHITE));
+                });
+        } else {
+            let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+            let dot_col = if live || reconnecting { col.gamma_multiply(pulse) } else { col };
+            ui.painter().circle_filled(dr.center(), 3.0, dot_col);
+            ui.label(bold(label, 11.0, if live || reconnecting { col } else { p.text_dim }));
+        }
         if live {
             ui.label(
                 RichText::new(fmt_uptime(app.stats.uptime_secs))
@@ -602,8 +626,18 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                     logo::show_logo(ui, 18.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(bold(brand.prefix, 14.5, p.text_primary));
-                        ui.label(bold(brand.suffix, 14.5, p.accent));
+                        let prefix_col = if p.preset == AppThemePreset::Kick {
+                            KICK_GREEN
+                        } else {
+                            p.text_primary
+                        };
+                        let suffix_col = if p.preset == AppThemePreset::Kick {
+                            Color32::WHITE
+                        } else {
+                            p.accent
+                        };
+                        ui.label(bold(brand.prefix, 14.5, prefix_col));
+                        ui.label(bold(brand.suffix, 14.5, suffix_col));
                     });
                     status_badge_frame(AMBER.gamma_multiply(0.12), AMBER.gamma_multiply(0.42))
                         .show(ui, |ui| {

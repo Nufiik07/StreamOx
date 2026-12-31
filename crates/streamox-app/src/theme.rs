@@ -202,77 +202,78 @@ pub fn build_palette(preset: AppThemePreset, custom: &CustomThemeConfig) -> Them
             is_pixel: false,
             hard_shadow: false,
         },
-        // Platform themes keep 95% identical neutral matte graphite — accent ONLY on Go Live CTA,
-        // 2px active indicator bars, and subtle active toggles.
+        // Authentic Kick.com studio aesthetic (#0B0E0F well, #14171A sidebars/chat, #191B1F cards/inputs, #24272C hairline, #53FC18 accent with #000000 text)
         AppThemePreset::Kick => ThemePalette {
             preset,
-            bg_base: BG_BASE,
-            bg_elevated: BG_ELEVATED,
-            bg_bar: BG_BAR,
-            bg_surface: BG_SURFACE,
-            bg_hover: BG_HOVER,
-            bg_row_hover: BG_ROW_HOVER,
-            border: BORDER,
-            border_hover: BORDER_HOVER,
+            bg_base: Color32::from_rgb(0x0B, 0x0E, 0x0F),
+            bg_elevated: Color32::from_rgb(0x14, 0x17, 0x1A),
+            bg_bar: Color32::from_rgb(0x14, 0x17, 0x1A),
+            bg_surface: Color32::from_rgb(0x19, 0x1B, 0x1F),
+            bg_hover: Color32::from_rgb(0x22, 0x25, 0x2B),
+            bg_row_hover: Color32::from_rgb(0x1C, 0x1F, 0x24),
+            border: Color32::from_rgb(0x24, 0x27, 0x2C),
+            border_hover: Color32::from_rgb(0x32, 0x37, 0x3E),
             accent: KICK_GREEN,
-            accent_hover: Color32::from_rgb(0x78, 0xFD, 0x47),
+            accent_hover: Color32::from_rgb(0x6D, 0xFD, 0x3B),
             accent_tint: Color32::from_rgba_unmultiplied(0x53, 0xFC, 0x18, 24),
-            accent_text: Color32::from_rgb(0x07, 0x12, 0x04),
-            text_primary: TEXT_PRIMARY,
-            text_muted: TEXT_MUTED,
-            text_dim: TEXT_DIM,
-            ctrl_radius: CornerRadius::same(4),
-            card_radius: CornerRadius::same(4),
+            accent_text: Color32::BLACK,
+            text_primary: Color32::from_rgb(0xF5, 0xF7, 0xFA),
+            text_muted: Color32::from_rgb(0x9C, 0xA3, 0xAF),
+            text_dim: Color32::from_rgb(0x6B, 0x72, 0x80),
+            ctrl_radius: CornerRadius::same(6),
+            card_radius: CornerRadius::same(8),
             border_w: 1.0,
             font_scale: 1.0,
             density: UiDensity::Normal,
             is_pixel: false,
             hard_shadow: false,
         },
+        // Authentic Twitch.tv studio aesthetic (#0E0E10 bg, #18181B sidebars/chat, #1F1F23 top bar/cards, #2F2F35 border, #9146FF purple)
         AppThemePreset::Twitch => ThemePalette {
             preset,
-            bg_base: BG_BASE,
-            bg_elevated: BG_ELEVATED,
-            bg_bar: BG_BAR,
-            bg_surface: BG_SURFACE,
-            bg_hover: BG_HOVER,
-            bg_row_hover: BG_ROW_HOVER,
-            border: BORDER,
-            border_hover: BORDER_HOVER,
+            bg_base: Color32::from_rgb(0x0E, 0x0E, 0x10),
+            bg_elevated: Color32::from_rgb(0x18, 0x18, 0x1B),
+            bg_bar: Color32::from_rgb(0x1F, 0x1F, 0x23),
+            bg_surface: Color32::from_rgb(0x1F, 0x1F, 0x23),
+            bg_hover: Color32::from_rgb(0x2A, 0x2A, 0x30),
+            bg_row_hover: Color32::from_rgb(0x23, 0x23, 0x28),
+            border: Color32::from_rgb(0x2F, 0x2F, 0x35),
+            border_hover: Color32::from_rgb(0x42, 0x42, 0x4B),
             accent: TWITCH_PURPLE,
-            accent_hover: Color32::from_rgb(0xA9, 0x70, 0xFF),
-            accent_tint: Color32::from_rgba_unmultiplied(0x91, 0x46, 0xFF, 28),
+            accent_hover: Color32::from_rgb(0xBF, 0x94, 0xFF),
+            accent_tint: Color32::from_rgba_unmultiplied(0x91, 0x46, 0xFF, 32),
             accent_text: Color32::WHITE,
-            text_primary: TEXT_PRIMARY,
-            text_muted: TEXT_MUTED,
-            text_dim: TEXT_DIM,
+            text_primary: Color32::from_rgb(0xEF, 0xEF, 0xF1),
+            text_muted: Color32::from_rgb(0xAD, 0xAD, 0xB8),
+            text_dim: Color32::from_rgb(0x76, 0x76, 0x82),
             ctrl_radius: CornerRadius::same(4),
-            card_radius: CornerRadius::same(4),
+            card_radius: CornerRadius::same(6),
             border_w: 1.0,
             font_scale: 1.0,
             density: UiDensity::Normal,
             is_pixel: false,
             hard_shadow: false,
         },
+        // Authentic YouTube Live / Studio aesthetic (#0F0F0F bg, #181818 sidebars, #212121 elevated cards/bars, #303030 hairlines, #FF0000 red, pill buttons)
         AppThemePreset::YouTube => ThemePalette {
             preset,
-            bg_base: BG_BASE,
-            bg_elevated: BG_ELEVATED,
-            bg_bar: BG_BAR,
-            bg_surface: BG_SURFACE,
-            bg_hover: BG_HOVER,
-            bg_row_hover: BG_ROW_HOVER,
-            border: BORDER,
-            border_hover: BORDER_HOVER,
-            accent: YOUTUBE_RED,
-            accent_hover: Color32::from_rgb(0xFF, 0x3B, 0x5C),
-            accent_tint: Color32::from_rgba_unmultiplied(0xFF, 0x00, 0x33, 28),
+            bg_base: Color32::from_rgb(0x0F, 0x0F, 0x0F),
+            bg_elevated: Color32::from_rgb(0x18, 0x18, 0x18),
+            bg_bar: Color32::from_rgb(0x21, 0x21, 0x21),
+            bg_surface: Color32::from_rgb(0x21, 0x21, 0x21),
+            bg_hover: Color32::from_rgb(0x2C, 0x2C, 0x2C),
+            bg_row_hover: Color32::from_rgb(0x24, 0x24, 0x24),
+            border: Color32::from_rgb(0x30, 0x30, 0x30),
+            border_hover: Color32::from_rgb(0x46, 0x46, 0x46),
+            accent: Color32::from_rgb(0xFF, 0x00, 0x00),
+            accent_hover: Color32::from_rgb(0xCC, 0x00, 0x00),
+            accent_tint: Color32::from_rgba_unmultiplied(0xFF, 0x00, 0x00, 30),
             accent_text: Color32::WHITE,
-            text_primary: TEXT_PRIMARY,
-            text_muted: TEXT_MUTED,
-            text_dim: TEXT_DIM,
-            ctrl_radius: CornerRadius::same(4),
-            card_radius: CornerRadius::same(4),
+            text_primary: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+            text_muted: Color32::from_rgb(0xAA, 0xAA, 0xAA),
+            text_dim: Color32::from_rgb(0x71, 0x71, 0x71),
+            ctrl_radius: CornerRadius::same(18),
+            card_radius: CornerRadius::same(12),
             border_w: 1.0,
             font_scale: 1.0,
             density: UiDensity::Normal,
@@ -557,12 +558,13 @@ pub fn fmt_uptime(secs: u64) -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
 }
 
-/// Surface color for the 44px far-left Activity Rail (`#111115`).
+/// Surface color for the 44px far-left Activity Rail.
 pub fn rail_bg(p: &ThemePalette) -> Color32 {
-    if p.preset == AppThemePreset::Custom || p.is_pixel {
-        shift_color(p.bg_elevated, -2)
-    } else {
-        BG_RAIL
+    match p.preset {
+        AppThemePreset::Kick | AppThemePreset::Twitch | AppThemePreset::YouTube => p.bg_elevated,
+        AppThemePreset::Custom => shift_color(p.bg_elevated, -2),
+        _ if p.is_pixel => shift_color(p.bg_elevated, -2),
+        _ => BG_RAIL,
     }
 }
 
@@ -582,21 +584,26 @@ pub fn footer_bg(p: &ThemePalette) -> Color32 {
 
 /// Hairline structural divider color (`1px`).
 pub fn hairline_border(p: &ThemePalette) -> Color32 {
-    if p.preset == AppThemePreset::Old {
-        YAMI_BORDER
-    } else if p.preset == AppThemePreset::Custom || p.is_pixel {
-        p.border
-    } else {
-        BORDER_HAIRLINE
+    match p.preset {
+        AppThemePreset::Old => YAMI_BORDER,
+        AppThemePreset::Kick
+        | AppThemePreset::Twitch
+        | AppThemePreset::YouTube
+        | AppThemePreset::Custom => p.border,
+        _ if p.is_pixel => p.border,
+        _ => BORDER_HAIRLINE,
     }
 }
 
-/// Subtle neutral active/selected row fill (`#252732` — paired with 2px left accent bar, no outline).
+/// Subtle neutral active/selected row fill (paired with 2px left accent bar, no outline).
 pub fn active_neutral_bg(p: &ThemePalette) -> Color32 {
-    if p.preset == AppThemePreset::Custom || p.is_pixel {
-        p.bg_hover
-    } else {
-        BG_ACTIVE_SUBTLE
+    match p.preset {
+        AppThemePreset::Kick
+        | AppThemePreset::Twitch
+        | AppThemePreset::YouTube
+        | AppThemePreset::Custom => p.bg_hover,
+        _ if p.is_pixel => p.bg_hover,
+        _ => BG_ACTIVE_SUBTLE,
     }
 }
 
@@ -1032,5 +1039,33 @@ mod tests {
         assert_eq!(obs_title_case("AUDIO MIXER"), "Audio Mixer");
         assert_eq!(obs_title_case("SCÉNY"), "Scény");
         assert_eq!(obs_title_case("StreamOx Chat"), "StreamOx Chat");
+    }
+
+    #[test]
+    fn authentic_platform_palettes_match_brand_specs() {
+        let kick = build_palette(AppThemePreset::Kick, &CustomThemeConfig::default());
+        assert_eq!(kick.bg_base, Color32::from_rgb(0x0B, 0x0E, 0x0F));
+        assert_eq!(kick.bg_elevated, Color32::from_rgb(0x14, 0x17, 0x1A));
+        assert_eq!(kick.bg_surface, Color32::from_rgb(0x19, 0x1B, 0x1F));
+        assert_eq!(kick.border, Color32::from_rgb(0x24, 0x27, 0x2C));
+        assert_eq!(kick.accent, Color32::from_rgb(0x53, 0xFC, 0x18));
+        assert_eq!(kick.accent_text, Color32::BLACK);
+
+        let twitch = build_palette(AppThemePreset::Twitch, &CustomThemeConfig::default());
+        assert_eq!(twitch.bg_base, Color32::from_rgb(0x0E, 0x0E, 0x10));
+        assert_eq!(twitch.bg_elevated, Color32::from_rgb(0x18, 0x18, 0x1B));
+        assert_eq!(twitch.bg_bar, Color32::from_rgb(0x1F, 0x1F, 0x23));
+        assert_eq!(twitch.border, Color32::from_rgb(0x2F, 0x2F, 0x35));
+        assert_eq!(twitch.accent, Color32::from_rgb(0x91, 0x46, 0xFF));
+        assert_eq!(twitch.accent_hover, Color32::from_rgb(0xBF, 0x94, 0xFF));
+        assert_eq!(twitch.accent_text, Color32::WHITE);
+
+        let yt = build_palette(AppThemePreset::YouTube, &CustomThemeConfig::default());
+        assert_eq!(yt.bg_base, Color32::from_rgb(0x0F, 0x0F, 0x0F));
+        assert_eq!(yt.bg_elevated, Color32::from_rgb(0x18, 0x18, 0x18));
+        assert_eq!(yt.bg_bar, Color32::from_rgb(0x21, 0x21, 0x21));
+        assert_eq!(yt.border, Color32::from_rgb(0x30, 0x30, 0x30));
+        assert_eq!(yt.accent, Color32::from_rgb(0xFF, 0x00, 0x00));
+        assert_eq!(yt.ctrl_radius, CornerRadius::same(18));
     }
 }

@@ -79,7 +79,7 @@ class DeckTab extends StatelessWidget {
                   ),
                   StudioActionTile(
                     label: snap.isRecording ? 'Stop Rec' : 'Record',
-                    icon: CupertinoIcons.record_circle,
+                    icon: CupertinoIcons.smallcircle_fill_circle,
                     danger: snap.isRecording,
                     onTap: () => client.sendCmd({'cmd': 'toggle_record'}),
                   ),

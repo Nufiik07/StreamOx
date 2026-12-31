@@ -6,13 +6,13 @@ use crate::icons::{self, Icon};
 use crate::logo;
 use crate::theme::*;
 use egui::{
-    pos2, vec2, Align, Align2, Color32, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
-    TextWrapMode, UiBuilder,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, RichText, Sense,
+    Stroke, StrokeKind, TextWrapMode, UiBuilder,
 };
 use crate::i18n::tr;
 use streamox_core::{
-    AlertKind, PetAction, SceneTransitionKind, SidebarPosition, StreamState, StudioLayoutKind,
-    ToolbarPosition, WorkspaceMode,
+    AlertKind, AppThemePreset, PetAction, SceneTransitionKind, SidebarPosition, StreamState,
+    StudioLayoutKind, ToolbarPosition, WorkspaceMode,
 };
 use streamox_overlay::{
     parse_hex_color, render_clean_surface_with_state, render_overlay_canvas, CountdownMode,
@@ -317,6 +317,24 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                             });
                     }
 
+                    // Authentic Platform Under-Canvas Stream Info Strip (KickOx / TwitchOx / YouTubeOx)
+                    if matches!(
+                        p.preset,
+                        AppThemePreset::Kick | AppThemePreset::Twitch | AppThemePreset::YouTube
+                    ) {
+                        egui::TopBottomPanel::bottom("platform_stream_info_strip")
+                            .exact_height(54.0)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(p.bg_elevated)
+                                    .inner_margin(Margin::symmetric(12, 6)),
+                            )
+                            .show_separator_line(false)
+                            .show_inside(ui, |ui| {
+                                platform_stream_info_strip(app, ui);
+                            });
+                    }
+
                     // Dominant 16:9 Stage occupying 65-75%+ of the center well (#09090B)
                     let pad = if edge_to_edge_studio { 10.0 } else { 8.0 };
                     let avail = ui.available_rect_before_wrap().shrink(pad);
@@ -326,6 +344,371 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 }
             }
         });
+}
+
+// ============================================================================
+// AUTHENTIC PLATFORM UNDER-CANVAS STREAM INFO STRIP (KickOx / TwitchOx / YouTubeOx)
+// ============================================================================
+
+fn platform_channel_name(app: &StreamOxApp, preset: AppThemePreset) -> String {
+    let raw = match preset {
+        AppThemePreset::Kick => app.config.kick_channel.trim().trim_start_matches('@'),
+        AppThemePreset::Twitch => app.config.twitch_channel.trim().trim_start_matches('#'),
+        AppThemePreset::YouTube => app.config.youtube_channel_or_video.trim(),
+        _ => "",
+    };
+    if !raw.is_empty() {
+        raw.to_string()
+    } else {
+        match preset {
+            AppThemePreset::Kick => "KickOx".to_string(),
+            AppThemePreset::Twitch => "TwitchOx".to_string(),
+            AppThemePreset::YouTube => "YouTubeOx".to_string(),
+            _ => "StreamOx".to_string(),
+        }
+    }
+}
+
+fn platform_tags(app: &StreamOxApp) -> Vec<String> {
+    let mut tags: Vec<String> = app
+        .config
+        .stream_tags
+        .split([',', ';'])
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .map(|s| s.to_string())
+        .collect();
+    if tags.is_empty() {
+        let cat = app.config.stream_category.trim();
+        if !cat.is_empty() && !cat.eq_ignore_ascii_case("Just Chatting") {
+            tags.push("Gaming".to_string());
+        } else {
+            tags.push("IRL".to_string());
+            tags.push("Gaming".to_string());
+        }
+    }
+    tags
+}
+
+fn paint_channel_avatar(
+    ui: &mut egui::Ui,
+    initial: char,
+    bg: Color32,
+    ring_col: Color32,
+    is_live: bool,
+    twitch_live_badge: bool,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 38.0), Sense::hover());
+    let center = pos2(rect.center().x, rect.center().y - if twitch_live_badge && is_live { 2.0 } else { 0.0 });
+    let r = 16.0;
+    let painter = ui.painter();
+    painter.circle_filled(center, r, bg);
+    painter.circle_stroke(
+        center,
+        r,
+        Stroke::new(if is_live { 2.0_f32 } else { 1.0_f32 }, ring_col),
+    );
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        initial.to_uppercase().to_string(),
+        bold_font(13.5),
+        Color32::WHITE,
+    );
+    if twitch_live_badge && is_live {
+        let badge = Rect::from_center_size(pos2(center.x, rect.bottom() - 5.0), vec2(28.0, 11.0));
+        painter.rect_filled(badge, CornerRadius::same(2), Color32::from_rgb(0xEB, 0x04, 0x00));
+        painter.text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            "LIVE",
+            bold_font(7.5),
+            Color32::WHITE,
+        );
+    }
+}
+
+fn platform_stream_info_strip(app: &mut StreamOxApp, ui: &mut egui::Ui) {
+    let p = palette();
+    let lang = app.config.language;
+    let full = ui.max_rect();
+    ui.painter().hline(
+        (full.left() - 12.0)..=(full.right() + 12.0),
+        full.top() - 5.5,
+        Stroke::new(1.0_f32, hairline_border(&p)),
+    );
+
+    let live = matches!(app.state, StreamState::Live { .. });
+    let rec_on = app.recorder.is_recording();
+    let channel = platform_channel_name(app, p.preset);
+    let initial = channel.chars().next().unwrap_or('S');
+    let title = if app.config.stream_title.trim().is_empty() {
+        format!("{channel} Live Stream")
+    } else {
+        app.config.stream_title.trim().to_string()
+    };
+    let category = if app.config.stream_category.trim().is_empty() {
+        "Just Chatting".to_string()
+    } else {
+        app.config.stream_category.trim().to_string()
+    };
+    let tags = platform_tags(app);
+    let active_chatters = app.session_chat_counts.len();
+    let viewers = if live { active_chatters.max(1) } else { active_chatters };
+
+    let right_reserve = match p.preset {
+        AppThemePreset::Kick => 226.0_f32,
+        AppThemePreset::Twitch => 176.0_f32,
+        AppThemePreset::YouTube => 210.0_f32,
+        _ => 180.0_f32,
+    }
+    .min(full.width() * 0.48);
+
+    let left_rect = Rect::from_min_max(
+        full.min,
+        pos2((full.right() - right_reserve - 8.0).max(full.left() + 120.0), full.bottom()),
+    );
+    let right_rect = Rect::from_min_max(pos2(left_rect.right() + 8.0, full.top()), full.max);
+
+    match p.preset {
+        AppThemePreset::Kick => {
+            // Left: Circular avatar + bold stream title + category/tag pills
+            ui.scope_builder(
+                UiBuilder::new().max_rect(left_rect).layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    paint_channel_avatar(
+                        ui,
+                        initial,
+                        Color32::from_rgb(0x19, 0x1B, 0x1F),
+                        if live { KICK_GREEN } else { p.border_hover },
+                        live,
+                        false,
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(bold(&title, 13.0, p.text_primary))
+                                .wrap_mode(TextWrapMode::Truncate),
+                        )
+                        .on_hover_text(&title);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(bold(&category, 11.0, KICK_GREEN));
+                            for tag in &tags {
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgb(0x19, 0x1B, 0x1F))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(6, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(tag).size(10.0).color(p.text_muted));
+                                    });
+                            }
+                        });
+                    });
+                },
+            );
+            // Right: Live viewer count (#53FC18) + Rec + Go Live (#53FC18 w/ pure black text)
+            ui.scope_builder(
+                UiBuilder::new().max_rect(right_rect).layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if live || matches!(app.state, StreamState::Starting | StreamState::Reconnecting { .. }) {
+                        if cta_button(ui, tr(lang, "end_stream"), LIVE_RED, Color32::WHITE, vec2(0.0, 26.0)).clicked() {
+                            app.stop_stream();
+                        }
+                    } else if cta_button(ui, tr(lang, "go_live"), KICK_GREEN, Color32::BLACK, vec2(0.0, 26.0)).clicked() {
+                        app.request_start_stream();
+                    }
+                    let rec_lbl = if rec_on { fmt_uptime(app.recorder.elapsed_secs()) } else { tr(lang, "rec").to_string() };
+                    let rec_bg = if rec_on { LIVE_RED.gamma_multiply(0.18) } else { Color32::from_rgb(0x19, 0x1B, 0x1F) };
+                    let rec_btn = ui.add(
+                        egui::Button::new(bold(rec_lbl, 11.0, if rec_on { LIVE_RED } else { p.text_primary }))
+                            .fill(rec_bg)
+                            .stroke(Stroke::new(1.0_f32, if rec_on { LIVE_RED } else { p.border }))
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(vec2(46.0, 26.0)),
+                    );
+                    if rec_btn.clicked() {
+                        app.toggle_recording();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (dr, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.2, if live { KICK_GREEN } else { p.text_dim });
+                        ui.label(
+                            RichText::new(format!("{viewers}"))
+                                .monospace()
+                                .strong()
+                                .size(12.0)
+                                .color(if live { KICK_GREEN } else { p.text_muted }),
+                        )
+                        .on_hover_text("Live viewers / active chatters");
+                    });
+                },
+            );
+        }
+        AppThemePreset::Twitch => {
+            let twitch_red = Color32::from_rgb(0xEB, 0x04, 0x00);
+            let twitch_link = Color32::from_rgb(0xBF, 0x94, 0xFF);
+            // Left: Avatar with red LIVE badge + title + #BF94FF category link + tag pills
+            ui.scope_builder(
+                UiBuilder::new().max_rect(left_rect).layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    paint_channel_avatar(
+                        ui,
+                        initial,
+                        Color32::from_rgb(0x26, 0x26, 0x2C),
+                        if live { twitch_red } else { TWITCH_PURPLE },
+                        live,
+                        true,
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(bold(&title, 13.0, p.text_primary))
+                                .wrap_mode(TextWrapMode::Truncate),
+                        )
+                        .on_hover_text(&title);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if ui
+                                .add(
+                                    egui::Label::new(bold(&category, 11.5, twitch_link))
+                                        .sense(Sense::click()),
+                                )
+                                .on_hover_text("Click to edit category in Creator Dashboard")
+                                .clicked()
+                            {
+                                app.config.workspace_mode = WorkspaceMode::Dashboard;
+                            }
+                            for tag in &tags {
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgb(0x29, 0x29, 0x2E))
+                                    .corner_radius(PILL_RADIUS)
+                                    .inner_margin(Margin::symmetric(7, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(bold(tag, 9.5, p.text_muted));
+                                    });
+                            }
+                        });
+                    });
+                },
+            );
+            // Right: Viewer count (#EB0400) + uptime counter
+            ui.scope_builder(
+                UiBuilder::new().max_rect(right_rect).layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(
+                        RichText::new(fmt_uptime(app.stats.uptime_secs))
+                            .monospace()
+                            .size(12.0)
+                            .color(p.text_primary),
+                    )
+                    .on_hover_text("Stream uptime");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (dr, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.5, if live { twitch_red } else { p.text_dim });
+                        ui.label(
+                            RichText::new(format!("{viewers}"))
+                                .monospace()
+                                .strong()
+                                .size(12.0)
+                                .color(if live { Color32::from_rgb(0xFF, 0x82, 0x80) } else { p.text_muted }),
+                        )
+                        .on_hover_text("Live viewers");
+                    });
+                },
+            );
+        }
+        AppThemePreset::YouTube => {
+            let yt_red = Color32::from_rgb(0xFF, 0x00, 0x00);
+            // Left: Avatar + stream title + pill Visibility selector (Public / Unlisted) + red LIVE badge
+            ui.scope_builder(
+                UiBuilder::new().max_rect(left_rect).layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    paint_channel_avatar(
+                        ui,
+                        initial,
+                        Color32::from_rgb(0x27, 0x27, 0x27),
+                        if live { yt_red } else { p.border_hover },
+                        live,
+                        false,
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.add(
+                            egui::Label::new(bold(&title, 13.0, p.text_primary))
+                                .wrap_mode(TextWrapMode::Truncate),
+                        )
+                        .on_hover_text(&title);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let vis_lbl = if app.yt_stream_unlisted { "Unlisted ▾" } else { "Public ▾" };
+                            let vis_btn = ui.add(
+                                egui::Button::new(RichText::new(vis_lbl).size(10.5).color(p.text_primary))
+                                    .fill(Color32::from_rgb(0x27, 0x27, 0x27))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(PILL_RADIUS)
+                                    .min_size(vec2(0.0, 18.0)),
+                            );
+                            if vis_btn.on_hover_text("Toggle stream visibility (Public / Unlisted)").clicked() {
+                                app.yt_stream_unlisted = !app.yt_stream_unlisted;
+                            }
+                            egui::Frame::new()
+                                .fill(if live { yt_red } else { Color32::from_rgb(0x27, 0x27, 0x27) })
+                                .corner_radius(PILL_RADIUS)
+                                .inner_margin(Margin::symmetric(8, 1))
+                                .show(ui, |ui| {
+                                    ui.label(bold(
+                                        if live { "LIVE" } else { "READY" },
+                                        9.5,
+                                        if live { Color32::WHITE } else { p.text_muted },
+                                    ));
+                                });
+                            ui.label(RichText::new(&category).size(10.5).color(p.text_muted));
+                        });
+                    });
+                },
+            );
+            // Right: Concurrent viewers & likes pill
+            ui.scope_builder(
+                UiBuilder::new().max_rect(right_rect).layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let likes = app.session_alerts_count;
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(0x27, 0x27, 0x27))
+                        .corner_radius(PILL_RADIUS)
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    RichText::new(format!("{viewers} watching"))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(p.text_primary),
+                                );
+                                ui.label(RichText::new("·").size(11.0).color(p.text_dim));
+                                ui.label(
+                                    RichText::new(format!("{likes} likes"))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                            });
+                        });
+                },
+            );
+        }
+        _ => {}
+    }
 }
 
 // ============================================================================
