@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Resolve Release Tag & Pre-release Flag
         id: meta
@@ -39,7 +39,7 @@ jobs:
           echo "prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -50,13 +50,70 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Prepare Android project & preserve custom AndroidManifest
+      - name: Ensure valid Android Gradle project & configure desugaring
         working-directory: mobile
         run: |
-          cp android/app/src/main/AndroidManifest.xml /tmp/StreamOxAndroidManifest.xml
-          flutter create --platforms=android --org dev.streamox --project-name streamox_mobile .
-          cp /tmp/StreamOxAndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          flutter pub get
+          if [ ! -f android/gradlew ]; then
+            if [ -f android/app/src/main/AndroidManifest.xml ]; then
+              cp android/app/src/main/AndroidManifest.xml /tmp/StreamOxAndroidManifest.xml
+            fi
+            flutter create --platforms=android --org dev.streamox --project-name streamox_mobile .
+            if [ -f /tmp/StreamOxAndroidManifest.xml ]; then
+              cp /tmp/StreamOxAndroidManifest.xml android/app/src/main/AndroidManifest.xml
+            fi
+          fi
+
+          # Ensure minSdk >= 23 and Java 8+ coreLibraryDesugaring for flutter_local_notifications & mobile_scanner
+          python3 - <<'PY'
+          import pathlib, re
+
+          kts = pathlib.Path("android/app/build.gradle.kts")
+          groovy = pathlib.Path("android/app/build.gradle")
+
+          if kts.exists():
+              txt = kts.read_text(encoding="utf-8")
+              txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 23", txt)
+              if "isCoreLibraryDesugaringEnabled" not in txt:
+                  txt = txt.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in txt:
+                  if "\ndependencies {" in txt:
+                      txt = txt.replace(
+                          "\ndependencies {",
+                          '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
+                          1,
+                      )
+                  else:
+                      txt += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+              kts.write_text(txt, encoding="utf-8")
+          elif groovy.exists():
+              txt = groovy.read_text(encoding="utf-8")
+              txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 23", txt)
+              txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 23", txt)
+              if "coreLibraryDesugaringEnabled" not in txt:
+                  txt = txt.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        coreLibraryDesugaringEnabled true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in txt:
+                  if "\ndependencies {" in txt:
+                      txt = txt.replace(
+                          "\ndependencies {",
+                          "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'",
+                          1,
+                      )
+                  else:
+                      txt += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+              groovy.write_text(txt, encoding="utf-8")
+          PY
+
+      - name: Fetch Flutter dependencies
+        working-directory: mobile
+        run: flutter pub get
 
       - name: Analyze & run Flutter unit/widget tests
         working-directory: mobile
@@ -70,8 +127,9 @@ jobs:
           flutter build apk --release
           mkdir -p ../dist
           TAG="${{ steps.meta.outputs.tag }}"
+          cp build/app/outputs/flutter-apk/app-release.apk "../dist/StreamOx-Mobile-Beta.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "../dist/StreamOx-Mobile-${TAG}.apk"
-          sha256sum "../dist/StreamOx-Mobile-${TAG}.apk" > "../dist/StreamOx-Mobile-${TAG}.apk.sha256"
+          sha256sum "../dist/StreamOx-Mobile-${TAG}.apk" "../dist/StreamOx-Mobile-Beta.apk" > "../dist/StreamOx-Mobile-${TAG}.apk.sha256"
 
       - name: Attach APK to GitHub Release
         uses: softprops/action-gh-release@v2

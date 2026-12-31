@@ -128,7 +128,7 @@ class _ChatTabState extends State<ChatTab> {
                                 margin: const EdgeInsets.only(right: 6),
                                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                 decoration: BoxDecoration(
-                                  color: badgeColor.withOpacity(0.2),
+                                  color: badgeColor.withValues(alpha: 0.2),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(

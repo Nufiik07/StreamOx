@@ -23,13 +23,21 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>StreamOx uses the camera to scan your StreamOx Desktop QR pairing code.</string>
+	<string>StreamOx uses the camera for Direct Phone Live Broadcasting (RTMP/SRT) and scanning your StreamOx Desktop QR pairing code.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>StreamOx uses the microphone to capture live audio when streaming directly from your phone.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>StreamOx uses GPS only when you toggle Live IRL Map sharing (with Home Privacy Zone anti-dox protection).</string>
+	<string>StreamOx uses GPS only when you enable Live IRL Map sharing (protected by your Home Privacy Zone).</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>StreamOx connects to Bluetooth Heart Rate straps and smartwatches (BLE 0x180D) for your live BPM overlay.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>StreamOx connects to your Home PC on local Wi-Fi and sends Wake-on-LAN packets.</string>
+	<string>StreamOx connects to your Home PC on local Wi-Fi, streams SRT video, and sends Wake-on-LAN packets.</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

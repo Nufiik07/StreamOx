@@ -1,5 +1,5 @@
 name: streamox_mobile
-description: StreamOx Mobile (Beta) — Native Flutter Android & iOS companion for StreamOx Desktop.
+description: StreamOx Mobile (Beta) — Native Flutter iOS & Android Pro Studio and Direct Phone Broadcaster.
 publish_to: 'none'
 version: 1.5.0-beta.1+1
 
@@ -11,17 +11,20 @@ dependencies:
     sdk: flutter
   http: ^1.2.2
   web_socket_channel: ^3.0.1
-  shared_preferences: ^2.3.2
-  flutter_local_notifications: ^17.2.3
-  timezone: ^0.9.4
-  mobile_scanner: ^5.2.3
-  geolocator: ^13.0.1
-  flutter_blue_plus: ^1.32.12
+  shared_preferences: ^2.3.3
+  flutter_secure_storage: ^9.2.4
+  flutter_local_notifications: ^18.0.1
+  timezone: ^0.10.0
+  mobile_scanner: ^6.0.6
+  geolocator: ^13.0.2
+  flutter_blue_plus: ^1.35.3
+  camera: ^0.11.0+2
+  battery_plus: ^6.2.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_lints: ^5.0.0
 
 flutter:
   uses-material-design: true

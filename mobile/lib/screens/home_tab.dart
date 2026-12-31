@@ -218,7 +218,7 @@ class _HomeTabState extends State<HomeTab> {
                           FractionallySizedBox(
                             alignment: Alignment.centerLeft,
                             widthFactor: _holdProgress.clamp(0.0, 1.0),
-                            child: Container(color: Colors.white.withOpacity(0.28)),
+                            child: Container(color: Colors.white.withValues(alpha: 0.28)),
                           ),
                         Center(
                           child: Text(
@@ -297,8 +297,8 @@ class _CheckChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: col.withOpacity(0.12),
-        border: Border.all(color: col.withOpacity(0.45)),
+        color: col.withValues(alpha: 0.12),
+        border: Border.all(color: col.withValues(alpha: 0.45)),
         borderRadius: BorderRadius.circular(6),
       ),
       child: Row(
