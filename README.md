@@ -8,16 +8,16 @@
 
 <br />
 
-[![Public Beta](https://img.shields.io/badge/Status-Public%20Beta-F59E0B?style=flat-square&labelColor=111114)](https://github.com/Nufiik07/streamox/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/Nufiik07/streamox/ci.yml?branch=main&label=CI&style=flat-square&labelColor=111114)](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Nufiik07/streamox?include_prereleases&label=Release&style=flat-square&labelColor=111114&color=3B82F6)](https://github.com/Nufiik07/streamox/releases)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-3B82F6?style=flat-square&labelColor=111114)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Nufiik07/streamox/ci.yml?branch=main&label=CI&style=flat-square&labelColor=111114)](https://github.com/Nufiik07/streamox/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/github/license/Nufiik07/streamox?label=License&style=flat-square&labelColor=111114&color=3B82F6)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/Nufiik07/streamox?style=flat-square&labelColor=111114&color=F59E0B)](https://github.com/Nufiik07/streamox/stargazers)
+[![MCP Ready](https://img.shields.io/badge/MCP-Ready-10B981?style=flat-square&labelColor=111114)](docs/MCP_GUIDE.md)
 [![Pure Rust](https://img.shields.io/badge/Rust-100%25%20Native-10B981?style=flat-square&labelColor=111114)](Cargo.toml)
-[![RAM](https://img.shields.io/badge/Memory-~75%20MB%20RAM-232329?style=flat-square&labelColor=111114)](#why-streamox)
 
 <br />
 
-[Download Beta](#quick-start) &middot; [Features](#features) &middot; [Screenshots](#screenshots) &middot; [OBS Migration](#obs-migration) &middot; [License](#license)
+[Download Beta](#quick-start) &middot; [Features](#features) &middot; [Screenshots](#screenshots) &middot; [MCP Guide](docs/MCP_GUIDE.md) &middot; [Contributing](CONTRIBUTING.md) &middot; [License](#license)
 
 </div>
 
@@ -75,7 +75,30 @@
 
 ## Screenshots
 
-Real desktop captures of `streamox.exe` (`studio.png`, `kickox.png`, `classic-easy.png`, `dashboard.png`) can be dropped into [`docs/screenshots/`](docs/screenshots/README.md) — StreamOx never ships synthetic wireframe mockups.
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/screenshots/classic-obs.png"><img src="docs/screenshots/classic-obs.png" alt="StreamOx Classic OBS 32 Mode" width="100%" /></a><br />
+      <sub><strong>Classic OBS 32 Mode (Default)</strong> — Yami dark docks, vertical stereo WASAPI mixer &amp; unified chat</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/screenshots/studio.png"><img src="docs/screenshots/studio.png" alt="StreamOx Modern Pro Studio" width="100%" /></a><br />
+      <sub><strong>Modern Pro Studio</strong> — Edge-to-edge graphite layout, Activity Rail &amp; multi-layer stage</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/screenshots/kickox.png"><img src="docs/screenshots/kickox.png" alt="KickOx Platform Studio" width="100%" /></a><br />
+      <sub><strong>KickOx / TwitchOx / YouTubeOx</strong> — Authentic platform palettes, stream bars &amp; native chat docks</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/screenshots/marketplace.png"><img src="docs/screenshots/marketplace.png" alt="StreamOx Free Overlay Packs" width="100%" /></a><br />
+      <sub><strong>100% Free Overlay Packs</strong> — 9 bespoke animated packs with 1-click install &amp; color sync</sub>
+    </td>
+  </tr>
+</table>
+
+<sub>Real desktop PNG captures live in [`docs/screenshots/`](docs/screenshots/README.md).</sub>
 
 ---
 
@@ -131,20 +154,23 @@ cargo build --release --workspace
 
 Binaries are written to `target\release\streamox.exe` and `target\release\streamox-mcp.exe`.
 
-**MCP Client Configuration (Claude Desktop / Codex / Cursor):**
+**MCP Client Configuration (Claude Desktop / Claude Code / Codex / Cursor):**
 
 ```json
 {
   "mcpServers": {
     "streamox": {
       "command": "C:\\path\\to\\streamox-mcp.exe",
+      "args": [],
       "env": {
-        "STREAMOX_URL": "http://127.0.0.1:8787"
+        "STREAMOX_MCP_URL": "http://127.0.0.1:8787/mcp"
       }
     }
   }
 }
 ```
+
+See the full **[StreamOx MCP Guide](docs/MCP_GUIDE.md)** for Claude Desktop setup, all 12 tools, and 8 copy-paste prompt examples. Interested in contributing code, themes, or translations? Read **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 </details>
 

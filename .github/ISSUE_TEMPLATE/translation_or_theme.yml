@@ -1,0 +1,60 @@
+name: Translation or Custom Theme (.soxtheme)
+description: No coding required! Fix/improve any of the 26 UI languages or share a custom .soxtheme color preset
+title: "[Community]: "
+labels: ["community", "i18n-or-theme"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Welcome! You **do not need to know Rust** to help improve StreamOx's 26 languages or contribute a `.soxtheme` UI color preset. See [`CONTRIBUTING.md`](../../CONTRIBUTING.md) for quick tips.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Contribution Type
+      options:
+        - Fix or improve an existing translation (26 supported locales)
+        - Request or contribute a new language
+        - Share a custom .soxtheme UI color preset
+    validations:
+      required: true
+  - type: input
+    id: locale
+    attributes:
+      label: Language / Locale Code (for translations)
+      description: "e.g. sk (Slovenčina), de (Deutsch), pl (Polski), uk (Українська) — see crates/streamox-app/locales/"
+      placeholder: "e.g. sk — Slovenčina"
+    validations:
+      required: false
+  - type: textarea
+    id: translation_notes
+    attributes:
+      label: Suggested Translation Changes (for translations)
+      description: List the current text (or JSON key) and your improved natural streaming translation.
+      placeholder: |
+        - `start_recording`: "Current text" -> "Better natural wording"
+        - `audio_mixer`: ...
+    validations:
+      required: false
+  - type: textarea
+    id: soxtheme_json
+    attributes:
+      label: Exported .soxtheme JSON (for custom themes)
+      description: "In StreamOx: Settings -> Appearance & Layout -> Customize UI -> Export Theme (.soxtheme), then paste the JSON here."
+      placeholder: |
+        {
+          "format": "streamox_theme_v1",
+          "theme": {
+            "name": "My Studio Theme",
+            ...
+          }
+        }
+      render: json
+    validations:
+      required: false
+  - type: textarea
+    id: preview
+    attributes:
+      label: Screenshot / Preview (optional)
+      description: Drag and drop a screenshot of your custom theme or the clipped/mistranslated UI string.
+    validations:
+      required: false

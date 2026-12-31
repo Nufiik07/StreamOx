@@ -1,9 +1,16 @@
 ## Summary
-- Briefly describe what this PR adds or fixes.
+- Briefly describe what this PR adds, fixes, or improves.
+
+## Type of Change
+- [ ] Bug fix
+- [ ] New feature / enhancement
+- [ ] Translation (`crates/streamox-app/locales/*.json`) or `.soxtheme` preset
+- [ ] Documentation / MCP guide
 
 ## Checklist
-- [ ] Pure native Rust (`egui`/`eframe`) — zero Electron/WebView/CEF bloat added.
-- [ ] `cargo test --workspace` passes with 0 failures and 0 warnings.
-- [ ] `cargo build --release` succeeds cleanly.
-- [ ] Verified no personal secrets (`config.toml`, stream keys, OAuth tokens, local paths) are included.
-- [ ] I confirm my contribution is original work licensed under **GNU AGPL-3.0-only** and agrees with [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`TRADEMARK.md`](TRADEMARK.md).
+- [ ] `cargo test --workspace` passes with **0 failures** and **0 warnings**.
+- [ ] `cargo build --release --workspace` succeeds with **0 warnings**.
+- [ ] Pure native Rust (`egui` / `eframe`) — zero Electron/WebView/CEF overhead added.
+- [ ] Screenshot or short clip attached (required if UI, themes, or overlays changed).
+- [ ] No personal secrets (`config.toml`, stream keys, OAuth tokens, local paths) committed.
+- [ ] Original contribution licensed under **GNU AGPL-3.0-only** in accordance with [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`TRADEMARK.md`](TRADEMARK.md).
