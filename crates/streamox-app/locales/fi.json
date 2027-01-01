@@ -227,5 +227,19 @@
   "test_follow": "Testaa seuraaja",
   "test_raid": "Testaa raid",
   "pack_accent_color": "Paketin korostusväri",
-  "sync_ui_accent": "Synkronoi UI:n kanssa"
+  "sync_ui_accent": "Synkronoi UI:n kanssa",
+  "prop_window": "Ikkuna",
+  "prop_window_match_priority": "Ikkunan täsmäysprioriteetti",
+  "match_exact_title": "Täsmää otsikko, muuten älä etsi mitään",
+  "match_same_class": "Täsmää otsikko, muuten samantyyppinen ikkuna",
+  "match_same_exe": "Täsmää otsikko, muuten sama suoritettava tiedosto",
+  "prop_mode": "Tila",
+  "game_mode_fullscreen": "Kaappaa mikä tahansa koko näytön sovellus",
+  "game_mode_specific": "Kaappaa tietty ikkuna",
+  "game_mode_hotkey": "Kaappaa aktiivinen ikkuna pikanäppäimellä",
+  "capture_audio_beta": "Kaappaa ääni (BETA)",
+  "capture_cursor": "Kaappaa osoitin",
+  "limit_capture_fps": "Rajoita kaappauksen kuvataajuutta",
+  "allow_transparency": "Salli läpinäkyvyys",
+  "anti_cheat_hook": "Käytä anti-cheat-yhteensopivaa hookia"
 }

@@ -227,5 +227,19 @@
   "test_follow": "Test follow",
   "test_raid": "Test raid",
   "pack_accent_color": "Pack-accentkleur",
-  "sync_ui_accent": "Synchroniseer met UI"
+  "sync_ui_accent": "Synchroniseer met UI",
+  "prop_window": "Venster",
+  "prop_window_match_priority": "Vensterovereenkomst-prioriteit",
+  "match_exact_title": "Titel moet overeenkomen, anders niets vinden",
+  "match_same_class": "Titel matchen, anders venster van hetzelfde type",
+  "match_same_exe": "Titel matchen, anders zelfde uitvoerbare bestand",
+  "prop_mode": "Modus",
+  "game_mode_fullscreen": "Elke volledig-schermtoepassing opnemen",
+  "game_mode_specific": "Specifiek venster opnemen",
+  "game_mode_hotkey": "Voorgrondvenster opnemen met sneltoets",
+  "capture_audio_beta": "Audio opnemen (BETA)",
+  "capture_cursor": "Cursor opnemen",
+  "limit_capture_fps": "Opname-framerate beperken",
+  "allow_transparency": "Transparantie toestaan",
+  "anti_cheat_hook": "Anti-cheat compatibiliteitshook gebruiken"
 }

@@ -10,7 +10,7 @@ use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Margin, Order, Rect, RichText,
     Sense, Stroke, StrokeKind,
 };
-use streamox_core::AlertKind;
+use streamox_core::{AlertKind, GameCaptureMode, WindowMatchPriority};
 use streamox_overlay::{
     parse_hex_color, render_clean_surface_with_state, AlertEntranceAnim, AlertVisualStyle,
     CountdownMode, OverlayScene, OverlayWidget, WidgetKind,
@@ -148,6 +148,7 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
     let mut do_ok = false;
     let mut do_cancel = false;
     let mut do_defaults = false;
+    let mut do_refresh_windows = false;
     let mut pick_file_path: Option<String> = None;
     let mut fire_test_alert_kind: Option<AlertKind> = None;
 
@@ -308,35 +309,183 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                                             ui.checkbox(capture_cursor, "Capture Cursor");
                                         });
                                     }
-                                    WidgetKind::WindowCapture { title, exe_name, capture_cursor } => {
-                                        prop_row(ui, "Window", |ui, cw| {
-                                            let cur = if exe_name.is_empty() { title.clone() } else { format!("{title} ({exe_name})") };
+                                    WidgetKind::WindowCapture {
+                                        title,
+                                        window_class,
+                                        exe_name,
+                                        match_priority,
+                                        capture_cursor,
+                                    } => {
+                                        prop_row(ui, tr(lang, "prop_window"), |ui, cw| {
+                                            let cur = if !exe_name.is_empty() && !title.is_empty() {
+                                                format!("[{exe_name}]: {title}")
+                                            } else if !exe_name.is_empty() {
+                                                format!("[{exe_name}]")
+                                            } else {
+                                                "Select window...".into()
+                                            };
                                             egui::ComboBox::from_id_salt("obs_prop_win")
-                                                .selected_text(if cur.is_empty() { "Select window...".into() } else { cur })
-                                                .width(cw)
+                                                .selected_text(cur)
+                                                .width((cw - 34.0).max(120.0))
                                                 .show_ui(ui, |ui| {
                                                     for win in &visible_wins {
-                                                        let lbl = format!("{} ({})", win.title.chars().take(28).collect::<String>(), win.exe_name);
-                                                        if ui.selectable_label(*exe_name == win.exe_name && *title == win.title, lbl).clicked() {
+                                                        let lbl = win.display_label();
+                                                        let sel = *exe_name == win.exe_name && *title == win.title;
+                                                        if ui.selectable_label(sel, lbl).clicked() {
                                                             *title = win.title.clone();
                                                             *exe_name = win.exe_name.clone();
+                                                            *window_class = win.window_class.clone();
                                                         }
+                                                    }
+                                                });
+                                            if obs_btn(ui, "↻", false, 28.0).on_hover_text("Refresh running windows").clicked() {
+                                                do_refresh_windows = true;
+                                            }
+                                        });
+                                        prop_row(ui, tr(lang, "prop_window_match_priority"), |ui, cw| {
+                                            egui::ComboBox::from_id_salt("obs_prop_win_prio")
+                                                .selected_text(tr(lang, match_priority.i18n_key()))
+                                                .width(cw)
+                                                .show_ui(ui, |ui| {
+                                                    for mp in WindowMatchPriority::all() {
+                                                        ui.selectable_value(match_priority, mp, tr(lang, mp.i18n_key()));
                                                     }
                                                 });
                                         });
                                         prop_row(ui, "Cursor", |ui, _| {
-                                            ui.checkbox(capture_cursor, "Capture Cursor");
+                                            ui.checkbox(capture_cursor, tr(lang, "capture_cursor"));
                                         });
                                     }
-                                    WidgetKind::GameCapture { exe_name, auto_detect_foreground, capture_cursor } => {
-                                        prop_row(ui, "Mode", |ui, _| {
-                                            ui.checkbox(auto_detect_foreground, "Auto-detect foreground game");
+                                    WidgetKind::GameCapture {
+                                        mode,
+                                        window_title,
+                                        window_class,
+                                        exe_name,
+                                        match_priority,
+                                        auto_detect_foreground,
+                                        capture_cursor,
+                                        capture_audio,
+                                        limit_framerate,
+                                        allow_transparency,
+                                        anti_cheat_hook,
+                                    } => {
+                                        prop_row(ui, tr(lang, "prop_mode"), |ui, cw| {
+                                            egui::ComboBox::from_id_salt("obs_prop_game_mode")
+                                                .selected_text(tr(lang, mode.i18n_key()))
+                                                .width(cw)
+                                                .show_ui(ui, |ui| {
+                                                    for gm in GameCaptureMode::all() {
+                                                        if ui.selectable_value(mode, gm, tr(lang, gm.i18n_key())).clicked() {
+                                                            *auto_detect_foreground = gm == GameCaptureMode::AnyFullscreen;
+                                                        }
+                                                    }
+                                                });
                                         });
-                                        prop_row(ui, "Executable", |ui, cw| {
-                                            ui.add(egui::TextEdit::singleline(exe_name).desired_width(cw));
+                                        if *mode == GameCaptureMode::SpecificWindow {
+                                            prop_row(ui, tr(lang, "prop_window"), |ui, cw| {
+                                                let cur = if !exe_name.is_empty() && !window_title.is_empty() {
+                                                    format!("[{exe_name}]: {window_title}")
+                                                } else if !exe_name.is_empty() {
+                                                    format!("[{exe_name}]")
+                                                } else {
+                                                    "Select window...".into()
+                                                };
+                                                egui::ComboBox::from_id_salt("obs_prop_game_win")
+                                                    .selected_text(cur)
+                                                    .width((cw - 34.0).max(120.0))
+                                                    .show_ui(ui, |ui| {
+                                                        for win in &visible_wins {
+                                                            let lbl = win.display_label();
+                                                            let sel = *exe_name == win.exe_name && *window_title == win.title;
+                                                            if ui.selectable_label(sel, lbl).clicked() {
+                                                                *window_title = win.title.clone();
+                                                                *exe_name = win.exe_name.clone();
+                                                                *window_class = win.window_class.clone();
+                                                            }
+                                                        }
+                                                    });
+                                                if obs_btn(ui, "↻", false, 28.0).on_hover_text("Refresh running windows").clicked() {
+                                                    do_refresh_windows = true;
+                                                }
+                                            });
+                                            prop_row(ui, tr(lang, "prop_window_match_priority"), |ui, cw| {
+                                                egui::ComboBox::from_id_salt("obs_prop_game_prio")
+                                                    .selected_text(tr(lang, match_priority.i18n_key()))
+                                                    .width(cw)
+                                                    .show_ui(ui, |ui| {
+                                                        for mp in WindowMatchPriority::all() {
+                                                            ui.selectable_value(match_priority, mp, tr(lang, mp.i18n_key()));
+                                                        }
+                                                    });
+                                            });
+                                        }
+                                        prop_row(ui, "", |ui, _| {
+                                            ui.checkbox(capture_audio, tr(lang, "capture_audio_beta"));
                                         });
-                                        prop_row(ui, "Cursor", |ui, _| {
-                                            ui.checkbox(capture_cursor, "Capture Cursor");
+                                        prop_row(ui, "", |ui, _| {
+                                            ui.checkbox(capture_cursor, tr(lang, "capture_cursor"));
+                                        });
+                                        prop_row(ui, "", |ui, _| {
+                                            ui.checkbox(limit_framerate, tr(lang, "limit_capture_fps"));
+                                        });
+                                        prop_row(ui, "", |ui, _| {
+                                            ui.checkbox(allow_transparency, tr(lang, "allow_transparency"));
+                                        });
+                                        prop_row(ui, "", |ui, _| {
+                                            ui.checkbox(anti_cheat_hook, tr(lang, "anti_cheat_hook"));
+                                        });
+                                    }
+                                    WidgetKind::AppAudioSource {
+                                        app_name,
+                                        window_title,
+                                        window_class,
+                                        exe_name,
+                                        match_priority,
+                                        gain_pct,
+                                        muted,
+                                        vod_track,
+                                    } => {
+                                        prop_row(ui, tr(lang, "prop_window"), |ui, cw| {
+                                            let cur = if !exe_name.is_empty() && !window_title.is_empty() {
+                                                format!("[{exe_name}]: {window_title}")
+                                            } else if !exe_name.is_empty() {
+                                                format!("[{exe_name}]")
+                                            } else {
+                                                "Select window...".into()
+                                            };
+                                            egui::ComboBox::from_id_salt("obs_prop_app_audio_win")
+                                                .selected_text(cur)
+                                                .width((cw - 34.0).max(120.0))
+                                                .show_ui(ui, |ui| {
+                                                    for win in &visible_wins {
+                                                        let lbl = win.display_label();
+                                                        let sel = *exe_name == win.exe_name && *window_title == win.title;
+                                                        if ui.selectable_label(sel, lbl).clicked() {
+                                                            *window_title = win.title.clone();
+                                                            *exe_name = win.exe_name.clone();
+                                                            *window_class = win.window_class.clone();
+                                                            *app_name = win.exe_name.trim_end_matches(".exe").to_string();
+                                                        }
+                                                    }
+                                                });
+                                            if obs_btn(ui, "↻", false, 28.0).on_hover_text("Refresh running windows").clicked() {
+                                                do_refresh_windows = true;
+                                            }
+                                        });
+                                        prop_row(ui, tr(lang, "prop_window_match_priority"), |ui, cw| {
+                                            egui::ComboBox::from_id_salt("obs_prop_app_audio_prio")
+                                                .selected_text(tr(lang, match_priority.i18n_key()))
+                                                .width(cw)
+                                                .show_ui(ui, |ui| {
+                                                    for mp in WindowMatchPriority::all() {
+                                                        ui.selectable_value(match_priority, mp, tr(lang, mp.i18n_key()));
+                                                    }
+                                                });
+                                        });
+                                        prop_row(ui, "Gain", |ui, _| {
+                                            slim_fader(ui, gain_pct, 0.0, 150.0, 160.0);
+                                            ui.checkbox(muted, "Mute");
+                                            ui.checkbox(vod_track, "VOD Track");
                                         });
                                     }
                                     WidgetKind::BrowserSourceWidget { url, css_note, width_px, height_px, muted } => {
@@ -676,6 +825,10 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                 });
         });
 
+    if do_refresh_windows {
+        app.refresh_visible_windows();
+    }
+
     if let Some(kind) = fire_test_alert_kind {
         app.trigger_test_alert(kind);
     }
@@ -696,8 +849,53 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
             s.reset_widget_transform(&wid);
             if let Some(w) = s.find_widget_mut(&wid) {
                 w.opacity = 1.0;
+                match &mut w.kind {
+                    WidgetKind::GameCapture {
+                        mode,
+                        match_priority,
+                        auto_detect_foreground,
+                        capture_cursor,
+                        capture_audio,
+                        limit_framerate,
+                        allow_transparency,
+                        anti_cheat_hook,
+                        ..
+                    } => {
+                        *mode = GameCaptureMode::AnyFullscreen;
+                        *match_priority = WindowMatchPriority::SameExecutable;
+                        *auto_detect_foreground = true;
+                        *capture_cursor = true;
+                        *capture_audio = false;
+                        *limit_framerate = false;
+                        *allow_transparency = false;
+                        *anti_cheat_hook = true;
+                    }
+                    WidgetKind::AppAudioSource {
+                        match_priority,
+                        gain_pct,
+                        muted,
+                        vod_track,
+                        ..
+                    } => {
+                        *match_priority = WindowMatchPriority::SameExecutable;
+                        *gain_pct = 100.0;
+                        *muted = false;
+                        *vod_track = true;
+                    }
+                    WidgetKind::WindowCapture {
+                        match_priority,
+                        capture_cursor,
+                        ..
+                    } => {
+                        *match_priority = WindowMatchPriority::SameExecutable;
+                        *capture_cursor = true;
+                    }
+                    _ => {}
+                }
             }
         }
+        app.sync_scene_audio_channels();
+        app.sync_preview_target();
     } else if do_cancel {
         if let Some(backup) = app.obs_classic.properties_backup.take() {
             if let Some(w) = app.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&wid)) {
@@ -709,6 +907,8 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
         app.obs_classic.properties_backup = None;
         app.obs_classic.properties_widget_id = None;
         app.editor.dirty = true;
+        app.sync_scene_audio_channels();
+        app.sync_preview_target();
         app.save_scenes_quiet();
     }
 }

@@ -40,6 +40,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Keep real documentation screenshots tracked
+!docs/screenshots/*.png
+
 # Flutter Mobile build outputs
 mobile/build/
 mobile/.dart_tool/

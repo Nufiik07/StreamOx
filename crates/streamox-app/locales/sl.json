@@ -227,5 +227,19 @@
   "test_follow": "Test sledenja",
   "test_raid": "Test raida",
   "pack_accent_color": "Poudarna barva paketa",
-  "sync_ui_accent": "Sinhroniziraj z UI"
+  "sync_ui_accent": "Sinhroniziraj z UI",
+  "prop_window": "Okno",
+  "prop_window_match_priority": "Prioriteta ujemanja okna",
+  "match_exact_title": "Ujemanje naslova, sicer ne najdi ničesar",
+  "match_same_class": "Ujemanje naslova, sicer okno iste vrste",
+  "match_same_exe": "Ujemanje naslova, sicer okno istega programa",
+  "prop_mode": "Način",
+  "game_mode_fullscreen": "Zajemi katerokoli celozaslonsko aplikacijo",
+  "game_mode_specific": "Zajemi določeno okno",
+  "game_mode_hotkey": "Zajemi aktivno okno s bližnjico",
+  "capture_audio_beta": "Zajemi zvok (BETA)",
+  "capture_cursor": "Zajemi kazalec",
+  "limit_capture_fps": "Omeji hitrost sličic zajema",
+  "allow_transparency": "Dovoli prosojnost",
+  "anti_cheat_hook": "Uporabi anti-cheat združljiv hook"
 }

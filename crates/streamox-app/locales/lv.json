@@ -227,5 +227,19 @@
   "test_follow": "Testēt sekotāju",
   "test_raid": "Testēt reidu",
   "pack_accent_color": "Pakas akcenta krāsa",
-  "sync_ui_accent": "Sinhronizēt ar UI"
+  "sync_ui_accent": "Sinhronizēt ar UI",
+  "prop_window": "Logs",
+  "prop_window_match_priority": "Loga atbilstības prioritāte",
+  "match_exact_title": "Atbilst nosaukums, citādi neko neatrast",
+  "match_same_class": "Atbilst nosaukums, citādi tāda paša veida logs",
+  "match_same_exe": "Atbilst nosaukums, citādi tā pati programma",
+  "prop_mode": "Režīms",
+  "game_mode_fullscreen": "Tvert jebkuru pilnekrāna lietotni",
+  "game_mode_specific": "Tvert konkrētu logu",
+  "game_mode_hotkey": "Tvert aktīvo logu ar karsto taustiņu",
+  "capture_audio_beta": "Tvert skaņu (BETA)",
+  "capture_cursor": "Tvert kursoru",
+  "limit_capture_fps": "Ierobežot tveršanas kadru ātrumu",
+  "allow_transparency": "Atļaut caurspīdīgumu",
+  "anti_cheat_hook": "Izmantot anti-cheat saderīgu hook"
 }

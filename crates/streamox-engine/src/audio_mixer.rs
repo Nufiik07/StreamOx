@@ -56,6 +56,10 @@ pub fn discover_audio_app_channels(existing: &[AudioChannelConfig]) -> Vec<Audio
                 gain_pct: 100.0,
                 muted: false,
                 vod_track: *default_vod,
+                window_title: w.title.clone(),
+                window_class: w.window_class.clone(),
+                target_pid: w.pid,
+                ..Default::default()
             });
         }
     }

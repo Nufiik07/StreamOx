@@ -4284,6 +4284,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "streamox-core",
  "zip",
 ]
 

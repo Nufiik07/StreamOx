@@ -227,5 +227,19 @@
   "test_follow": "Follow testen",
   "test_raid": "Raid testen",
   "pack_accent_color": "Pack-Akzentfarbe",
-  "sync_ui_accent": "Mit UI-Akzent synchronisieren"
+  "sync_ui_accent": "Mit UI-Akzent synchronisieren",
+  "prop_window": "Fenster",
+  "prop_window_match_priority": "Fenster-Übereinstimmungspriorität",
+  "match_exact_title": "Titel muss übereinstimmen, sonst nichts finden",
+  "match_same_class": "Titel abgleichen, sonst Fenster desselben Typs",
+  "match_same_exe": "Titel abgleichen, sonst Fenster derselben Anwendung",
+  "prop_mode": "Modus",
+  "game_mode_fullscreen": "Beliebige Vollbildanwendung aufnehmen",
+  "game_mode_specific": "Bestimmtes Fenster aufnehmen",
+  "game_mode_hotkey": "Vordergrundfenster per Hotkey aufnehmen",
+  "capture_audio_beta": "Audio aufnehmen (BETA)",
+  "capture_cursor": "Mauszeiger aufnehmen",
+  "limit_capture_fps": "Aufnahme-Framerate begrenzen",
+  "allow_transparency": "Transparenz zulassen",
+  "anti_cheat_hook": "Anti-Cheat-Kompatibilitäts-Hook verwenden"
 }

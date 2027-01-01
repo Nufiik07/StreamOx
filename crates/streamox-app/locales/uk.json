@@ -227,5 +227,19 @@
   "test_follow": "Тест фоловера",
   "test_raid": "Тест рейду",
   "pack_accent_color": "Акцентний колір паку",
-  "sync_ui_accent": "Синхронізувати з UI"
+  "sync_ui_accent": "Синхронізувати з UI",
+  "prop_window": "Вікно",
+  "prop_window_match_priority": "Пріоритет збігу вікна",
+  "match_exact_title": "Збіг заголовка, інакше нічого не шукати",
+  "match_same_class": "Збіг заголовка, інакше вікно того ж типу",
+  "match_same_exe": "Збіг заголовка, інакше та сама програма",
+  "prop_mode": "Режим",
+  "game_mode_fullscreen": "Захоплювати будь-яку повноекранну програму",
+  "game_mode_specific": "Захоплювати певне вікно",
+  "game_mode_hotkey": "Захоплювати активне вікно гарячою клавішею",
+  "capture_audio_beta": "Захоплювати аудіо (BETA)",
+  "capture_cursor": "Захоплювати курсор",
+  "limit_capture_fps": "Обмежити частоту кадрів захоплення",
+  "allow_transparency": "Дозволити прозорість",
+  "anti_cheat_hook": "Використовувати anti-cheat сумісний хук"
 }

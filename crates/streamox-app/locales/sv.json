@@ -227,5 +227,19 @@
   "test_follow": "Testa följare",
   "test_raid": "Testa raid",
   "pack_accent_color": "Accentfärg för paket",
-  "sync_ui_accent": "Synka med UI-accent"
+  "sync_ui_accent": "Synka med UI-accent",
+  "prop_window": "Fönster",
+  "prop_window_match_priority": "Fönstermatchningsprioritet",
+  "match_exact_title": "Matcha titel, hitta annars inget",
+  "match_same_class": "Matcha titel, hitta annars fönster av samma typ",
+  "match_same_exe": "Matcha titel, hitta annars samma körbara fil",
+  "prop_mode": "Läge",
+  "game_mode_fullscreen": "Fånga valfri helskärmsapplikation",
+  "game_mode_specific": "Fånga specifikt fönster",
+  "game_mode_hotkey": "Fånga aktivt fönster med snabbtangent",
+  "capture_audio_beta": "Fånga ljud (BETA)",
+  "capture_cursor": "Fånga muspekare",
+  "limit_capture_fps": "Begränsa bildfrekvens vid inspelning",
+  "allow_transparency": "Tillåt transparens",
+  "anti_cheat_hook": "Använd anti-cheat-kompatibel hook"
 }

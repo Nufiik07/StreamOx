@@ -183,11 +183,28 @@ pub fn downscale_rgba_if_needed(
     (dst_w, dst_h, true)
 }
 
-/// Which monitor or window the live preview should capture.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Which monitor or window the live preview should capture, plus OBS-parity Game Capture options.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
     pub monitor_index: u32,
     pub window_title: String,
+    pub capture_cursor: bool,
+    pub limit_framerate: bool,
+    pub allow_transparency: bool,
+    pub anti_cheat_hook: bool,
+}
+
+impl Default for PreviewTarget {
+    fn default() -> Self {
+        Self {
+            monitor_index: 0,
+            window_title: String::new(),
+            capture_cursor: true,
+            limit_framerate: false,
+            allow_transparency: false,
+            anti_cheat_hook: true,
+        }
+    }
 }
 
 /// Background preview grabber handle backed by a strictly bounded [`BoundedFrameQueue`]
@@ -336,7 +353,8 @@ fn capture_loop(
             queue.recycle_buffer(buf);
         }
 
-        let fps = target_fps.load(Ordering::Relaxed).clamp(15, 60);
+        let base_fps = target_fps.load(Ordering::Relaxed).clamp(15, 60);
+        let fps = if tgt.limit_framerate { base_fps.min(30) } else { base_fps };
         let interval = Duration::from_millis((1000 / fps) as u64);
         let elapsed = started.elapsed();
         if elapsed < interval {

@@ -1118,6 +1118,7 @@ fn obs32_left_stacked_docks(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     if let Some(sid) = app.editor.selected_widget_id.take() {
                         if let Some(sc) = app.scenes.active_scene_mut() {
                             sc.remove_widget(&sid);
+                            app.sync_scene_audio_channels();
                             app.save_scenes_quiet();
                         }
                     }
@@ -1125,6 +1126,7 @@ fn obs32_left_stacked_docks(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 if open_props {
                     if let Some(sid) = app.editor.selected_widget_id.clone() {
                         if let Some(w) = app.scenes.active_scene().and_then(|s| s.find_widget(&sid)).cloned() {
+                            app.refresh_visible_windows();
                             app.obs_classic.open_properties(&w);
                         }
                     }
@@ -1301,6 +1303,7 @@ fn obs32_source_context_bar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     ui.label(bold(&w.name, 12.0, p.text_primary));
                     toolbar_divider(ui, 14.0);
                     if obs32_ctx_toolbar_btn(ui, Icon::SettingsGear, tr(lang, "properties"), false, true).clicked() {
+                        app.refresh_visible_windows();
                         app.obs_classic.open_properties(&w);
                     }
                     let flt_lbl = if flt_cnt > 0 {
@@ -2164,6 +2167,7 @@ fn sidebar_layers_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
         if app.editor.selected_widget_id.as_deref() == Some(id.as_str()) {
             app.editor.selected_widget_id = None;
         }
+        app.sync_scene_audio_channels();
         app.editor.dirty = true;
     }
 }
@@ -3068,17 +3072,39 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 });
                 dirty |= ui.checkbox(capture_cursor, "Capture cursor").changed();
             }
-            WidgetKind::WindowCapture { title, exe_name, capture_cursor } => {
+            WidgetKind::WindowCapture { title, exe_name, capture_cursor, .. } => {
                 dirty |= ui.add(egui::TextEdit::singleline(title).hint_text("Window title").desired_width(full_w)).changed();
                 dirty |= ui.add(egui::TextEdit::singleline(exe_name).hint_text("process.exe").desired_width(full_w)).changed();
                 dirty |= ui.checkbox(capture_cursor, "Capture cursor").changed();
             }
-            WidgetKind::GameCapture { exe_name, auto_detect_foreground, capture_cursor } => {
-                dirty |= ui.checkbox(auto_detect_foreground, "Auto-detect foreground game").changed();
-                if !*auto_detect_foreground {
+            WidgetKind::GameCapture {
+                mode,
+                exe_name,
+                auto_detect_foreground,
+                capture_cursor,
+                capture_audio,
+                limit_framerate,
+                anti_cheat_hook,
+                ..
+            } => {
+                egui::ComboBox::from_id_salt("insp_game_mode")
+                    .selected_text(mode.label())
+                    .width(full_w)
+                    .show_ui(ui, |ui| {
+                        for gm in streamox_core::GameCaptureMode::all() {
+                            if ui.selectable_value(mode, gm, gm.label()).clicked() {
+                                *auto_detect_foreground = gm == streamox_core::GameCaptureMode::AnyFullscreen;
+                                dirty = true;
+                            }
+                        }
+                    });
+                if *mode == streamox_core::GameCaptureMode::SpecificWindow {
                     dirty |= ui.add(egui::TextEdit::singleline(exe_name).hint_text("cs2.exe / valorant.exe").desired_width(full_w)).changed();
                 }
+                dirty |= ui.checkbox(capture_audio, "Capture Audio (BETA)").changed();
                 dirty |= ui.checkbox(capture_cursor, "Capture cursor").changed();
+                dirty |= ui.checkbox(limit_framerate, "Limit capture framerate").changed();
+                dirty |= ui.checkbox(anti_cheat_hook, "Use anti-cheat compatibility hook").changed();
             }
             WidgetKind::NestedScene { target_scene_id } => {
                 let cur_n = other_scenes
@@ -3127,9 +3153,27 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 dirty |= ui.checkbox(muted, "Muted").changed();
                 dirty |= ui.checkbox(vod_track, "Include in Twitch VOD Track 2").changed();
             }
-            WidgetKind::AppAudioSource { app_name, exe_name, gain_pct, muted, vod_track } => {
+            WidgetKind::AppAudioSource {
+                app_name,
+                exe_name,
+                match_priority,
+                gain_pct,
+                muted,
+                vod_track,
+                ..
+            } => {
                 dirty |= ui.add(egui::TextEdit::singleline(app_name).hint_text("App name (e.g. Spotify)").desired_width(full_w)).changed();
                 dirty |= ui.add(egui::TextEdit::singleline(exe_name).hint_text("Spotify.exe").desired_width(full_w)).changed();
+                egui::ComboBox::from_id_salt("insp_app_audio_prio")
+                    .selected_text(match_priority.label())
+                    .width(full_w)
+                    .show_ui(ui, |ui| {
+                        for mp in streamox_core::WindowMatchPriority::all() {
+                            if ui.selectable_value(match_priority, mp, mp.label()).clicked() {
+                                dirty = true;
+                            }
+                        }
+                    });
                 dirty |= ui.add(egui::Slider::new(gain_pct, 0.0..=150.0).suffix("%").text("Gain")).changed();
                 dirty |= ui.checkbox(muted, "Muted").changed();
                 dirty |= ui.checkbox(vod_track, "Include in Twitch VOD Track 2").changed();
@@ -3334,6 +3378,8 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     }
     if dirty {
         app.editor.dirty = true;
+        app.sync_scene_audio_channels();
+        app.sync_preview_target();
     }
 }
 

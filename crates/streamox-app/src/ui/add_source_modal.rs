@@ -276,17 +276,31 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
             capture_cursor: true,
         },
         AddSourceCategory::WindowCapture => {
-            let (title, exe_name) = app
+            let (title, window_class, exe_name) = app
                 .visible_windows
                 .get(app.add_source_modal.selected_window_idx)
-                .map(|w| (w.title.clone(), w.exe_name.clone()))
+                .map(|w| (w.title.clone(), w.window_class.clone(), w.exe_name.clone()))
                 .unwrap_or_default();
-            WidgetKind::WindowCapture { title, exe_name, capture_cursor: true }
+            WidgetKind::WindowCapture {
+                title,
+                window_class,
+                exe_name,
+                match_priority: streamox_core::WindowMatchPriority::SameExecutable,
+                capture_cursor: true,
+            }
         }
         AddSourceCategory::GameCapture => WidgetKind::GameCapture {
+            mode: streamox_core::GameCaptureMode::AnyFullscreen,
+            window_title: String::new(),
+            window_class: String::new(),
             exe_name: String::new(),
+            match_priority: streamox_core::WindowMatchPriority::SameExecutable,
             auto_detect_foreground: true,
             capture_cursor: true,
+            capture_audio: false,
+            limit_framerate: false,
+            allow_transparency: false,
+            anti_cheat_hook: true,
         },
         AddSourceCategory::Webcam => {
             let dev = app.video_devices.lock().unwrap().first().cloned().unwrap_or_default();
@@ -314,13 +328,32 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
             show_badge: true,
             rounded: true,
         },
-        AddSourceCategory::AppAudio => WidgetKind::AppAudioSource {
-            app_name: "Spotify".into(),
-            exe_name: "Spotify.exe".into(),
-            gain_pct: 80.0,
-            muted: false,
-            vod_track: false,
-        },
+        AddSourceCategory::AppAudio => {
+            let (window_title, window_class, exe_name, app_name) = app
+                .visible_windows
+                .get(app.add_source_modal.selected_window_idx)
+                .map(|w| {
+                    (
+                        w.title.clone(),
+                        w.window_class.clone(),
+                        w.exe_name.clone(),
+                        w.exe_name.trim_end_matches(".exe").to_string(),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    (String::new(), String::new(), String::new(), "Application Audio".into())
+                });
+            WidgetKind::AppAudioSource {
+                app_name,
+                window_title,
+                window_class,
+                exe_name,
+                match_priority: streamox_core::WindowMatchPriority::SameExecutable,
+                gain_pct: 100.0,
+                muted: false,
+                vod_track: true,
+            }
+        }
         AddSourceCategory::AudioInput => WidgetKind::AudioInputSource {
             device_name: app.config.audio_device.clone().unwrap_or_default(),
             gain_pct: 100.0,
@@ -804,13 +837,13 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                     }
                                                 });
                                             }
-                                            AddSourceCategory::WindowCapture => {
+                                            AddSourceCategory::WindowCapture | AddSourceCategory::AppAudio => {
                                                 ui.add_space(8.0);
                                                 ui.horizontal(|ui| {
                                                     let cur = app
                                                         .visible_windows
                                                         .get(app.add_source_modal.selected_window_idx)
-                                                        .map(|w| format!("{} ({})", w.title.chars().take(24).collect::<String>(), w.exe_name))
+                                                        .map(|w| w.display_label())
                                                         .unwrap_or_else(|| "Select running window...".into());
                                                     egui::ComboBox::from_id_salt("add_src_win")
                                                         .selected_text(cur)
@@ -818,10 +851,10 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                         .show_ui(ui, |ui| {
                                                             let wins = app.visible_windows.clone();
                                                             for (i, w) in wins.iter().enumerate() {
-                                                                let lbl = format!("{} ({})", w.title.chars().take(28).collect::<String>(), w.exe_name);
+                                                                let lbl = w.display_label();
                                                                 if ui.selectable_label(app.add_source_modal.selected_window_idx == i, lbl).clicked() {
                                                                     app.add_source_modal.selected_window_idx = i;
-                                                                    app.add_source_modal.name_buf = w.exe_name.clone();
+                                                                    app.add_source_modal.name_buf = w.exe_name.trim_end_matches(".exe").to_string();
                                                                 }
                                                             }
                                                         });
@@ -932,20 +965,11 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
             app.editor.dirty = true;
             app.sidebar_tab = SidebarTab::Inspect;
         }
-        // Sync audio sources straight into Audio Mixer when added!
+        // Sync audio sources & capture settings straight into Audio Mixer and live preview when added!
         match kind {
-            WidgetKind::AppAudioSource { app_name, exe_name, gain_pct, muted, vod_track } => {
-                if !app.config.audio_channels.iter().any(|c| c.label.eq_ignore_ascii_case(&app_name)) {
-                    app.config.audio_channels.push(streamox_core::AudioChannelConfig {
-                        id: format!("app-{}", app.config.audio_channels.len() + 1),
-                        label: app_name,
-                        exe_name,
-                        gain_pct,
-                        muted,
-                        vod_track,
-                    });
-                    app.save_config_quiet();
-                }
+            WidgetKind::AppAudioSource { .. } | WidgetKind::GameCapture { .. } => {
+                app.sync_scene_audio_channels();
+                app.sync_preview_target();
             }
             WidgetKind::DisplayCapture { monitor_index, .. } => {
                 app.config.capture_monitor = monitor_index;

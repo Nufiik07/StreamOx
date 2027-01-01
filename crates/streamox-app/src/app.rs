@@ -25,13 +25,14 @@ use streamox_core::{
 };
 use streamox_emotes::EmoteProviderFlags;
 use streamox_engine::{
-    downscale_rgba_if_needed, get_foreground_exe, list_dshow_video_devices, list_visible_windows,
-    list_wasapi_input_devices, list_wasapi_output_devices, list_windows_tts_voices,
-    matches_process_list, process_webcam_frame_into, run_auto_optimize, FfmpegBackend, HypeConfig,
-    HypeDetector, LocalRecorder, OptimizeReport, PreviewCapture, PreviewFrame, PreviewTarget,
-    RealAudioEngine, ReplayBuffer, TtsEngine, TtsRequest, VideoDecodeSpec, VideoSourcePlayer,
-    WebcamCapture, WebcamEffectParams, WebcamLutPreset, WindowInfo, MAX_PREVIEW_TEX_H,
-    MAX_PREVIEW_TEX_W,
+    downscale_rgba_if_needed, find_fullscreen_window, get_foreground_exe,
+    list_dshow_video_devices, list_visible_windows, list_wasapi_input_devices,
+    list_wasapi_output_devices, list_windows_tts_voices, matches_process_list,
+    process_webcam_frame_into, resolve_matching_window, run_auto_optimize, FfmpegBackend,
+    HypeConfig, HypeDetector, LocalRecorder, OptimizeReport, PreviewCapture, PreviewFrame,
+    PreviewTarget, RealAudioEngine, ReplayBuffer, TtsEngine, TtsRequest, VideoDecodeSpec,
+    VideoSourcePlayer, WebcamCapture, WebcamEffectParams, WebcamLutPreset, WindowInfo,
+    MAX_PREVIEW_TEX_H, MAX_PREVIEW_TEX_W,
 };
 use streamox_irl::{
     detect_network_ips, format_privacy_location, DisconnectProtector, IrlSignalState,
@@ -62,7 +63,7 @@ use streamox_twitch::{
 use streamox_youtube::{spawn_youtube_client, YouTubeClientConfig, YouTubeClientHandle};
 use tokio::sync::broadcast;
 
-const MAX_CHAT: usize = 500;
+const MAX_CHAT: usize = 200;
 const MAX_LOG: usize = 400;
 const MAX_ACTIVITY: usize = 200;
 const MAX_SPARKLINE: usize = 60;
@@ -433,8 +434,14 @@ pub struct StreamOxApp {
     pub popout_chat_view: ChatViewState,
     pub popout_level_synced: Option<bool>,
     pub chat_filter: ChatPlatformFilter,
+    pub chat_quick_platform: ChatPlatform,
+    pub chat_quick_channel: String,
     pub yt_stream_unlisted: bool,
     pub yt_chat_live_mode: bool,
+    pub screenshot_dir: Option<PathBuf>,
+    pub screenshot_step: u8,
+    pub screenshot_wait_frames: u8,
+    pub screenshot_requested: bool,
 
     pub state: StreamState,
     pub stats: StreamStats,
@@ -525,6 +532,7 @@ impl StreamOxApp {
         let initial_target = PreviewTarget {
             monitor_index: config.capture_monitor,
             window_title: config.capture_window.clone(),
+            ..Default::default()
         };
         // Only wake GDI screen capture on startup if a visible capture source exists on the active scene
         let initial_has_cap = scenes.active_scene().map_or(false, scene_has_visible_capture);
@@ -737,8 +745,14 @@ impl StreamOxApp {
             popout_chat_view: ChatViewState::default(),
             popout_level_synced: None,
             chat_filter: ChatPlatformFilter::All,
+            chat_quick_platform: ChatPlatform::Twitch,
+            chat_quick_channel: String::new(),
             yt_stream_unlisted: false,
             yt_chat_live_mode: false,
+            screenshot_dir: None,
+            screenshot_step: 0,
+            screenshot_wait_frames: 0,
+            screenshot_requested: false,
             state: StreamState::Offline,
             stats: StreamStats::default(),
             bitrate_history: VecDeque::with_capacity(MAX_SPARKLINE),
@@ -814,14 +828,17 @@ impl StreamOxApp {
                 "ERROR: ffmpeg not found in PATH. Install it (winget install Gyan.FFmpeg) and restart StreamOx.",
             ),
         }
-        self.restart_twitch();
-        self.restart_kick();
-        self.restart_youtube();
-        self.reload_emotes();
+        if self.screenshot_dir.is_none() {
+            self.restart_twitch();
+            self.restart_kick();
+            self.restart_youtube();
+            self.reload_emotes();
+        }
         self.refresh_audio_devices();
         self.refresh_video_devices();
         self.refresh_tts_voices();
         self.refresh_visible_windows();
+        self.sync_scene_audio_channels();
         if self.config.irl.enabled {
             let _g = self.rt.enter();
             self.irl_ingest.start(&self.config.irl, self.bus.clone());
@@ -1007,11 +1024,6 @@ impl StreamOxApp {
         if let Some(h) = self.kick.take() {
             h.shutdown();
         }
-        if let Some(h) = self.youtube.take() {
-            h.shutdown();
-        }
-        self.save_pet_state();
-        self.save_streak();
         self.kick_state = TwitchConnectionState::Disconnected;
         if !self.config.has_kick_channel() {
             return;
@@ -1039,6 +1051,192 @@ impl StreamOxApp {
         };
         let _guard = self.rt.enter();
         self.youtube = Some(spawn_youtube_client(cfg, self.bus.clone()));
+    }
+
+    /// Instant 1-click read-only chat connect from the Chat Dock (only a channel name needed!).
+    pub fn quick_connect_chat(&mut self, platform: ChatPlatform, channel: &str) {
+        let clean = channel.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        match platform {
+            ChatPlatform::Twitch => {
+                self.config.twitch_channel = clean.trim_start_matches('#').to_lowercase();
+                self.restart_twitch();
+            }
+            ChatPlatform::Kick => {
+                self.config.kick_channel = clean.trim_start_matches('@').to_lowercase();
+                self.restart_kick();
+            }
+            ChatPlatform::YouTube => {
+                self.config.youtube_channel_or_video = clean;
+                self.restart_youtube();
+            }
+        }
+        self.reload_emotes();
+        self.save_config_quiet();
+        self.bus.log(format!("Chat quick-connect ({}) -> {}", platform.label(), channel.trim()));
+    }
+
+    pub fn reconnect_all_chat(&mut self) {
+        if self.screenshot_dir.is_none() {
+            self.restart_twitch();
+            self.restart_kick();
+            self.restart_youtube();
+            self.reload_emotes();
+        }
+    }
+
+    pub fn disconnect_all_chat(&mut self) {
+        if let Some(h) = self.twitch.take() {
+            h.shutdown();
+        }
+        if let Some(h) = self.kick.take() {
+            h.shutdown();
+        }
+        if let Some(h) = self.youtube.take() {
+            h.shutdown();
+        }
+        self.twitch_state = TwitchConnectionState::Disconnected;
+        self.kick_state = TwitchConnectionState::Disconnected;
+        self.youtube_state = TwitchConnectionState::Disconnected;
+        self.config.twitch_channel.clear();
+        self.config.kick_channel.clear();
+        self.config.kick_chatroom_id.clear();
+        self.config.youtube_channel_or_video.clear();
+        self.save_config_quiet();
+        self.reclaim_idle_memory();
+        self.bus.log("Chat disconnected");
+    }
+
+    /// Configures deterministic 4-shot native GPU screenshot capture (`--capture-screenshots <dir>`).
+    /// Runs strictly in-memory without modifying user's `config.toml` or `scene.json`.
+    pub fn enable_screenshot_capture_mode(&mut self, dir: PathBuf) {
+        self.screenshot_dir = Some(dir);
+        self.screenshot_step = 0;
+        self.screenshot_wait_frames = 10;
+        self.screenshot_requested = false;
+        self.config.theme_preset = AppThemePreset::Old;
+        self.config.workspace_mode = WorkspaceMode::Studio;
+        self.config.chat_dock_visible = true;
+        self.config.preview_enabled = false;
+        self.preview.set_enabled(false);
+        self.config.stream_title = "Late Night Ranked · 1080p60 Pure Rust".into();
+        self.config.stream_category = "Counter-Strike 2".into();
+        self.config.stream_tags = "FPS, Rust, NoBloat".into();
+        self.config.twitch_channel = "streamox_live".into();
+        self.config.kick_channel = "streamox".into();
+        self.twitch_state = TwitchConnectionState::Connected {
+            channel: "streamox_live".into(),
+            authenticated: true,
+        };
+        self.kick_state = TwitchConnectionState::Connected {
+            channel: "streamox".into(),
+            authenticated: false,
+        };
+        self.logs.clear();
+        self.logs.push_back("StreamOx v1.5.0-beta.1 ready — Native Rust WASAPI + Zero Chromium".into());
+        // Populate clean starter scenes (Starting Soon selected so zero personal desktop content is ever captured)
+        if self.scenes.is_empty() {
+            let _ = self.scenes.install_marketplace_pack("pack-broadcast-pro", true);
+            if let Some(first_id) = self.scenes.scenes.first().map(|s| s.id.clone()) {
+                self.scenes.select_scene(&first_id);
+            }
+            self.program_scene = self.scenes.active_scene().cloned();
+        }
+        let now = Instant::now();
+        let samples = [
+            ("kairo_gg", Some("#38BDF8"), vec![ChatBadge::Moderator], ChatPlatform::Twitch, "75 MB RAM while streaming 1080p60 is wild"),
+            ("mira_plays", Some("#53FC18"), vec![ChatBadge::Subscriber], ChatPlatform::Kick, "the OBS 32 classic dock layout feels right at home!"),
+            ("vexo_dev", Some("#A855F7"), vec![ChatBadge::Vip], ChatPlatform::Twitch, "zero Chromium + built-in WASAPI noise cancel is a game changer"),
+            ("lucas_irl", Some("#FF6B81"), vec![], ChatPlatform::YouTube, "lets gooo! audio sounds super crisp today"),
+        ];
+        for (i, (u, col, b, plat, txt)) in samples.into_iter().enumerate() {
+            let item = ChatItem {
+                id: format!("shot-{i}"),
+                user_id: format!("u-{i}"),
+                user: u.into(),
+                color: col.map(str::to_string),
+                badges: b,
+                platform: plat,
+                text: txt.into(),
+                timestamp_hm: format!("20:{:02}", 10 + i),
+                received_at: now,
+                deleted: false,
+            };
+            push_chat_with_ring_cap(
+                &mut self.chat,
+                &mut self.overlay_chat,
+                item.clone(),
+                MAX_CHAT,
+            );
+            self.chat_pacer.enqueue(item, &self.config.chat_readability, &[], now);
+        }
+        self.chat_pacer.flush_to_live(&self.config.chat_readability, &[], now);
+    }
+
+    fn step_screenshot_capture(&mut self, ctx: &egui::Context) {
+        let Some(dir) = self.screenshot_dir.clone() else {
+            return;
+        };
+        let shots: [(&str, AppThemePreset, WorkspaceMode); 4] = [
+            ("classic-obs.png", AppThemePreset::Old, WorkspaceMode::Studio),
+            ("studio.png", AppThemePreset::Modern, WorkspaceMode::Studio),
+            ("kickox.png", AppThemePreset::Kick, WorkspaceMode::Studio),
+            ("marketplace.png", AppThemePreset::Modern, WorkspaceMode::Marketplace),
+        ];
+
+        // Check if a screenshot event arrived this frame
+        let captured_img: Option<Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.events.iter().find_map(|ev| match ev {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(img) = captured_img {
+            if let Some((filename, _, _)) = shots.get(self.screenshot_step as usize) {
+                let _ = std::fs::create_dir_all(&dir);
+                let out_path = dir.join(filename);
+                let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                if let Some(rgba) = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, raw) {
+                    let _ = rgba.save(&out_path);
+                }
+            }
+            self.screenshot_requested = false;
+            self.screenshot_step += 1;
+            if let Some((_, preset, mode)) = shots.get(self.screenshot_step as usize) {
+                self.config.theme_preset = *preset;
+                self.config.workspace_mode = *mode;
+                crate::theme::set_active_theme(ctx, *preset, &self.config.custom_theme);
+                self.screenshot_wait_frames = 8;
+                ctx.request_repaint();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+
+        if self.screenshot_step as usize >= shots.len() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        // Ensure active theme matches current step before grabbing
+        let (_, preset, mode) = shots[self.screenshot_step as usize];
+        if self.config.theme_preset != preset || self.config.workspace_mode != mode {
+            self.config.theme_preset = preset;
+            self.config.workspace_mode = mode;
+            crate::theme::set_active_theme(ctx, preset, &self.config.custom_theme);
+            self.screenshot_wait_frames = 8;
+        }
+
+        if self.screenshot_wait_frames > 0 {
+            self.screenshot_wait_frames -= 1;
+            ctx.request_repaint();
+        } else if !self.screenshot_requested {
+            self.screenshot_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            ctx.request_repaint();
+        }
     }
 
     pub fn save_pet_state(&self) {
@@ -2265,6 +2463,19 @@ impl StreamOxApp {
             return;
         }
         self.last_foreground_poll = Instant::now();
+        // Periodically keep per-application WASAPI Process Loopback PIDs locked across restarts/song changes
+        // ONLY when at least one per-app audio strip exists (zero overhead when idle).
+        if self.config.audio_channels.len() > 2 {
+            self.visible_windows = list_visible_windows();
+            let changed = sync_scene_audio_channels_into_config(
+                self.scenes.active_scene(),
+                &self.visible_windows,
+                &mut self.config.audio_channels,
+            );
+            if changed {
+                self.audio_engine.sync_from_config(&self.config);
+            }
+        }
         if !self.config.panic_shield_enabled && !self.config.auto_game_switch_enabled {
             self.panic_blur_active = false;
             return;
@@ -2401,6 +2612,25 @@ impl StreamOxApp {
 
     pub fn start_stream_now(&mut self) {
         self.preflight_open = false;
+        // Auto-create a default primary display capture scene if starting from a blank canvas
+        if self.scenes.is_empty() {
+            let sid = self.scenes.add_scene("Scene 1");
+            self.scenes.select_scene(&sid);
+            if let Some(sc) = self.scenes.active_scene_mut() {
+                sc.add_widget(WidgetKind::DisplayCapture {
+                    monitor_index: self.config.capture_monitor,
+                    capture_cursor: true,
+                });
+            }
+            self.program_scene = self.scenes.active_scene().cloned();
+            self.save_scenes_quiet();
+        }
+        // Wake lazy capture & WASAPI audio (including active per-app Process Loopback strips) immediately
+        self.sync_preview_target();
+        if self.config.preview_enabled && !self.config.performance_mode {
+            self.preview.set_enabled(true);
+        }
+        self.sync_scene_audio_channels();
         self.bitrate_history.clear();
         self.session_was_live = false;
         self.session_duration_secs = 0;
@@ -2422,7 +2652,9 @@ impl StreamOxApp {
         let bus = self.bus.clone();
         self.rt.spawn(async move {
             if let Err(e) = backend.start(&cfg).await {
-                bus.log(format!("Start failed: {e}"));
+                let msg = format!("Start failed: {e}");
+                bus.log(msg.clone());
+                bus.hud_notice(msg);
             }
         });
     }
@@ -2448,10 +2680,99 @@ impl StreamOxApp {
     }
 
     pub fn sync_preview_target(&self) {
-        self.preview.set_target(PreviewTarget {
+        let mut target = PreviewTarget {
             monitor_index: self.config.capture_monitor,
             window_title: self.config.capture_window.clone(),
-        });
+            ..Default::default()
+        };
+        if let Some(sc) = self.scenes.active_scene() {
+            for w in &sc.widgets {
+                if !w.visible {
+                    continue;
+                }
+                match &w.kind {
+                    WidgetKind::GameCapture {
+                        mode,
+                        window_title,
+                        window_class,
+                        exe_name,
+                        match_priority,
+                        capture_cursor,
+                        limit_framerate,
+                        allow_transparency,
+                        anti_cheat_hook,
+                        ..
+                    } => {
+                        target.capture_cursor = *capture_cursor;
+                        target.limit_framerate = *limit_framerate;
+                        target.allow_transparency = *allow_transparency;
+                        target.anti_cheat_hook = *anti_cheat_hook;
+                        let matched = match mode {
+                            streamox_core::GameCaptureMode::AnyFullscreen => {
+                                find_fullscreen_window(&self.visible_windows)
+                            }
+                            streamox_core::GameCaptureMode::SpecificWindow
+                            | streamox_core::GameCaptureMode::ForegroundHotkey => {
+                                resolve_matching_window(
+                                    &self.visible_windows,
+                                    window_title,
+                                    window_class,
+                                    exe_name,
+                                    *match_priority,
+                                )
+                            }
+                        };
+                        if let Some(win) = matched {
+                            target.window_title = win.title.clone();
+                        }
+                        break;
+                    }
+                    WidgetKind::WindowCapture {
+                        title,
+                        window_class,
+                        exe_name,
+                        match_priority,
+                        capture_cursor,
+                    } => {
+                        target.capture_cursor = *capture_cursor;
+                        if let Some(win) = resolve_matching_window(
+                            &self.visible_windows,
+                            title,
+                            window_class,
+                            exe_name,
+                            *match_priority,
+                        ) {
+                            target.window_title = win.title.clone();
+                        } else if !title.trim().is_empty() {
+                            target.window_title = title.clone();
+                        }
+                        break;
+                    }
+                    WidgetKind::DisplayCapture { monitor_index, capture_cursor } => {
+                        target.monitor_index = *monitor_index;
+                        target.capture_cursor = *capture_cursor;
+                        target.window_title.clear();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.preview.set_target(target);
+    }
+
+    /// Synchronizes per-app Audio Mixer channels (`AppAudioSource` and `GameCapture { capture_audio: true }`)
+    /// from the active scene into `self.config.audio_channels` and updates real WASAPI Process Loopback workers.
+    pub fn sync_scene_audio_channels(&mut self) {
+        let changed = sync_scene_audio_channels_into_config(
+            self.scenes.active_scene(),
+            &self.visible_windows,
+            &mut self.config.audio_channels,
+        );
+        self.audio_engine.sync_from_config(&self.config);
+        if changed {
+            self.save_config_quiet();
+        }
     }
 
     pub fn apply_active_scene_source(&mut self) {
@@ -2494,6 +2815,7 @@ impl StreamOxApp {
                 })
                 .unwrap_or_default();
             self.apply_active_scene_source();
+            self.sync_scene_audio_channels();
             self.save_scenes_quiet();
             if !name.is_empty() {
                 self.bus.system(format!("Switched scene to '{name}'"));
@@ -5406,6 +5728,10 @@ impl eframe::App for StreamOxApp {
             // True Idle: throttle background UI repaints to 500 ms (pointer/key events still wake instantly!)
             500
         };
+        if self.screenshot_dir.is_some() {
+            self.step_screenshot_capture(ctx);
+            return;
+        }
         ctx.request_repaint_after(Duration::from_millis(wait_ms));
     }
 
@@ -5449,6 +5775,210 @@ impl eframe::App for StreamOxApp {
             tokio::time::timeout(Duration::from_secs(5), backend.stop()).await
         });
         self.backend.force_stop_sync();
+    }
+}
+
+/// Reconciles dynamic per-app Audio Mixer strips owned by scene sources
+/// (`WidgetKind::AppAudioSource` and `WidgetKind::GameCapture { capture_audio: true, .. }`),
+/// resolving live Win32 PIDs via OBS-parity Window Match Priority.
+/// Global OS strips (`mic`, `desktop`) and manual standalone strips (`source_widget_id.is_none()`)
+/// are always preserved cleanly.
+pub fn sync_scene_audio_channels_into_config(
+    scene: Option<&streamox_overlay::OverlayScene>,
+    visible_windows: &[WindowInfo],
+    channels: &mut Vec<streamox_core::AudioChannelConfig>,
+) -> bool {
+    let mut desired: Vec<streamox_core::AudioChannelConfig> = Vec::new();
+    if let Some(sc) = scene {
+        for w in &sc.widgets {
+            match &w.kind {
+                WidgetKind::AppAudioSource {
+                    app_name,
+                    window_title,
+                    window_class,
+                    exe_name,
+                    match_priority,
+                    gain_pct,
+                    muted,
+                    vod_track,
+                } => {
+                    let matched = resolve_matching_window(
+                        visible_windows,
+                        window_title,
+                        window_class,
+                        exe_name,
+                        *match_priority,
+                    );
+                    let pid = matched.map(|m| m.pid).unwrap_or(0);
+                    let label = if !w.name.trim().is_empty() {
+                        w.name.trim().to_string()
+                    } else if !app_name.trim().is_empty() {
+                        app_name.trim().to_string()
+                    } else if !exe_name.trim().is_empty() {
+                        exe_name.trim().trim_end_matches(".exe").to_string()
+                    } else {
+                        "Application Audio".to_string()
+                    };
+                    desired.push(streamox_core::AudioChannelConfig {
+                        id: format!("app-src-{}", w.id),
+                        label,
+                        exe_name: exe_name.clone(),
+                        gain_pct: *gain_pct,
+                        muted: *muted,
+                        vod_track: *vod_track,
+                        window_title: window_title.clone(),
+                        window_class: window_class.clone(),
+                        match_priority: *match_priority,
+                        target_pid: pid,
+                        source_widget_id: Some(w.id.clone()),
+                    });
+                }
+                WidgetKind::GameCapture {
+                    mode,
+                    window_title,
+                    window_class,
+                    exe_name,
+                    match_priority,
+                    capture_audio: true,
+                    ..
+                } => {
+                    let matched = match mode {
+                        streamox_core::GameCaptureMode::AnyFullscreen => {
+                            find_fullscreen_window(visible_windows).or_else(|| {
+                                resolve_matching_window(
+                                    visible_windows,
+                                    window_title,
+                                    window_class,
+                                    exe_name,
+                                    *match_priority,
+                                )
+                            })
+                        }
+                        streamox_core::GameCaptureMode::SpecificWindow
+                        | streamox_core::GameCaptureMode::ForegroundHotkey => {
+                            resolve_matching_window(
+                                visible_windows,
+                                window_title,
+                                window_class,
+                                exe_name,
+                                *match_priority,
+                            )
+                        }
+                    };
+                    let pid = matched.map(|m| m.pid).unwrap_or(0);
+                    let resolved_exe = matched
+                        .map(|m| m.exe_name.clone())
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or_else(|| exe_name.clone());
+                    let label = if !w.name.trim().is_empty() {
+                        w.name.trim().to_string()
+                    } else if !resolved_exe.is_empty() {
+                        resolved_exe.trim_end_matches(".exe").to_string()
+                    } else {
+                        "Game Capture".to_string()
+                    };
+                    let existing = channels
+                        .iter()
+                        .find(|c| c.source_widget_id.as_deref() == Some(w.id.as_str()));
+                    desired.push(streamox_core::AudioChannelConfig {
+                        id: format!("game-aud-{}", w.id),
+                        label,
+                        exe_name: resolved_exe,
+                        gain_pct: existing.map(|e| e.gain_pct).unwrap_or(100.0),
+                        muted: existing.map(|e| e.muted).unwrap_or(false),
+                        vod_track: existing.map(|e| e.vod_track).unwrap_or(true),
+                        window_title: window_title.clone(),
+                        window_class: window_class.clone(),
+                        match_priority: *match_priority,
+                        target_pid: pid,
+                        source_widget_id: Some(w.id.clone()),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let before = channels.clone();
+
+    // Remove dynamic scene-owned strips whose source widget was removed or turned capture_audio off
+    channels.retain(|ch| match &ch.source_widget_id {
+        None => true,
+        Some(wid) => desired
+            .iter()
+            .any(|d| d.source_widget_id.as_deref() == Some(wid.as_str())),
+    });
+
+    // Insert or update dynamic scene-owned strips
+    for d in desired {
+        if let Some(existing) = channels
+            .iter_mut()
+            .find(|c| c.source_widget_id == d.source_widget_id)
+        {
+            existing.id = d.id;
+            existing.label = d.label;
+            existing.exe_name = d.exe_name;
+            existing.window_title = d.window_title;
+            existing.window_class = d.window_class;
+            existing.match_priority = d.match_priority;
+            existing.target_pid = d.target_pid;
+            // For AppAudioSource, sync fader/mute/vod edits back cleanly; GameCapture preserves mixer fader
+            if existing.id.starts_with("app-src-") {
+                existing.gain_pct = d.gain_pct;
+                existing.muted = d.muted;
+                existing.vod_track = d.vod_track;
+            }
+        } else {
+            channels.push(d);
+        }
+    }
+
+    // Refresh PIDs for any manual standalone per-app channels (`source_widget_id == None`, not mic/desktop)
+    for ch in channels.iter_mut() {
+        if ch.source_widget_id.is_none() && ch.id != "mic" && ch.id != "desktop" {
+            let pid = resolve_matching_window(
+                visible_windows,
+                &ch.window_title,
+                &ch.window_class,
+                &ch.exe_name,
+                ch.match_priority,
+            )
+            .map(|m| m.pid)
+            .unwrap_or(0);
+            ch.target_pid = pid;
+        }
+    }
+
+    *channels != before
+}
+
+/// Appends a live chat message into both the Chat Dock ring buffer and the on-stream
+/// `ChatBox` overlay buffer, strictly capping both at `max_cap` (`200`) entries so idle/fast-chat RAM stays flat.
+pub fn push_chat_with_ring_cap(
+    chat: &mut Vec<ChatItem>,
+    overlay_chat: &mut Vec<OverlayChatMessage>,
+    item: ChatItem,
+    max_cap: usize,
+) -> usize {
+    overlay_chat.push(OverlayChatMessage {
+        user: item.user.clone(),
+        color: item.color.clone(),
+        text: item.text.clone(),
+        badges: item.badges.iter().map(|b| b.short_label().to_string()).collect(),
+        platform: Some(item.platform.short_label().to_string()),
+        received_at: Some(item.received_at),
+    });
+    if overlay_chat.len() > max_cap {
+        let drop_ov = overlay_chat.len() - max_cap;
+        overlay_chat.drain(..drop_ov);
+    }
+    chat.push(item);
+    if chat.len() > max_cap {
+        let dropped = chat.len() - max_cap;
+        chat.drain(..dropped);
+        dropped
+    } else {
+        0
     }
 }
 
@@ -5582,5 +6112,101 @@ mod tests {
         assert!(scene_has_visible_capture(&sc));
         sc.find_widget_mut(&wid).unwrap().visible = false;
         assert!(!scene_has_visible_capture(&sc));
+    }
+
+    #[test]
+    fn game_capture_audio_flag_syncs_per_app_audio_channel_cleanly() {
+        let mut channels = streamox_core::default_audio_channels();
+        assert_eq!(channels.len(), 2);
+
+        let windows = vec![
+            WindowInfo {
+                title: "Counter-Strike 2".into(),
+                exe_name: "cs2.exe".into(),
+                window_class: "SDL_app".into(),
+                pid: 9876,
+                is_fullscreen: true,
+            },
+            WindowInfo {
+                title: "Spotify Premium - Song A".into(),
+                exe_name: "Spotify.exe".into(),
+                window_class: "Chrome_WidgetWin_0".into(),
+                pid: 4321,
+                is_fullscreen: false,
+            },
+        ];
+
+        let mut sc = streamox_overlay::OverlayScene::empty("s1", "Gaming");
+        let gid = sc.add_widget(WidgetKind::GameCapture {
+            mode: streamox_core::GameCaptureMode::SpecificWindow,
+            window_title: "Counter-Strike 2".into(),
+            window_class: "SDL_app".into(),
+            exe_name: "cs2.exe".into(),
+            match_priority: streamox_core::WindowMatchPriority::SameExecutable,
+            auto_detect_foreground: false,
+            capture_cursor: true,
+            capture_audio: false,
+            limit_framerate: false,
+            allow_transparency: false,
+            anti_cheat_hook: true,
+        });
+
+        // With capture_audio = false, no extra strip is added
+        sync_scene_audio_channels_into_config(Some(&sc), &windows, &mut channels);
+        assert_eq!(channels.len(), 2);
+
+        // Toggle capture_audio = true -> automatically creates a dedicated per-app WASAPI strip bound to PID 9876
+        if let Some(w) = sc.find_widget_mut(&gid) {
+            if let WidgetKind::GameCapture { capture_audio, .. } = &mut w.kind {
+                *capture_audio = true;
+            }
+        }
+        let changed = sync_scene_audio_channels_into_config(Some(&sc), &windows, &mut channels);
+        assert!(changed);
+        assert_eq!(channels.len(), 3);
+        let game_ch = channels.iter().find(|c| c.source_widget_id.as_deref() == Some(gid.as_str())).unwrap();
+        assert_eq!(game_ch.exe_name, "cs2.exe");
+        assert_eq!(game_ch.target_pid, 9876);
+
+        // Toggle capture_audio = false -> cleanly removes the dynamic game audio strip, leaving Mic & Desktop intact
+        if let Some(w) = sc.find_widget_mut(&gid) {
+            if let WidgetKind::GameCapture { capture_audio, .. } = &mut w.kind {
+                *capture_audio = false;
+            }
+        }
+        let changed2 = sync_scene_audio_channels_into_config(Some(&sc), &windows, &mut channels);
+        assert!(changed2);
+        assert_eq!(channels.len(), 2);
+        assert!(channels.iter().any(|c| c.id == "mic"));
+        assert!(channels.iter().any(|c| c.id == "desktop"));
+    }
+
+    #[test]
+    fn chat_ring_buffer_caps_at_200_and_forwards_to_overlay_chatbox() {
+        let mut chat = Vec::new();
+        let mut overlay = Vec::new();
+        let now = Instant::now();
+        for i in 0..250usize {
+            let item = ChatItem {
+                id: format!("m-{i}"),
+                user_id: format!("u-{i}"),
+                user: format!("viewer{i}"),
+                color: Some("#53FC18".into()),
+                badges: vec![],
+                platform: if i % 2 == 0 { ChatPlatform::Twitch } else { ChatPlatform::Kick },
+                text: format!("message #{i}"),
+                timestamp_hm: "12:00".into(),
+                received_at: now,
+                deleted: false,
+            };
+            push_chat_with_ring_cap(&mut chat, &mut overlay, item, MAX_CHAT);
+        }
+        assert_eq!(MAX_CHAT, 200);
+        assert_eq!(chat.len(), 200);
+        assert_eq!(overlay.len(), 200);
+        assert_eq!(chat.first().unwrap().id, "m-50");
+        assert_eq!(chat.last().unwrap().id, "m-249");
+        assert_eq!(overlay.last().unwrap().user, "viewer249");
+        assert_eq!(overlay.last().unwrap().platform.as_deref(), Some("K"));
     }
 }

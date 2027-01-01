@@ -227,5 +227,19 @@
   "test_follow": "Testează follow",
   "test_raid": "Testează raid",
   "pack_accent_color": "Culoare accent pachet",
-  "sync_ui_accent": "Sincronizează cu UI"
+  "sync_ui_accent": "Sincronizează cu UI",
+  "prop_window": "Fereastră",
+  "prop_window_match_priority": "Prioritate potrivire fereastră",
+  "match_exact_title": "Potrivire titlu, altfel nu găsi nimic",
+  "match_same_class": "Potrivire titlu, altfel fereastră de același tip",
+  "match_same_exe": "Potrivire titlu, altfel același executabil",
+  "prop_mode": "Mod",
+  "game_mode_fullscreen": "Capturează orice aplicație pe ecran complet",
+  "game_mode_specific": "Capturează o fereastră specifică",
+  "game_mode_hotkey": "Capturează fereastra activă cu tastă rapidă",
+  "capture_audio_beta": "Capturează audio (BETA)",
+  "capture_cursor": "Capturează cursorul",
+  "limit_capture_fps": "Limitează rata de cadre la captură",
+  "allow_transparency": "Permite transparența",
+  "anti_cheat_hook": "Folosește hook compatibil anti-cheat"
 }

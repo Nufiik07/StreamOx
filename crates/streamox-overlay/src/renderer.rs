@@ -2989,7 +2989,7 @@ fn render_widget(
             }
         }
 
-        WidgetKind::GameCapture { exe_name, auto_detect_foreground, .. } => {
+        WidgetKind::GameCapture { mode, window_title, exe_name, capture_audio, .. } => {
             let u0 = flt_crop[2];
             let u1 = (1.0 - flt_crop[3]).max(u0 + 0.05);
             let v0 = flt_crop[0];
@@ -2999,12 +2999,23 @@ fn render_widget(
                 painter.image(tid, wr, uv, Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8));
             } else {
                 paint_glass_card_animated(painter, wr, s, op, spec, time, stage.animations_enabled);
-                let sub = if *auto_detect_foreground {
-                    "Auto-Detect Fullscreen / Foreground Game".to_string()
-                } else if !exe_name.trim().is_empty() {
-                    format!("Target: {exe_name}")
-                } else {
-                    "Select game executable in Properties".to_string()
+                let audio_tag = if *capture_audio { " · Audio" } else { "" };
+                let sub = match mode {
+                    streamox_core::GameCaptureMode::AnyFullscreen => {
+                        format!("Capture any fullscreen application{audio_tag}")
+                    }
+                    streamox_core::GameCaptureMode::ForegroundHotkey => {
+                        format!("Capture foreground window with hotkey{audio_tag}")
+                    }
+                    streamox_core::GameCaptureMode::SpecificWindow => {
+                        if !exe_name.trim().is_empty() && !window_title.trim().is_empty() {
+                            format!("[{exe_name}]: {window_title}{audio_tag}")
+                        } else if !exe_name.trim().is_empty() {
+                            format!("[{exe_name}]{audio_tag}")
+                        } else {
+                            "Select window in Properties".to_string()
+                        }
+                    }
                 };
                 painter.text(pos2(wr.center().x, wr.center().y - 8.0 * s), Align2::CENTER_CENTER, "GAME CAPTURE", FontId::monospace((15.0 * s).max(8.5)), spec.accent_bright);
                 painter.text(pos2(wr.center().x, wr.center().y + 14.0 * s), Align2::CENTER_CENTER, sub, FontId::proportional((12.5 * s).max(7.5)), TEXT_MUTED);

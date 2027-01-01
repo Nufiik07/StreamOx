@@ -1,5 +1,6 @@
 use egui::Color32;
 use serde::{Deserialize, Serialize};
+use streamox_core::{GameCaptureMode, WindowMatchPriority};
 use std::path::Path;
 use std::time::Instant;
 
@@ -1090,14 +1091,35 @@ pub enum WidgetKind {
     /// v1.3 First-class Specific Window Capture layer.
     WindowCapture {
         title: String,
+        #[serde(default)]
+        window_class: String,
         exe_name: String,
+        #[serde(default)]
+        match_priority: WindowMatchPriority,
         capture_cursor: bool,
     },
-    /// v1.3 Low-overhead Game / Fullscreen Capture layer with auto-detect foreground option.
+    /// v1.3+ OBS-parity Game / Fullscreen Capture layer with Mode, Window Match Priority,
+    /// Capture Audio (BETA) Process Loopback, Framerate Limit, Transparency & Anti-Cheat hook.
     GameCapture {
+        #[serde(default)]
+        mode: GameCaptureMode,
+        #[serde(default)]
+        window_title: String,
+        #[serde(default)]
+        window_class: String,
         exe_name: String,
+        #[serde(default)]
+        match_priority: WindowMatchPriority,
         auto_detect_foreground: bool,
         capture_cursor: bool,
+        #[serde(default)]
+        capture_audio: bool,
+        #[serde(default)]
+        limit_framerate: bool,
+        #[serde(default)]
+        allow_transparency: bool,
+        #[serde(default = "default_true_flag")]
+        anti_cheat_hook: bool,
     },
     /// v1.3 Nested Scene layer (embed any reusable scene inside another, with cycle protection).
     NestedScene {
@@ -1123,10 +1145,16 @@ pub enum WidgetKind {
         muted: bool,
         vod_track: bool,
     },
-    /// v1.3 Per-App Audio Capture Source (Spotify, Discord, Game).
+    /// v1.3+ Per-App Audio Capture Source (Windows 10/11 WASAPI Process Loopback with Window Match Priority).
     AppAudioSource {
         app_name: String,
+        #[serde(default)]
+        window_title: String,
+        #[serde(default)]
+        window_class: String,
         exe_name: String,
+        #[serde(default)]
+        match_priority: WindowMatchPriority,
         gain_pct: f32,
         muted: bool,
         vod_track: bool,
@@ -3903,13 +3931,23 @@ mod tests {
         let d2 = sc.add_widget(WidgetKind::DisplayCapture { monitor_index: 1, capture_cursor: false });
         let _w1 = sc.add_widget(WidgetKind::WindowCapture {
             title: "Discord".into(),
+            window_class: "Chrome_WidgetWin_1".into(),
             exe_name: "Discord.exe".into(),
+            match_priority: WindowMatchPriority::SameExecutable,
             capture_cursor: true,
         });
         let _g1 = sc.add_widget(WidgetKind::GameCapture {
+            mode: GameCaptureMode::AnyFullscreen,
+            window_title: "Counter-Strike 2".into(),
+            window_class: "SDL_app".into(),
             exe_name: "cs2.exe".into(),
+            match_priority: WindowMatchPriority::SameExecutable,
             auto_detect_foreground: true,
             capture_cursor: false,
+            capture_audio: true,
+            limit_framerate: true,
+            allow_transparency: false,
+            anti_cheat_hook: true,
         });
         let _sl = sc.add_widget(WidgetKind::ImageSlideshow {
             paths: vec!["a.png".into(), "b.png".into()],
@@ -3919,7 +3957,10 @@ mod tests {
         });
         let _aud = sc.add_widget(WidgetKind::AppAudioSource {
             app_name: "Spotify".into(),
+            window_title: "Spotify Free".into(),
+            window_class: "Chrome_WidgetWin_0".into(),
             exe_name: "Spotify.exe".into(),
+            match_priority: WindowMatchPriority::SameExecutable,
             gain_pct: 75.0,
             muted: false,
             vod_track: false,

@@ -402,6 +402,76 @@ pub enum PanicShieldAction {
 }
 
 /// Per-application audio mixer channel (with 1-click Twitch VOD Track protection).
+/// OBS-parity Window Match Priority used by Application Audio Capture, Window Capture, and Game Capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMatchPriority {
+    /// Match exact window title only; otherwise capture nothing.
+    ExactTitle,
+    /// Match title first, otherwise find a window of the same Win32 window class.
+    SameClass,
+    /// Match title first, otherwise find any window belonging to the same executable (default).
+    #[default]
+    SameExecutable,
+}
+
+impl WindowMatchPriority {
+    pub fn all() -> [Self; 3] {
+        [Self::ExactTitle, Self::SameClass, Self::SameExecutable]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ExactTitle => "Match title, otherwise find nothing",
+            Self::SameClass => "Match title, otherwise find window of same type",
+            Self::SameExecutable => "Match title, otherwise find window of same executable",
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::ExactTitle => "match_exact_title",
+            Self::SameClass => "match_same_class",
+            Self::SameExecutable => "match_same_exe",
+        }
+    }
+}
+
+/// OBS-parity Game Capture mode selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GameCaptureMode {
+    /// Automatically detect and capture any active fullscreen application/game.
+    #[default]
+    AnyFullscreen,
+    /// Capture a specific target window with Window Match Priority.
+    SpecificWindow,
+    /// Capture the currently focused foreground window when triggered by hotkey.
+    ForegroundHotkey,
+}
+
+impl GameCaptureMode {
+    pub fn all() -> [Self; 3] {
+        [Self::AnyFullscreen, Self::SpecificWindow, Self::ForegroundHotkey]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AnyFullscreen => "Capture any fullscreen application",
+            Self::SpecificWindow => "Capture specific window",
+            Self::ForegroundHotkey => "Capture foreground window with hotkey",
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::AnyFullscreen => "game_mode_fullscreen",
+            Self::SpecificWindow => "game_mode_specific",
+            Self::ForegroundHotkey => "game_mode_hotkey",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioChannelConfig {
@@ -412,6 +482,16 @@ pub struct AudioChannelConfig {
     pub muted: bool,
     /// When false, routed to Live Track 1 only and excluded from Twitch VOD Track 2.
     pub vod_track: bool,
+    /// Optional window title targeted by per-application WASAPI Process Loopback.
+    pub window_title: String,
+    /// Optional Win32 window class targeted when `match_priority == SameClass`.
+    pub window_class: String,
+    /// OBS-parity window match priority for automatic reconnection across song/level changes.
+    pub match_priority: WindowMatchPriority,
+    /// Resolved Win32 PID for active Windows 10/11 Process Loopback (0 = unresolved / global).
+    pub target_pid: u32,
+    /// Scene widget ID that owns this dynamic per-app strip (`AppAudioSource` or `GameCapture` with `capture_audio`).
+    pub source_widget_id: Option<String>,
 }
 
 impl Default for AudioChannelConfig {
@@ -423,6 +503,11 @@ impl Default for AudioChannelConfig {
             gain_pct: 100.0,
             muted: false,
             vod_track: true,
+            window_title: String::new(),
+            window_class: String::new(),
+            match_priority: WindowMatchPriority::SameExecutable,
+            target_pid: 0,
+            source_widget_id: None,
         }
     }
 }
@@ -438,6 +523,7 @@ pub fn default_audio_channels() -> Vec<AudioChannelConfig> {
             gain_pct: 100.0,
             muted: false,
             vod_track: true,
+            ..Default::default()
         },
         AudioChannelConfig {
             id: "desktop".into(),
@@ -446,6 +532,7 @@ pub fn default_audio_channels() -> Vec<AudioChannelConfig> {
             gain_pct: 100.0,
             muted: false,
             vod_track: true,
+            ..Default::default()
         },
     ]
 }
@@ -2384,7 +2471,9 @@ impl AppConfig {
     }
 
     pub fn rtmp_url(&self) -> String {
-        let mut url = format!("{}/{}", self.ingest_base(), self.stream_key.trim());
+        let base = self.ingest_base();
+        let key = self.stream_key.trim().trim_start_matches('/');
+        let mut url = format!("{}/{}", base.trim_end_matches('/'), key);
         if self.bandwidth_test {
             url.push_str("?bandwidthtest=true");
         }
@@ -2409,7 +2498,8 @@ impl AppConfig {
     }
 
     pub fn kick_rtmp_url(&self) -> String {
-        format!("{}/{}", self.kick_ingest_base(), self.kick_stream_key.trim())
+        let key = self.kick_stream_key.trim().trim_start_matches('/');
+        format!("{}/{}", self.kick_ingest_base().trim_end_matches('/'), key)
     }
 
     pub fn redacted_kick_rtmp_url(&self) -> String {
@@ -2426,10 +2516,11 @@ impl AppConfig {
     }
 
     pub fn youtube_rtmp_full_url(&self) -> String {
+        let key = self.youtube_stream_key.trim().trim_start_matches('/');
         format!(
             "{}/{}",
-            self.youtube_ingest_base(),
-            self.youtube_stream_key.trim()
+            self.youtube_ingest_base().trim_end_matches('/'),
+            key
         )
     }
 

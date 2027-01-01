@@ -227,5 +227,19 @@
   "test_follow": "Тест праћења",
   "test_raid": "Тест рејда",
   "pack_accent_color": "Боја акцента пакета",
-  "sync_ui_accent": "Синхронизуј са UI"
+  "sync_ui_accent": "Синхронизуј са UI",
+  "prop_window": "Prozor",
+  "prop_window_match_priority": "Prioritet podudaranja prozora",
+  "match_exact_title": "Podudaranje naslova, inače ne traži ništa",
+  "match_same_class": "Podudaranje naslova, inače prozor istog tipa",
+  "match_same_exe": "Podudaranje naslova, inače isti izvršni fajl",
+  "prop_mode": "Režim",
+  "game_mode_fullscreen": "Snimi bilo koju aplikaciju preko celog ekrana",
+  "game_mode_specific": "Snimi određeni prozor",
+  "game_mode_hotkey": "Snimi aktivni prozor prečicom",
+  "capture_audio_beta": "Snimi zvuk (BETA)",
+  "capture_cursor": "Snimi kursor",
+  "limit_capture_fps": "Ograniči frejmrejt snimanja",
+  "allow_transparency": "Dozvoli providnost",
+  "anti_cheat_hook": "Koristi anti-cheat kompatibilni hook"
 }

@@ -35,17 +35,40 @@ fn main() -> anyhow::Result<()> {
             .build()?,
     );
 
+    let capture_dir: Option<std::path::PathBuf> = {
+        let mut args = std::env::args().skip(1);
+        let mut found = None;
+        while let Some(a) = args.next() {
+            if a == "--capture-screenshots" {
+                found = Some(
+                    args.next()
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from("docs/screenshots")),
+                );
+            }
+        }
+        found
+    };
+
     let (data_dir, portable_mode) = streamox_core::resolve_runtime_data_dir();
     let _ = std::env::set_current_dir(&data_dir);
     let config_path = data_dir.join("config.toml");
     let is_fresh_config = !config_path.exists()
         && !streamox_core::appdata_data_dir().join("config.toml").exists();
-    let mut config = AppConfig::load_or_default(&config_path);
-    if is_fresh_config {
+    let mut config = if capture_dir.is_some() {
+        AppConfig::default()
+    } else {
+        AppConfig::load_or_default(&config_path)
+    };
+    if is_fresh_config && capture_dir.is_none() {
         config.encoder = streamox_engine::detect_best_hardware_encoder();
     }
     config.workspace_mode = config.startup_mode;
-    let scenes = SceneCollection::load_or_default(&config.scene_path);
+    let scenes = if capture_dir.is_some() {
+        SceneCollection::default()
+    } else {
+        SceneCollection::load_or_default(&config.scene_path)
+    };
     let bus = EventBus::default();
     if portable_mode {
         bus.log(format!("Portable Mode active (portable.txt detected) -> {}", data_dir.display()));
@@ -58,16 +81,24 @@ fn main() -> anyhow::Result<()> {
     let icon = Arc::new(logo::build_window_icon());
 
     let init_title = config.brand_identity().window_title;
+    let init_size = if capture_dir.is_some() {
+        [1280.0, 720.0]
+    } else {
+        [1400.0, 860.0]
+    };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(init_title)
             .with_icon(icon)
-            .with_inner_size([1400.0, 860.0])
+            .with_inner_size(init_size)
             .with_min_inner_size([360.0, 480.0]),
         ..Default::default()
     };
 
-    let app = app::StreamOxApp::new(rt, bus, backend, audio_engine, config, config_path, scenes, ffmpeg_version);
+    let mut app = app::StreamOxApp::new(rt, bus, backend, audio_engine, config, config_path, scenes, ffmpeg_version);
+    if let Some(dir) = capture_dir {
+        app.enable_screenshot_capture_mode(dir);
+    }
     eframe::run_native(
         "StreamOx",
         native,

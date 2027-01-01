@@ -244,6 +244,20 @@ pub enum TextKey {
     TestRaid,
     PackAccentColor,
     SyncUiAccent,
+    PropWindow,
+    PropWindowMatchPriority,
+    MatchExactTitle,
+    MatchSameClass,
+    MatchSameExe,
+    PropMode,
+    GameModeFullscreen,
+    GameModeSpecific,
+    GameModeHotkey,
+    CaptureAudioBeta,
+    CaptureCursor,
+    LimitCaptureFps,
+    AllowTransparency,
+    AntiCheatHook,
 }
 
 impl TextKey {
@@ -477,6 +491,20 @@ impl TextKey {
         TextKey::TestRaid,
         TextKey::PackAccentColor,
         TextKey::SyncUiAccent,
+        TextKey::PropWindow,
+        TextKey::PropWindowMatchPriority,
+        TextKey::MatchExactTitle,
+        TextKey::MatchSameClass,
+        TextKey::MatchSameExe,
+        TextKey::PropMode,
+        TextKey::GameModeFullscreen,
+        TextKey::GameModeSpecific,
+        TextKey::GameModeHotkey,
+        TextKey::CaptureAudioBeta,
+        TextKey::CaptureCursor,
+        TextKey::LimitCaptureFps,
+        TextKey::AllowTransparency,
+        TextKey::AntiCheatHook,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -710,6 +738,20 @@ impl TextKey {
             TextKey::TestRaid => "test_raid",
             TextKey::PackAccentColor => "pack_accent_color",
             TextKey::SyncUiAccent => "sync_ui_accent",
+            TextKey::PropWindow => "prop_window",
+            TextKey::PropWindowMatchPriority => "prop_window_match_priority",
+            TextKey::MatchExactTitle => "match_exact_title",
+            TextKey::MatchSameClass => "match_same_class",
+            TextKey::MatchSameExe => "match_same_exe",
+            TextKey::PropMode => "prop_mode",
+            TextKey::GameModeFullscreen => "game_mode_fullscreen",
+            TextKey::GameModeSpecific => "game_mode_specific",
+            TextKey::GameModeHotkey => "game_mode_hotkey",
+            TextKey::CaptureAudioBeta => "capture_audio_beta",
+            TextKey::CaptureCursor => "capture_cursor",
+            TextKey::LimitCaptureFps => "limit_capture_fps",
+            TextKey::AllowTransparency => "allow_transparency",
+            TextKey::AntiCheatHook => "anti_cheat_hook",
         }
     }
 }

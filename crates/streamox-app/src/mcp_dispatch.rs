@@ -141,21 +141,34 @@ fn build_widget_kind_from_args(kind: &str, args: &Value) -> Result<WidgetKind, S
         },
         "window" | "window_capture" => WidgetKind::WindowCapture {
             title: text,
+            window_class: String::new(),
             exe_name: args
                 .get("exe_name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            match_priority: streamox_core::WindowMatchPriority::SameExecutable,
             capture_cursor: true,
         },
         "game" | "game_capture" => WidgetKind::GameCapture {
+            mode: streamox_core::GameCaptureMode::AnyFullscreen,
+            window_title: String::new(),
+            window_class: String::new(),
             exe_name: args
                 .get("exe_name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            match_priority: streamox_core::WindowMatchPriority::SameExecutable,
             auto_detect_foreground: true,
             capture_cursor: true,
+            capture_audio: args
+                .get("capture_audio")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            limit_framerate: false,
+            allow_transparency: false,
+            anti_cheat_hook: true,
         },
         "webcam" | "camera" | "webcam_widget" => WidgetKind::WebcamWidget {
             device_name: args
@@ -377,11 +390,14 @@ fn build_widget_kind_from_args(kind: &str, args: &Value) -> Result<WidgetKind, S
         },
         "app_audio" | "app_audio_source" => WidgetKind::AppAudioSource {
             app_name: if text.is_empty() { "App Audio".into() } else { text },
+            window_title: String::new(),
+            window_class: String::new(),
             exe_name: args
                 .get("exe_name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            match_priority: streamox_core::WindowMatchPriority::SameExecutable,
             gain_pct: 100.0,
             muted: false,
             vod_track: true,

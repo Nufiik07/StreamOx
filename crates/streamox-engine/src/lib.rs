@@ -10,6 +10,7 @@ pub mod dsp;
 pub mod ffmpeg;
 pub mod optimizer;
 pub mod preview;
+pub mod process_loopback;
 pub mod progress;
 pub mod recorder;
 pub mod replay;
@@ -58,4 +59,7 @@ pub use webcam::{
     apply_lut_pixel, process_webcam_frame, process_webcam_frame_into, WebcamCapture,
     WebcamEffectParams, WebcamFrame, WebcamLutPreset, WEBCAM_H, WEBCAM_W,
 };
-pub use windows_enum::{get_foreground_exe, list_visible_windows, matches_process_list, WindowInfo};
+pub use windows_enum::{
+    deduplicate_windows, find_fullscreen_window, get_foreground_exe, get_foreground_window_info,
+    list_visible_windows, matches_process_list, resolve_matching_window, WindowInfo,
+};

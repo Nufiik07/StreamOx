@@ -227,5 +227,19 @@
   "test_follow": "Test Follow",
   "test_raid": "Test Raid",
   "pack_accent_color": "Pack Accent Color",
-  "sync_ui_accent": "Sync with UI Accent"
+  "sync_ui_accent": "Sync with UI Accent",
+  "prop_window": "Window",
+  "prop_window_match_priority": "Window Match Priority",
+  "match_exact_title": "Match title, otherwise find nothing",
+  "match_same_class": "Match title, otherwise find window of same type",
+  "match_same_exe": "Match title, otherwise find window of same executable",
+  "prop_mode": "Mode",
+  "game_mode_fullscreen": "Capture any fullscreen application",
+  "game_mode_specific": "Capture specific window",
+  "game_mode_hotkey": "Capture foreground window with hotkey",
+  "capture_audio_beta": "Capture Audio (BETA)",
+  "capture_cursor": "Capture Cursor",
+  "limit_capture_fps": "Limit capture framerate",
+  "allow_transparency": "Allow Transparency",
+  "anti_cheat_hook": "Use anti-cheat compatibility hook"
 }

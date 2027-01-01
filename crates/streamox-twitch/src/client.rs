@@ -14,24 +14,32 @@ pub struct TwitchClientConfig {
     pub oauth_token: Option<String>,
 }
 
+/// Normalizes a Twitch OAuth token so users can paste with or without the `oauth:` prefix.
+pub fn normalize_oauth_token(raw: &str) -> String {
+    let tok = raw.trim();
+    if tok.is_empty() {
+        return String::new();
+    }
+    if tok.len() >= 6 && tok[..6].eq_ignore_ascii_case("oauth:") {
+        format!("oauth:{}", &tok[6..])
+    } else {
+        format!("oauth:{tok}")
+    }
+}
+
 impl TwitchClientConfig {
     pub fn normalized_channel(&self) -> String {
         self.channel.trim().trim_start_matches('#').to_lowercase()
     }
 
     /// Returns (nick, pass) if authenticated, `None` for anonymous.
-    fn credentials(&self) -> Option<(String, String)> {
+    pub fn credentials(&self) -> Option<(String, String)> {
         let user = self.username.as_deref()?.trim().to_lowercase();
         let tok = self.oauth_token.as_deref()?.trim();
         if user.is_empty() || tok.is_empty() {
             return None;
         }
-        let pass = if tok.starts_with("oauth:") {
-            tok.to_string()
-        } else {
-            format!("oauth:{tok}")
-        };
-        Some((user, pass))
+        Some((user, normalize_oauth_token(tok)))
     }
 }
 
@@ -88,7 +96,11 @@ async fn run(config: TwitchClientConfig, bus: EventBus, mut shutdown: watch::Rec
             Err(e) => bus.log(format!("Twitch: connection error: {e}")),
         }
         attempt += 1;
-        let delay = Duration::from_secs((1u64 << attempt.min(5)).min(30));
+        let delay = Duration::from_secs(match attempt {
+            1 => 2,
+            2 => 5,
+            _ => 15,
+        });
         bus.publish(StreamEvent::TwitchConnection(TwitchConnectionState::Reconnecting { attempt }));
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
@@ -211,5 +223,41 @@ async fn session(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_token_normalization_and_anonymous_fallback() {
+        assert_eq!(normalize_oauth_token("abc123"), "oauth:abc123");
+        assert_eq!(normalize_oauth_token("oauth:abc123"), "oauth:abc123");
+        assert_eq!(normalize_oauth_token("OAUTH:abc123"), "oauth:abc123");
+        assert_eq!(normalize_oauth_token("   "), "");
+
+        let anon = TwitchClientConfig {
+            channel: "#Shroud".into(),
+            username: None,
+            oauth_token: None,
+        };
+        assert_eq!(anon.normalized_channel(), "shroud");
+        assert!(anon.credentials().is_none());
+
+        let authed = TwitchClientConfig {
+            channel: "Nufiiik".into(),
+            username: Some("Nufiiik".into()),
+            oauth_token: Some("tok_999".into()),
+        };
+        assert_eq!(
+            authed.credentials(),
+            Some(("nufiiik".into(), "oauth:tok_999".into()))
+        );
+
+        assert_eq!(
+            parse_irc_line("PING :tmi.twitch.tv"),
+            IrcMessage::Ping("tmi.twitch.tv".into())
+        );
     }
 }

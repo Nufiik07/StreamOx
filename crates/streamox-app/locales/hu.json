@@ -227,5 +227,19 @@
   "test_follow": "Follow teszt",
   "test_raid": "Raid teszt",
   "pack_accent_color": "Csomag kiemelő színe",
-  "sync_ui_accent": "Szinkronizálás az UI-val"
+  "sync_ui_accent": "Szinkronizálás az UI-val",
+  "prop_window": "Ablak",
+  "prop_window_match_priority": "Ablakillesztési prioritás",
+  "match_exact_title": "Cím egyezése, különben ne keressen semmit",
+  "match_same_class": "Cím egyezése, különben azonos típusú ablak",
+  "match_same_exe": "Cím egyezése, különben azonos futtatható fájl",
+  "prop_mode": "Mód",
+  "game_mode_fullscreen": "Bármely teljes képernyős alkalmazás rögzítése",
+  "game_mode_specific": "Adott ablak rögzítése",
+  "game_mode_hotkey": "Előtérben lévő ablak rögzítése gyorsbillentyűvel",
+  "capture_audio_beta": "Hang rögzítése (BÉTA)",
+  "capture_cursor": "Kurzor rögzítése",
+  "limit_capture_fps": "Rögzítési képkockaszám korlátozása",
+  "allow_transparency": "Átlátszóság engedélyezése",
+  "anti_cheat_hook": "Anti-cheat kompatibilis hook használata"
 }

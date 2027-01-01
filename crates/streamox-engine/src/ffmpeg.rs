@@ -169,8 +169,11 @@ pub fn build_ffmpeg_args_with_pipes(
     }
 
     let audio_kbps = config.audio_bitrate_kbps.clamp(96, 320);
+    let gop = (fps * 2).to_string();
     push(&[
-        "-g", &(fps * 2).to_string(),
+        "-pix_fmt", "yuv420p",
+        "-g", &gop,
+        "-keyint_min", &gop,
         "-b:v", &format!("{bitrate}k"),
         "-maxrate", &format!("{bitrate}k"),
         "-bufsize", &format!("{}k", bitrate * 2),
@@ -200,9 +203,9 @@ pub fn build_ffmpeg_args_with_pipes(
 /// Formats an FFmpeg command line for diagnostic logging with all stream keys & secrets strictly redacted.
 pub fn redact_ffmpeg_args(args: &[String], config: &AppConfig) -> String {
     let secrets: Vec<&str> = [
-        config.stream_key.trim(),
-        config.kick_stream_key.trim(),
-        config.youtube_stream_key.trim(),
+        config.stream_key.trim().trim_start_matches('/'),
+        config.kick_stream_key.trim().trim_start_matches('/'),
+        config.youtube_stream_key.trim().trim_start_matches('/'),
         config.twitch_oauth_token.trim(),
         config.youtube_api_key.trim(),
     ]
@@ -246,7 +249,11 @@ pub struct FfmpegBackend {
 }
 
 enum RunOutcome {
-    Exited { success: bool, ran_for: Duration },
+    Exited {
+        success: bool,
+        ran_for: Duration,
+        last_error: Option<String>,
+    },
     SpawnFailed,
 }
 
@@ -376,9 +383,9 @@ impl Inner {
         let mut stderr = child.stderr.take().expect("stderr piped");
 
         let this = self.clone();
-        let twitch_key = config.stream_key.trim().to_string();
-        let kick_key = config.kick_stream_key.trim().to_string();
-        let youtube_key = config.youtube_stream_key.trim().to_string();
+        let twitch_key = config.stream_key.trim().trim_start_matches('/').to_string();
+        let kick_key = config.kick_stream_key.trim().trim_start_matches('/').to_string();
+        let youtube_key = config.youtube_stream_key.trim().trim_start_matches('/').to_string();
         let test_mode = config.bandwidth_test && config.streams_to_twitch();
         let enc_name = encoder.ffmpeg_codec().to_string();
         let reader = tokio::spawn(async move {
@@ -465,13 +472,29 @@ impl Inner {
             .and_then(|r| r.ok())
             .unwrap_or_default();
         let success = status.map(|s| s.success()).unwrap_or(false);
+        let mut last_error: Option<String> = None;
         if !success && !self.is_stopping() {
             self.bus.log("FFmpeg exited with an error. Last output:");
-            for l in tail {
+            for l in &tail {
                 self.bus.log(format!("  {l}"));
             }
+            last_error = tail
+                .iter()
+                .rev()
+                .find(|l| {
+                    let lo = l.to_lowercase();
+                    ["error", "failed", "invalid", "refused", "denied", "could not", "unable", "timed out", "broken pipe", "not found"]
+                        .iter()
+                        .any(|k| lo.contains(k))
+                })
+                .or_else(|| tail.last())
+                .cloned();
         }
-        RunOutcome::Exited { success, ran_for: started.elapsed() }
+        RunOutcome::Exited {
+            success,
+            ran_for: started.elapsed(),
+            last_error,
+        }
     }
 
     async fn supervise(self: Arc<Self>, config: AppConfig) {
@@ -481,14 +504,18 @@ impl Inner {
         loop {
             match self.run_once(&config, encoder).await {
                 RunOutcome::SpawnFailed => break,
-                RunOutcome::Exited { success, ran_for } => {
+                RunOutcome::Exited {
+                    success,
+                    ran_for,
+                    last_error,
+                } => {
                     if self.is_stopping() || success {
                         self.set_state(StreamState::Offline);
                         break;
                     }
                     if encoder != EncoderKind::X264 && ran_for < Duration::from_secs(4) {
                         self.bus.log(format!(
-                            "WARNING: {} failed to start; falling back to x264 (CPU)",
+                            "WARNING: {} failed to start; falling back to libx264 (veryfast zerolatency)",
                             encoder.ffmpeg_codec()
                         ));
                         encoder = EncoderKind::X264;
@@ -523,7 +550,11 @@ impl Inner {
                         }
                         continue;
                     }
-                    self.set_state(StreamState::Error("FFmpeg exited unexpectedly (see log)".into()));
+                    let err_msg = last_error
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "FFmpeg exited unexpectedly (see log)".into());
+                    self.bus.hud_notice(format!("Stream error: {err_msg}"));
+                    self.set_state(StreamState::Error(err_msg));
                     break;
                 }
             }
@@ -695,5 +726,55 @@ mod tests {
         assert!(!redacted.contains("kick_super_secret"));
         assert!(!redacted.contains("yt_super_secret"));
         assert!(redacted.contains("********"));
+    }
+
+    #[test]
+    fn broadcast_cbr_gop_and_slash_sanitization_for_twitch_kick_youtube() {
+        use streamox_core::StreamDestination;
+
+        // 30 FPS -> 2-second keyframe interval = 60, CBR bufsize = 2x bitrate, explicit yuv420p & aac 160k 48kHz stereo
+        let mut c = AppConfig {
+            fps: 30,
+            bitrate_kbps: 4500,
+            audio_bitrate_kbps: 160,
+            bandwidth_test: false,
+            stream_key: "/live_twitch_abc/".trim_end_matches('/').into(),
+            kick_stream_url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app///".into(),
+            kick_stream_key: "///sk_kick_xyz".into(),
+            youtube_rtmp_url: "rtmp://a.rtmp.youtube.com/live2/".into(),
+            youtube_stream_key: "/yt_key_999".into(),
+            ..Default::default()
+        };
+
+        // Twitch rtmp://
+        c.stream_destination = StreamDestination::Twitch;
+        let tw = build_ffmpeg_args(&c, Some(EncoderKind::X264));
+        let tw_s = tw.join(" ");
+        assert!(tw_s.contains("-pix_fmt yuv420p"));
+        assert!(tw_s.contains("-g 60 -keyint_min 60"));
+        assert!(tw_s.contains("-b:v 4500k -maxrate 4500k -bufsize 9000k"));
+        assert!(tw_s.contains("-c:a aac -b:a 160k -ar 48000 -ac 2"));
+        assert!(tw_s.contains("-f flv"));
+        assert!(tw_s.ends_with("rtmp://live.twitch.tv/app/live_twitch_abc"));
+        assert!(!tw_s.contains("app//live_twitch_abc"));
+
+        // Kick rtmps://
+        c.fps = 60;
+        c.stream_destination = StreamDestination::Kick;
+        let kk = build_ffmpeg_args(&c, Some(EncoderKind::Nvenc));
+        let kk_s = kk.join(" ");
+        assert!(kk_s.contains("-g 120 -keyint_min 120"));
+        assert!(kk_s.ends_with("rtmps://fa723fc1b171.global-contribute.live-video.net/app/sk_kick_xyz"));
+        assert!(!kk_s.contains("app//sk_kick_xyz"));
+        assert!(!redact_ffmpeg_args(&kk, &c).contains("sk_kick_xyz"));
+
+        // YouTube rtmp://
+        c.stream_destination = StreamDestination::YouTube;
+        let yt = build_ffmpeg_args(&c, Some(EncoderKind::X264));
+        let yt_s = yt.join(" ");
+        assert!(yt_s.contains("-preset veryfast -tune zerolatency"));
+        assert!(yt_s.ends_with("rtmp://a.rtmp.youtube.com/live2/yt_key_999"));
+        assert!(!yt_s.contains("live2//yt_key_999"));
+        assert!(!redact_ffmpeg_args(&yt, &c).contains("yt_key_999"));
     }
 }

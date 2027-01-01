@@ -70,6 +70,10 @@ impl ChatPlatform {
             ChatPlatform::YouTube => "YouTube",
         }
     }
+
+    pub fn label(self) -> &'static str {
+        self.name()
+    }
 }
 
 /// Chat user badges parsed from Twitch IRCv3 tags or Kick sender identity.

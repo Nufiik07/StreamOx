@@ -227,5 +227,19 @@
   "test_follow": "Test follow",
   "test_raid": "Test raid",
   "pack_accent_color": "Barva akcentu balíčku",
-  "sync_ui_accent": "Synchronizovat s UI"
+  "sync_ui_accent": "Synchronizovat s UI",
+  "prop_window": "Okno",
+  "prop_window_match_priority": "Priorita shody okna",
+  "match_exact_title": "Shoda názvu, jinak nic nenajít",
+  "match_same_class": "Shoda názvu, jinak najít okno stejného typu",
+  "match_same_exe": "Shoda názvu, jinak najít okno stejného programu",
+  "prop_mode": "Režim",
+  "game_mode_fullscreen": "Zachytit jakoukoli celoobrazovkovou aplikaci",
+  "game_mode_specific": "Zachytit konkrétní okno",
+  "game_mode_hotkey": "Zachytit okno v popředí klávesovou zkratkou",
+  "capture_audio_beta": "Zachytávat zvuk (BETA)",
+  "capture_cursor": "Zachytávat kurzor",
+  "limit_capture_fps": "Omezit snímkovou frekvenci zachytávání",
+  "allow_transparency": "Povolit průhlednost",
+  "anti_cheat_hook": "Použít anti-cheat kompatibilní hook"
 }

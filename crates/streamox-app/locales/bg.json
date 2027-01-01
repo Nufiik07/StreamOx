@@ -227,5 +227,19 @@
   "test_follow": "Тест последовател",
   "test_raid": "Тест рейд",
   "pack_accent_color": "Акцентен цвят на пакета",
-  "sync_ui_accent": "Синхронизирай с UI"
+  "sync_ui_accent": "Синхронизирай с UI",
+  "prop_window": "Прозорец",
+  "prop_window_match_priority": "Приоритет на съвпадение",
+  "match_exact_title": "Съвпадение по заглавие, иначе нищо",
+  "match_same_class": "По заглавие, иначе прозорец от същия тип",
+  "match_same_exe": "По заглавие, иначе същото приложение",
+  "prop_mode": "Режим",
+  "game_mode_fullscreen": "Заснеми всяко приложение на цял екран",
+  "game_mode_specific": "Заснеми конкретен прозорец",
+  "game_mode_hotkey": "Заснеми активния прозорец с клавишна комбинация",
+  "capture_audio_beta": "Заснемай звук (BETA)",
+  "capture_cursor": "Заснемай курсора",
+  "limit_capture_fps": "Ограничи кадрите при заснемане",
+  "allow_transparency": "Позволи прозрачност",
+  "anti_cheat_hook": "Използвай anti-cheat съвместим hook"
 }

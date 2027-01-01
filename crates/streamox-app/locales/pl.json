@@ -227,5 +227,19 @@
   "test_follow": "Test follow",
   "test_raid": "Test raid",
   "pack_accent_color": "Kolor akcentu pakietu",
-  "sync_ui_accent": "Synchronizuj z UI"
+  "sync_ui_accent": "Synchronizuj z UI",
+  "prop_window": "Okno",
+  "prop_window_match_priority": "Priorytet dopasowania okna",
+  "match_exact_title": "Dopasuj tytuł, inaczej nic nie szukaj",
+  "match_same_class": "Dopasuj tytuł, inaczej okno tego samego typu",
+  "match_same_exe": "Dopasuj tytuł, inaczej okno tego samego pliku .exe",
+  "prop_mode": "Tryb",
+  "game_mode_fullscreen": "Przechwytuj dowolną aplikację pełnoekranową",
+  "game_mode_specific": "Przechwytuj konkretne okno",
+  "game_mode_hotkey": "Przechwytuj aktywne okno skrótem klawiszowym",
+  "capture_audio_beta": "Przechwytuj dźwięk (BETA)",
+  "capture_cursor": "Przechwytuj kursor",
+  "limit_capture_fps": "Ogranicz liczbę klatek przechwytywania",
+  "allow_transparency": "Zezwalaj na przezroczystość",
+  "anti_cheat_hook": "Użyj hooka zgodnego z anti-cheat"
 }

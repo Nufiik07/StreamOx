@@ -575,6 +575,100 @@ pub fn render_chat_panel(
                 });
         }
 
+        // Compact 1-Click Quick-Connect bar when no channel is configured/connected (works read-only with ONLY a channel name!)
+        let has_any_chan = app.config.has_twitch_channel()
+            || app.config.has_kick_channel()
+            || app.config.has_youtube_chat();
+        let mut do_quick_connect: Option<(ChatPlatform, String)> = None;
+        let mut do_reconnect_chat = false;
+        let mut do_disconnect_chat = false;
+
+        if !has_any_chan {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(p.ctrl_radius)
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for plat in [ChatPlatform::Twitch, ChatPlatform::Kick, ChatPlatform::YouTube] {
+                                if ghost_button(ui, plat.label(), app.chat_quick_platform == plat).clicked() {
+                                    app.chat_quick_platform = plat;
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let btn_w = 68.0;
+                            let in_w = (ui.available_width() - btn_w - 6.0).max(60.0);
+                            let hint = match app.chat_quick_platform {
+                                ChatPlatform::Twitch => "Twitch channel...",
+                                ChatPlatform::Kick => "Kick channel...",
+                                ChatPlatform::YouTube => "YouTube Video ID / URL...",
+                            };
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut app.chat_quick_channel)
+                                    .hint_text(hint)
+                                    .desired_width(in_w),
+                            );
+                            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let clicked = cta_button(ui, "Connect", p.accent, p.accent_text, vec2(btn_w, 24.0)).clicked();
+                            if (enter || clicked) && !app.chat_quick_channel.trim().is_empty() {
+                                do_quick_connect = Some((
+                                    app.chat_quick_platform,
+                                    app.chat_quick_channel.trim().to_string(),
+                                ));
+                                app.chat_quick_channel.clear();
+                            }
+                        });
+                    });
+                });
+        } else {
+            // Live connection status pill + Reconnect / Disconnect quick controls
+            ui.add_space(3.0);
+            let (st_col, st_lbl) = if matches!(app.twitch_state, TwitchConnectionState::Connected { .. })
+                || matches!(app.kick_state, TwitchConnectionState::Connected { .. })
+                || matches!(app.youtube_state, TwitchConnectionState::Connected { .. })
+            {
+                (EMERALD, "Connected")
+            } else if matches!(app.twitch_state, TwitchConnectionState::Connecting)
+                || matches!(app.kick_state, TwitchConnectionState::Connecting)
+                || matches!(app.youtube_state, TwitchConnectionState::Connecting)
+            {
+                (AMBER, "Connecting...")
+            } else {
+                (LIVE_RED, "Reconnecting...")
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                ui.painter().circle_filled(dr.center(), 3.0, st_col);
+                ui.label(bold(st_lbl, 10.5, st_col));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ghost_button(ui, "Disconnect", false).clicked() {
+                        do_disconnect_chat = true;
+                    }
+                    if ghost_button(ui, "Reconnect", false).clicked() {
+                        do_reconnect_chat = true;
+                    }
+                });
+            });
+        }
+
+        if let Some((plat, chan)) = do_quick_connect {
+            app.quick_connect_chat(plat, &chan);
+        }
+        if do_reconnect_chat {
+            app.reconnect_all_chat();
+        }
+        if do_disconnect_chat {
+            app.disconnect_all_chat();
+        }
+
         // Compact borderless ghost Quick Filter Strip (`All` | `Questions & @` | `VIP / Mod` | `Subs & Alerts`)
         ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
@@ -712,9 +806,16 @@ pub fn render_chat_panel(
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(tr(lang, "chat_readonly")).size(12.5).color(p.text_muted));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Read-only — add token in Settings to chat")
+                                        .size(11.5)
+                                        .color(p.text_muted),
+                                )
+                                .wrap_mode(TextWrapMode::Truncate),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ghost_button(ui, tr(lang, "connect_oauth"), false).clicked() {
+                                if ghost_button(ui, tr(lang, "settings"), false).clicked() {
                                     do_settings = true;
                                 }
                             });

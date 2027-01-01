@@ -17,14 +17,15 @@ use crate::dsp::{
     compute_peak_dbfs, compute_rms_dbfs, dbfs_to_meter, mix_stereo_frame, MicDspProcessor,
     MicDspSettings, AUDIO_FRAME_SAMPLES, AUDIO_SAMPLE_RATE, FLOOR_DBFS,
 };
+use crate::process_loopback::{run_process_loopback_worker, PROCESS_RING_CAP};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use rodio::Source;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use streamox_core::AppConfig;
@@ -91,15 +92,38 @@ impl Default for AudioDiagnostic {
     }
 }
 
-/// Snapshot of real-time meters across all buses + current diagnostic.
+/// Snapshot of real-time meters across all buses + per-application Process Loopback strips + current diagnostic.
 #[derive(Debug, Clone, Default)]
 pub struct AudioMeterSnapshot {
     pub mic: ChannelMeterState,
     pub desktop: ChannelMeterState,
     pub soundboard: ChannelMeterState,
     pub master: ChannelMeterState,
+    pub app_meters: HashMap<String, ChannelMeterState>,
     pub duck_gain_linear: f32,
     pub diagnostic: AudioDiagnostic,
+}
+
+/// Active per-application Windows 10/11 WASAPI Process Loopback capture slot.
+/// Spawned lazily ONLY when an Application Audio / Game Capture (Capture Audio) strip exists.
+struct AppLoopbackSlot {
+    target_pid: Arc<AtomicU32>,
+    ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
+    active: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    gain_pct: f32,
+    muted: bool,
+    vod_track: bool,
+}
+
+impl Drop for AppLoopbackSlot {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Ok(mut q) = self.ring.lock() {
+            q.clear();
+            q.shrink_to_fit();
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +224,7 @@ pub fn default_wasapi_output_name() -> Option<String> {
 pub struct RealAudioEngine {
     control: Arc<Mutex<AudioEngineControl>>,
     meters: Arc<Mutex<AudioMeterSnapshot>>,
+    app_loopbacks: Arc<Mutex<HashMap<String, AppLoopbackSlot>>>,
     soundboard_queue: Arc<Mutex<VecDeque<f32>>>,
     subscribers: Arc<Mutex<Vec<PcmSubscriber>>>,
     running: Arc<AtomicBool>,
@@ -207,13 +232,16 @@ pub struct RealAudioEngine {
 
 impl RealAudioEngine {
     /// Starts the background WASAPI Mic capture, Desktop Loopback capture, Monitor output,
-    /// and 48 kHz 10 ms Master Mixer threads.
+    /// and 48 kHz 10 ms Master Mixer threads. Per-application Process Loopback threads are
+    /// spawned lazily ONLY when an App Audio / Game Capture-with-audio strip is present.
     pub fn start(cfg: &AppConfig) -> Self {
         let control = Arc::new(Mutex::new(AudioEngineControl::default()));
         let meters = Arc::new(Mutex::new(AudioMeterSnapshot {
             duck_gain_linear: 1.0,
             ..Default::default()
         }));
+        let app_loopbacks: Arc<Mutex<HashMap<String, AppLoopbackSlot>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let mic_ring: Arc<Mutex<VecDeque<f32>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
         let desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>> =
@@ -228,6 +256,7 @@ impl RealAudioEngine {
         let engine = Self {
             control: control.clone(),
             meters: meters.clone(),
+            app_loopbacks: app_loopbacks.clone(),
             soundboard_queue: soundboard_queue.clone(),
             subscribers: subscribers.clone(),
             running: running.clone(),
@@ -270,13 +299,24 @@ impl RealAudioEngine {
         {
             let ctrl = control.clone();
             let m = meters.clone();
+            let apps = app_loopbacks.clone();
             let sb = soundboard_queue.clone();
             let subs = subscribers.clone();
             let run = running.clone();
             let _ = std::thread::Builder::new()
                 .name("streamox-audio-mixer".into())
                 .spawn(move || {
-                    master_mixer_loop(ctrl, mic_ring, desktop_ring, monitor_ring, sb, m, subs, run)
+                    master_mixer_loop(
+                        ctrl,
+                        mic_ring,
+                        desktop_ring,
+                        monitor_ring,
+                        apps,
+                        sb,
+                        m,
+                        subs,
+                        run,
+                    )
                 });
         }
 
@@ -300,33 +340,15 @@ impl RealAudioEngine {
         g.mic_muted = cfg.mic_muted || mic_strip.map(|c| c.muted).unwrap_or(false);
         g.mic_vod = mic_strip.map(|c| c.vod_track).unwrap_or(true);
 
-        // Combine desktop/game/app strips into effective desktop bus gain/mute/vod
-        let desk_strips: Vec<_> = cfg
-            .audio_channels
-            .iter()
-            .filter(|c| c.id != "mic")
-            .collect();
-        if desk_strips.is_empty() {
-            g.desktop_gain_pct = 100.0;
-            g.desktop_muted = false;
-            g.desktop_vod = true;
+        // Global Desktop Audio strip settings
+        let desk_strip = cfg.audio_channels.iter().find(|c| c.id == "desktop" || c.id == "game");
+        g.desktop_gain_pct = desk_strip.map(|c| c.gain_pct).unwrap_or(100.0);
+        g.desktop_muted = desk_strip.map(|c| c.muted).unwrap_or(false);
+        g.desktop_vod = if cfg.vod_track_enabled {
+            desk_strip.map(|c| c.vod_track).unwrap_or(true)
         } else {
-            // Use the primary active non-mic strip ("game" if present, else max active gain)
-            let primary = desk_strips
-                .iter()
-                .find(|c| c.id == "game" || c.id == "desktop")
-                .copied()
-                .unwrap_or(desk_strips[0]);
-            let all_muted = desk_strips.iter().all(|c| c.muted);
-            g.desktop_muted = all_muted || primary.muted;
-            g.desktop_gain_pct = primary.gain_pct;
-            // If VOD track separation is active and ANY desktop/music strip excludes VOD, reflect that cleanly
-            g.desktop_vod = if cfg.vod_track_enabled {
-                primary.vod_track && !desk_strips.iter().all(|c| !c.vod_track)
-            } else {
-                true
-            };
-        }
+            true
+        };
 
         g.dsp = MicDspSettings {
             ai_noise_cancel: cfg.mic_ai_noise_cancel,
@@ -336,6 +358,53 @@ impl RealAudioEngine {
             limiter_enabled: cfg.mic_limiter_enabled,
         };
         g.mic_monitor_enabled = cfg.mic_monitor_enabled;
+        drop(g);
+
+        // Reconcile per-application WASAPI Process Loopback workers lazily (0 threads when none configured)
+        let mut wanted_ids: HashSet<String> = HashSet::new();
+        let mut slots = self.app_loopbacks.lock().unwrap();
+        let is_running = self.running.load(Ordering::SeqCst);
+        for ch in &cfg.audio_channels {
+            if ch.id == "mic" || ch.id == "desktop" {
+                continue;
+            }
+            wanted_ids.insert(ch.id.clone());
+            if let Some(slot) = slots.get_mut(&ch.id) {
+                slot.gain_pct = ch.gain_pct;
+                slot.muted = ch.muted;
+                slot.vod_track = if cfg.vod_track_enabled { ch.vod_track } else { true };
+                slot.target_pid.store(ch.target_pid, Ordering::Relaxed);
+            } else {
+                let target_pid = Arc::new(AtomicU32::new(ch.target_pid));
+                let ring = Arc::new(Mutex::new(VecDeque::with_capacity(PROCESS_RING_CAP)));
+                let active = Arc::new(AtomicBool::new(false));
+                let stop = Arc::new(AtomicBool::new(false));
+                if is_running {
+                    let tp = target_pid.clone();
+                    let rg = ring.clone();
+                    let ac = active.clone();
+                    let st = stop.clone();
+                    let run = self.running.clone();
+                    let tname = format!("streamox-wasapi-app-{}", ch.id);
+                    let _ = std::thread::Builder::new()
+                        .name(tname)
+                        .spawn(move || run_process_loopback_worker(tp, rg, ac, st, run));
+                }
+                slots.insert(
+                    ch.id.clone(),
+                    AppLoopbackSlot {
+                        target_pid,
+                        ring,
+                        active,
+                        stop,
+                        gain_pct: ch.gain_pct,
+                        muted: ch.muted,
+                        vod_track: if cfg.vod_track_enabled { ch.vod_track } else { true },
+                    },
+                );
+            }
+        }
+        slots.retain(|id, _| wanted_ids.contains(id));
     }
 
     /// Triggers a 3-second real microphone signal diagnostic check.
@@ -359,13 +428,14 @@ impl RealAudioEngine {
                 duck_gain_linear: 1.0,
                 ..Default::default()
             })),
+            app_loopbacks: Arc::new(Mutex::new(HashMap::new())),
             soundboard_queue: Arc::new(Mutex::new(VecDeque::new())),
             subscribers: Arc::new(Mutex::new(Vec::new())),
             running: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// Returns the real-time meter for a given strip id (`"mic"`, `"desktop"`, or per-app strips).
+    /// Returns the real-time meter for a given strip id (`"mic"`, `"desktop"`, or per-app Process Loopback strips).
     /// Strictly returns `0.0` (`-60 dB`) whenever muted, silent, or no live WASAPI capture is active.
     pub fn strip_meter(&self, strip_id: &str, muted: bool, gain_pct: f32) -> ChannelMeterState {
         if muted || gain_pct <= 0.5 {
@@ -377,35 +447,28 @@ impl RealAudioEngine {
                 return ChannelMeterState::default();
             }
             snap.mic
-        } else {
+        } else if strip_id == "desktop" {
             if !snap.diagnostic.desktop_stream_active || !snap.desktop.has_signal {
                 return ChannelMeterState::default();
             }
-            // Scale active desktop loopback meter proportionally to the strip's relative fader
-            // without ever lifting silent channels above FLOOR_DBFS (-60 dB).
-            let mut m = snap.desktop;
-            let scale = (gain_pct / 100.0).clamp(0.0, 1.5);
-            if scale < 0.99 || scale > 1.01 {
-                let db_shift = 20.0 * scale.max(1e-4).log10();
-                if m.rms_l_db > FLOOR_DBFS + 0.01 {
-                    m.rms_l_db = (m.rms_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                }
-                if m.rms_r_db > FLOOR_DBFS + 0.01 {
-                    m.rms_r_db = (m.rms_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                }
-                if m.peak_l_db > FLOOR_DBFS + 0.01 {
-                    m.peak_l_db = (m.peak_l_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                }
-                if m.peak_r_db > FLOOR_DBFS + 0.01 {
-                    m.peak_r_db = (m.peak_r_db + db_shift).clamp(FLOOR_DBFS, 0.0);
-                }
-                m.rms_l_norm = dbfs_to_meter(m.rms_l_db);
-                m.rms_r_norm = dbfs_to_meter(m.rms_r_db);
-                m.peak_norm = dbfs_to_meter(m.peak_l_db.max(m.peak_r_db));
-                m.has_signal = m.rms_l_norm > 0.0 || m.rms_r_norm > 0.0 || m.peak_norm > 0.0;
-            }
-            m
+            snap.desktop
+        } else {
+            snap.app_meters
+                .get(strip_id)
+                .copied()
+                .filter(|m| m.has_signal)
+                .unwrap_or_default()
         }
+    }
+
+    /// Returns how many per-app Process Loopback capture slots are currently active.
+    pub fn active_app_loopback_count(&self) -> usize {
+        self.app_loopbacks
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.active.load(Ordering::Relaxed))
+            .count()
     }
 
     /// Injects interleaved 48 kHz stereo `f32` samples directly into the live stream & recording mix.
@@ -1129,6 +1192,7 @@ fn master_mixer_loop(
     mic_ring: Arc<Mutex<VecDeque<f32>>>,
     desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
     monitor_ring: Arc<Mutex<VecDeque<f32>>>,
+    app_loopbacks: Arc<Mutex<HashMap<String, AppLoopbackSlot>>>,
     soundboard_queue: Arc<Mutex<VecDeque<f32>>>,
     meters: Arc<Mutex<AudioMeterSnapshot>>,
     subscribers: Arc<Mutex<Vec<PcmSubscriber>>>,
@@ -1144,6 +1208,12 @@ fn master_mixer_loop(
     let mut sb_interleaved = [0.0_f32; AUDIO_FRAME_SAMPLES * 2];
     let mut sb_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
     let mut sb_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut app_l_scratch = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut app_r_scratch = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut app_live_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut app_live_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut app_vod_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut app_vod_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
 
     while running.load(Ordering::SeqCst) {
         let now = Instant::now();
@@ -1256,10 +1326,66 @@ fn master_mixer_loop(
             desk_r_m[i] = (desk_r[i] * desk_g).clamp(-1.0, 1.0);
         }
 
+        // 6b. Drain active per-application WASAPI Process Loopback rings & meter each strip independently
+        app_live_l.fill(0.0);
+        app_live_r.fill(0.0);
+        app_vod_l.fill(0.0);
+        app_vod_r.fill(0.0);
+        let mut updated_app_meters: Vec<(String, ChannelMeterState)> = Vec::new();
+        {
+            let slots = app_loopbacks.lock().unwrap();
+            if !slots.is_empty() {
+                let prev_map = meters.lock().unwrap().app_meters.clone();
+                for (id, slot) in slots.iter() {
+                    let mut got = false;
+                    {
+                        let mut q = slot.ring.lock().unwrap();
+                        if q.is_empty() {
+                            app_l_scratch.fill(0.0);
+                            app_r_scratch.fill(0.0);
+                        } else {
+                            got = true;
+                            for i in 0..AUDIO_FRAME_SAMPLES {
+                                let (l, r) = q.pop_front().unwrap_or((0.0, 0.0));
+                                app_l_scratch[i] = l;
+                                app_r_scratch[i] = r;
+                            }
+                        }
+                    }
+                    let g = if slot.muted {
+                        0.0
+                    } else {
+                        (slot.gain_pct / 100.0).clamp(0.0, 1.5) * duck_linear
+                    };
+                    if got && g > 0.0 {
+                        for i in 0..AUDIO_FRAME_SAMPLES {
+                            let sl = (app_l_scratch[i] * g).clamp(-1.0, 1.0);
+                            let sr = (app_r_scratch[i] * g).clamp(-1.0, 1.0);
+                            app_l_scratch[i] = sl;
+                            app_r_scratch[i] = sr;
+                            app_live_l[i] = (app_live_l[i] + sl).clamp(-1.0, 1.0);
+                            app_live_r[i] = (app_live_r[i] + sr).clamp(-1.0, 1.0);
+                            if slot.vod_track {
+                                app_vod_l[i] = (app_vod_l[i] + sl).clamp(-1.0, 1.0);
+                                app_vod_r[i] = (app_vod_r[i] + sr).clamp(-1.0, 1.0);
+                            }
+                        }
+                    } else {
+                        app_l_scratch.fill(0.0);
+                        app_r_scratch.fill(0.0);
+                    }
+                    let is_live = slot.active.load(Ordering::Relaxed) && !slot.muted && got;
+                    let prev = prev_map.get(id).copied().unwrap_or_default();
+                    let st = update_meter_state(prev, &app_l_scratch, &app_r_scratch, is_live);
+                    updated_app_meters.push((id.clone(), st));
+                }
+            }
+        }
+
         // 7. Only allocate & serialize s16le PCM frames when FFmpeg stream/recording subscribers are active
         let has_subs = !subscribers.lock().unwrap().is_empty();
         let mixed = if has_subs {
-            Some(mix_stereo_frame(
+            let mut mx = mix_stereo_frame(
                 &mic_frame,
                 ctrl.mic_gain_pct,
                 ctrl.mic_muted,
@@ -1274,7 +1400,33 @@ fn master_mixer_loop(
                 ctrl.soundboard_vod,
                 duck_linear,
                 ctrl.dsp.limiter_enabled,
-            ))
+            );
+            // Sum active per-app Process Loopback PCM into live & VOD tracks
+            if !updated_app_meters.is_empty() {
+                for i in 0..AUDIO_FRAME_SAMPLES {
+                    let al = app_live_l[i];
+                    let ar = app_live_r[i];
+                    if al != 0.0 || ar != 0.0 {
+                        let base_l = i16::from_le_bytes([mx.live_s16le[i * 4], mx.live_s16le[i * 4 + 1]]) as f32 / 32767.0;
+                        let base_r = i16::from_le_bytes([mx.live_s16le[i * 4 + 2], mx.live_s16le[i * 4 + 3]]) as f32 / 32767.0;
+                        let nl = ((base_l + al).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        let nr = ((base_r + ar).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        mx.live_s16le[i * 4..i * 4 + 2].copy_from_slice(&nl.to_le_bytes());
+                        mx.live_s16le[i * 4 + 2..i * 4 + 4].copy_from_slice(&nr.to_le_bytes());
+                    }
+                    let vl = app_vod_l[i];
+                    let vr = app_vod_r[i];
+                    if vl != 0.0 || vr != 0.0 {
+                        let base_l = i16::from_le_bytes([mx.vod_s16le[i * 4], mx.vod_s16le[i * 4 + 1]]) as f32 / 32767.0;
+                        let base_r = i16::from_le_bytes([mx.vod_s16le[i * 4 + 2], mx.vod_s16le[i * 4 + 3]]) as f32 / 32767.0;
+                        let nl = ((base_l + vl).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        let nr = ((base_r + vr).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        mx.vod_s16le[i * 4..i * 4 + 2].copy_from_slice(&nl.to_le_bytes());
+                        mx.vod_s16le[i * 4 + 2..i * 4 + 4].copy_from_slice(&nr.to_le_bytes());
+                    }
+                }
+            }
+            Some(mx)
         } else {
             None
         };
@@ -1289,6 +1441,10 @@ fn master_mixer_loop(
             m.mic = update_meter_state(m.mic, &mic_metered, &mic_metered, mic_live && mic_got_samples);
             m.desktop = update_meter_state(m.desktop, &desk_l_m, &desk_r_m, desk_live && desk_got_samples);
             m.soundboard = update_meter_state(m.soundboard, &sb_l, &sb_r, sb_got_samples);
+            m.app_meters.clear();
+            for (id, st) in updated_app_meters {
+                m.app_meters.insert(id, st);
+            }
             if let Some(ref mx) = mixed {
                 m.master.rms_l_db = mx.live_rms_l_db;
                 m.master.rms_r_db = mx.live_rms_r_db;

@@ -227,5 +227,19 @@
   "test_follow": "Testuoti sekimą",
   "test_raid": "Testuoti reidą",
   "pack_accent_color": "Paketo akcento spalva",
-  "sync_ui_accent": "Sinchronizuoti su UI"
+  "sync_ui_accent": "Sinchronizuoti su UI",
+  "prop_window": "Langas",
+  "prop_window_match_priority": "Lango atitikimo prioritetas",
+  "match_exact_title": "Atitikti pavadinimą, kitaip nieko neieškoti",
+  "match_same_class": "Atitikti pavadinimą, kitaip to paties tipo langas",
+  "match_same_exe": "Atitikti pavadinimą, kitaip ta pati programa",
+  "prop_mode": "Režimas",
+  "game_mode_fullscreen": "Fiksuoti bet kurią viso ekrano programą",
+  "game_mode_specific": "Fiksuoti konkretų langą",
+  "game_mode_hotkey": "Fiksuoti aktyvų langą sparčiuoju klavišu",
+  "capture_audio_beta": "Fiksuoti garsą (BETA)",
+  "capture_cursor": "Fiksuoti žymeklį",
+  "limit_capture_fps": "Riboti fiksavimo kadrų dažnį",
+  "allow_transparency": "Leisti skaidrumą",
+  "anti_cheat_hook": "Naudoti anti-cheat suderinamą hook"
 }

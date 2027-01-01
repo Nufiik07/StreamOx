@@ -227,5 +227,19 @@
   "test_follow": "Testi jälgijat",
   "test_raid": "Testi raidi",
   "pack_accent_color": "Paki aktsentvärv",
-  "sync_ui_accent": "Sünkrooni UI-ga"
+  "sync_ui_accent": "Sünkrooni UI-ga",
+  "prop_window": "Aken",
+  "prop_window_match_priority": "Akna sobitamise prioriteet",
+  "match_exact_title": "Sobita pealkiri, muidu ära leia midagi",
+  "match_same_class": "Sobita pealkiri, muidu sama tüüpi aken",
+  "match_same_exe": "Sobita pealkiri, muidu sama käivitusfail",
+  "prop_mode": "Režiim",
+  "game_mode_fullscreen": "Salvesta mis tahes täisekraanirakendus",
+  "game_mode_specific": "Salvesta kindel aken",
+  "game_mode_hotkey": "Salvesta aktiivne aken kiirklahviga",
+  "capture_audio_beta": "Salvesta heli (BETA)",
+  "capture_cursor": "Salvesta kursor",
+  "limit_capture_fps": "Piira salvestuse kaadrisagedust",
+  "allow_transparency": "Luba läbipaistvus",
+  "anti_cheat_hook": "Kasuta anti-cheat ühilduvat hooki"
 }

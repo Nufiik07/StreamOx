@@ -227,5 +227,19 @@
   "test_follow": "Δοκιμή follow",
   "test_raid": "Δοκιμή raid",
   "pack_accent_color": "Χρώμα έμφασης πακέτου",
-  "sync_ui_accent": "Συγχρονισμός με UI"
+  "sync_ui_accent": "Συγχρονισμός με UI",
+  "prop_window": "Παράθυρο",
+  "prop_window_match_priority": "Προτεραιότητα αντιστοίχισης παραθύρου",
+  "match_exact_title": "Αντιστοίχιση τίτλου, αλλιώς τίποτα",
+  "match_same_class": "Αντιστοίχιση τίτλου, αλλιώς παράθυρο ίδιου τύπου",
+  "match_same_exe": "Αντιστοίχιση τίτλου, αλλιώς ίδιο εκτελέσιμο",
+  "prop_mode": "Λειτουργία",
+  "game_mode_fullscreen": "Καταγραφή οποιασδήποτε εφαρμογής πλήρους οθόνης",
+  "game_mode_specific": "Καταγραφή συγκεκριμένου παραθύρου",
+  "game_mode_hotkey": "Καταγραφή ενεργού παραθύρου με συντόμευση",
+  "capture_audio_beta": "Καταγραφή ήχου (BETA)",
+  "capture_cursor": "Καταγραφή δρομέα",
+  "limit_capture_fps": "Περιορισμός ρυθμού καρέ καταγραφής",
+  "allow_transparency": "Να επιτρέπεται η διαφάνεια",
+  "anti_cheat_hook": "Χρήση hook συμβατού με anti-cheat"
 }

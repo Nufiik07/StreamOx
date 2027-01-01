@@ -227,5 +227,19 @@
   "test_follow": "Takip Testi",
   "test_raid": "Baskın Testi",
   "pack_accent_color": "Paket Vurgu Rengi",
-  "sync_ui_accent": "UI Vurgusuyla Eşitle"
+  "sync_ui_accent": "UI Vurgusuyla Eşitle",
+  "prop_window": "Pencere",
+  "prop_window_match_priority": "Pencere Eşleştirme Önceliği",
+  "match_exact_title": "Başlık eşleşmeli, yoksa hiçbir şey bulma",
+  "match_same_class": "Başlık eşleştir, yoksa aynı tür pencereyi bul",
+  "match_same_exe": "Başlık eşleştir, yoksa aynı uygulamanın penceresini bul",
+  "prop_mode": "Mod",
+  "game_mode_fullscreen": "Herhangi bir tam ekran uygulamayı yakala",
+  "game_mode_specific": "Belirli bir pencereyi yakala",
+  "game_mode_hotkey": "Kısayol ile ön plandaki pencereyi yakala",
+  "capture_audio_beta": "Ses Yakala (BETA)",
+  "capture_cursor": "İmleci Yakala",
+  "limit_capture_fps": "Yakalama kare hızını sınırla",
+  "allow_transparency": "Saydamlığa İzin Ver",
+  "anti_cheat_hook": "Anti-cheat uyumluluk kancasını kullan"
 }

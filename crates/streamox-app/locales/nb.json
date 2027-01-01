@@ -227,5 +227,19 @@
   "test_follow": "Test følger",
   "test_raid": "Test raid",
   "pack_accent_color": "Aksentfarge for pakke",
-  "sync_ui_accent": "Synkroniser med UI"
+  "sync_ui_accent": "Synkroniser med UI",
+  "prop_window": "Vindu",
+  "prop_window_match_priority": "Vindusmatchingsprioritet",
+  "match_exact_title": "Match tittel, ellers ikke finn noe",
+  "match_same_class": "Match tittel, ellers finn vindu av samme type",
+  "match_same_exe": "Match tittel, ellers finn samme kjørbare fil",
+  "prop_mode": "Modus",
+  "game_mode_fullscreen": "Fang enhver fullskjermapplikasjon",
+  "game_mode_specific": "Fang bestemt vindu",
+  "game_mode_hotkey": "Fang aktivt vindu med hurtigtast",
+  "capture_audio_beta": "Fang lyd (BETA)",
+  "capture_cursor": "Fang musepeker",
+  "limit_capture_fps": "Begrens bildefrekvens for opptak",
+  "allow_transparency": "Tillat gjennomsiktighet",
+  "anti_cheat_hook": "Bruk anti-cheat-kompatibel hook"
 }
