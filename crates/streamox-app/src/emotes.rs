@@ -6,8 +6,8 @@ use std::sync::Arc;
 use streamox_core::EventBus;
 use streamox_emotes::{EmoteCatalog, EmoteDef, EmoteProvider, EmoteProviderFlags};
 
-const MAX_CACHED_TEXTURES: usize = 64;
-const MAX_EMOTE_DIM: u32 = 32;
+pub const MAX_CACHED_TEXTURES: usize = 48;
+pub const MAX_EMOTE_DIM: u32 = 32;
 
 enum EmoteMsg {
     CatalogLoaded(EmoteCatalog, Vec<String>),
@@ -163,6 +163,25 @@ impl EmoteManager {
             }
         }
         out
+    }
+
+    /// Evicts oldest unused emote textures down to `keep_max` (called by the 85 MB live RAM watchdog).
+    pub fn evict_oldest(&mut self, keep_max: usize) {
+        while self.lru.len() > keep_max {
+            if let Some(old) = self.lru.pop_front() {
+                self.textures.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Clears all decoded emote GPU textures and frees map capacity (e.g. on chat disconnect).
+    pub fn clear_textures(&mut self) {
+        self.textures.clear();
+        self.textures.shrink_to(0);
+        self.lru.clear();
+        self.lru.shrink_to(0);
     }
 }
 

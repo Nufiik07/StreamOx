@@ -266,6 +266,12 @@ fn right_broadcast_controls(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             {
                 app.stop_stream();
             }
+            if ghost_button(ui, "Edit Info", false)
+                .on_hover_text("Edit live Stream Title & Category without stopping stream")
+                .clicked()
+            {
+                app.open_edit_stream_info();
+            }
         }
         StreamState::Stopping => {
             ui.add_enabled(false, egui::Button::new(tr(lang, "stopping")).min_size(vec2(0.0, 26.0)));
@@ -276,14 +282,13 @@ fn right_broadcast_controls(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     rec_button(app, ui);
 
     // Conditional subtle Skip TTS button only while TTS is actively speaking
-    if app.tts.is_speaking() {
-        if ghost_toggle(ui, "Skip TTS", true)
+    if app.tts.is_speaking()
+        && ghost_toggle(ui, "Skip TTS", true)
             .on_hover_text("Skip currently speaking TTS message")
             .clicked()
         {
             app.tts.skip_current();
         }
-    }
 }
 
 /// Exact OBS Studio 32 (Yami Dark) 24px Top Menu Bar (`AppThemePreset::Old`):
@@ -423,6 +428,11 @@ fn show_classic_easy_top_bar(app: &mut StreamOxApp, ctx: &egui::Context) {
                             ui.close_menu();
                         }
                         ui.separator();
+                        if ui.button(tr(lang, "advanced_audio_properties")).clicked() {
+                            app.advanced_audio_open = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
                         if let Some(sid) = app.editor.selected_widget_id.clone() {
                             if ui.button(tr(lang, "fit_to_screen")).clicked() {
                                 app.push_scene_undo();
@@ -441,7 +451,7 @@ fn show_classic_easy_top_bar(app: &mut StreamOxApp, ctx: &egui::Context) {
                                 ui.close_menu();
                             }
                         }
-                        if ui.checkbox(&mut app.editor.edit_mode, tr(lang, "edit")).changed() {}
+                        ui.checkbox(&mut app.editor.edit_mode, tr(lang, "edit")).changed();
                         if ui.checkbox(&mut app.editor.snap_to_grid, tr(lang, "snap")).changed() {}
                     });
 
@@ -577,6 +587,10 @@ fn show_classic_easy_top_bar(app: &mut StreamOxApp, ctx: &egui::Context) {
                         }
                         if ui.button(tr(lang, "system_self_test")).clicked() {
                             app.open_diagnostics();
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "achievements_title")).clicked() {
+                            app.achievements_ui.open = true;
                             ui.close_menu();
                         }
                         ui.separator();

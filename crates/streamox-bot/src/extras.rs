@@ -478,7 +478,7 @@ impl FunGamesEngine {
         bot_name: &str,
         now: Instant,
     ) -> Option<(String, bool)> {
-        let mut parts = text.trim().split_whitespace();
+        let mut parts = text.split_whitespace();
         let cmd = parts.next()?.to_lowercase();
 
         match cmd.as_str() {
@@ -587,9 +587,7 @@ impl FunGamesEngine {
             }
             "!accept" if cfg.duel_enabled => {
                 let key = LoyaltyStore::key(user);
-                let Some(duel) = self.pending_duels.remove(&key) else {
-                    return None;
-                };
+                let duel = self.pending_duels.remove(&key)?;
                 if now > duel.expires_at {
                     return Some((format!("{bot_name}: @{user} That duel challenge expired."), false));
                 }

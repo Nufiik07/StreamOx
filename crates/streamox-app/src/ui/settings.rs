@@ -91,6 +91,7 @@ fn settings_tab_obs_meta(t: SettingsTab, lang: streamox_core::AppLanguage) -> (I
         SettingsTab::Overlays => (Icon::Studio, tr(lang, "tab_hotkeys")),
         SettingsTab::GhostHud => (Icon::GhostHud, tr(lang, "tab_accessibility")),
         SettingsTab::IrlMode => (Icon::MobileRemote, tr(lang, "irl_mode")),
+        SettingsTab::Integrations => (Icon::Bell, tr(lang, "tab_integrations")),
         SettingsTab::Moderators => (Icon::Bot, tr(lang, "tab_advanced")),
         SettingsTab::AiMcp => (Icon::AiSparkle, "AI & MCP"),
     }
@@ -115,11 +116,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let mut restart_eventsub = false;
     let mut restart_webhook = false;
     let mut test_donate = false;
+    let mut test_discord = false;
+    let mut test_streamer_mode = false;
     let mut reset_hud_pos = false;
     let mut snap_hud: Option<GhostHudCorner> = None;
     let mut reload_emotes = false;
     let mut open_ext_folder = false;
     let mut theme_preview_dirty = false;
+    let mut theme_exported_sox = false;
     let mut bot_dirty = false;
     let mut test_tts = false;
     let mut skip_tts = false;
@@ -298,6 +302,7 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                 SettingsTab::GhostHud,
                 SettingsTab::Moderators,
                 SettingsTab::IrlMode,
+                SettingsTab::Integrations,
                 SettingsTab::AiMcp,
             ];
             let tabs_list = if is_yami { yami_tab_order } else { SettingsTab::all() };
@@ -426,7 +431,12 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                         );
                                     }
                                     SettingsTab::Appearance => {
-                                        theme_preview_dirty = tab_appearance_and_layout(ui, content_w, d);
+                                        theme_preview_dirty = tab_appearance_and_layout(
+                                            ui,
+                                            content_w,
+                                            d,
+                                            &mut theme_exported_sox,
+                                        );
                                     }
                                     SettingsTab::Performance => {
                                         tab_performance(ui, content_w, d, &mut trigger_sleep);
@@ -436,6 +446,22 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                     }
                                     SettingsTab::IrlMode => {
                                         tab_irl_mode(ui, content_w, d, &scene_list);
+                                    }
+                                    SettingsTab::Integrations => {
+                                        tab_integrations(
+                                            ui,
+                                            content_w,
+                                            d,
+                                            &mut app.show_se_jwt,
+                                            &mut app.show_sl_token,
+                                            app.donation_integrations.streamelements_connected(),
+                                            app.donation_integrations.streamlabs_connected(),
+                                            app.donation_integrations.custom_webhook_listening(),
+                                            app.discord_rpc.is_connected(),
+                                            &mut test_donate,
+                                            &mut test_discord,
+                                            &mut test_streamer_mode,
+                                        );
                                     }
                                     SettingsTab::Moderators => {
                                         crate::ui::producer_panel::show_settings_tab(app, ui, content_w);
@@ -471,8 +497,12 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                             &mut open_diagnostics,
                                         );
                                         if lang_live_changed {
+                                            let changed = app.config.language != d.language;
                                             app.config.language = d.language;
                                             app.save_config_quiet();
+                                            if changed {
+                                                app.notify_language_switched();
+                                            }
                                         }
                                     }
                                 }
@@ -538,7 +568,16 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     if theme_preview_dirty {
         if let Some(d) = app.draft.as_ref() {
             set_active_theme(ctx, d.theme_preset, &d.custom_theme);
+            if matches!(
+                d.theme_preset,
+                AppThemePreset::Kick | AppThemePreset::Twitch | AppThemePreset::YouTube
+            ) {
+                app.notify_platform_theme();
+            }
         }
+    }
+    if theme_exported_sox {
+        app.notify_custom_theme_saved();
     }
     if export_pack {
         app.export_soxpack_dialog();
@@ -583,6 +622,20 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     if test_donate {
         app.trigger_test_alert(streamox_core::AlertKind::Donate);
     }
+    if test_discord {
+        if let Some(d) = app.draft.as_ref() {
+            app.config.discord_rpc = d.discord_rpc.clone();
+        }
+        app.test_discord_presence();
+    }
+    if test_streamer_mode {
+        let combo = app
+            .draft
+            .as_ref()
+            .map(|d| d.discord_rpc.streamer_mode_hotkey.clone())
+            .unwrap_or_else(|| app.config.discord_rpc.streamer_mode_hotkey.clone());
+        app.test_discord_streamer_mode(&combo);
+    }
     if reset_hud_pos {
         if let Some(d) = app.draft.as_mut() {
             d.ghost_hud_corner = GhostHudCorner::TopLeft;
@@ -622,13 +675,30 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
             || d.mcp_enabled != app.config.mcp_enabled
             || d.mcp_require_pin != app.config.mcp_require_pin;
         let hud_lock_changed = d.ghost_hud_locked != app.config.ghost_hud_locked;
+        let lang_changed = d.language != app.config.language;
+        let is_platform_theme = matches!(
+            d.theme_preset,
+            AppThemePreset::Kick | AppThemePreset::Twitch | AppThemePreset::YouTube
+        );
+        let is_custom_theme = d.theme_preset == AppThemePreset::Custom;
         app.config = d;
         app.sync_chat_dock_flags_from_layout();
         app.audio_engine.sync_from_config(&app.config);
         set_active_theme(ctx, app.config.theme_preset, &app.config.custom_theme);
         app.save_config();
+        if lang_changed {
+            app.notify_language_switched();
+        }
+        if is_platform_theme {
+            app.notify_platform_theme();
+        }
+        if is_custom_theme {
+            app.notify_custom_theme_saved();
+        }
         app.sync_preview_target();
         app.preview.set_enabled(app.config.preview_enabled);
+        app.sync_donation_integrations();
+        app.sync_discord_presence(true);
         if hud_lock_changed {
             app.ghost_hud_applied_lock = None;
         }
@@ -1144,17 +1214,38 @@ fn tab_video(
                     }
                 });
         });
-        match d.capture_backend {
-            CaptureBackend::DdaGrab => {
-                setting_row(ui, iw, "Target monitor", Some("0 = primary display."), |ui, _| {
-                    ui.add(egui::DragValue::new(&mut d.capture_monitor).range(0..=7));
-                });
-            }
-            CaptureBackend::GdiGrab => {
-                setting_row(ui, iw, "Target window", Some("Leave empty to capture the full desktop."), |ui, cw| {
+        let mons = streamox_engine::list_monitors();
+        let cur_mon_lbl = mons
+            .iter()
+            .find(|m| m.index == d.capture_monitor)
+            .map(|m| m.display_label())
+            .unwrap_or_else(|| format!("Monitor {}", d.capture_monitor + 1));
+        setting_row(
+            ui,
+            iw,
+            "Target monitor",
+            Some("Captures ONLY the selected physical monitor (never combined multi-monitor desktop)."),
+            |ui, cw| {
+                egui::ComboBox::from_id_salt("set_cap_mon")
+                    .selected_text(cur_mon_lbl)
+                    .width(cw.min(280.0))
+                    .show_ui(ui, |ui| {
+                        for m in &mons {
+                            ui.selectable_value(&mut d.capture_monitor, m.index, m.display_label());
+                        }
+                    });
+            },
+        );
+        if d.capture_backend == CaptureBackend::GdiGrab {
+            setting_row(
+                ui,
+                iw,
+                "Target window",
+                Some("Optional window title filter; leave empty to capture the selected monitor."),
+                |ui, cw| {
                     ui.add(egui::TextEdit::singleline(&mut d.capture_window).hint_text("Window title substring").desired_width(cw));
-                });
-            }
+                },
+            );
         }
     });
 }
@@ -1229,6 +1320,40 @@ fn tab_audio(
                         for dev in out_devices {
                             ui.selectable_value(
                                 &mut d.desktop_audio_device,
+                                Some(dev.clone()),
+                                dev,
+                            );
+                        }
+                    });
+            },
+        );
+        let lang = d.language;
+        setting_row(
+            ui,
+            iw,
+            tr(lang, "monitoring_device"),
+            Some(&format!(
+                "Low-latency WASAPI headphones/playback output ({})",
+                if diag.monitor_stream_active {
+                    format!("Active: {}", diag.active_monitor_name)
+                } else {
+                    "Idle — opens lazily when a channel is monitored".into()
+                }
+            )),
+            |ui, cw| {
+                let def_lbl = tr(lang, "monitoring_device_default");
+                let cur = d
+                    .monitoring_device_id
+                    .clone()
+                    .unwrap_or_else(|| def_lbl.to_string());
+                egui::ComboBox::from_id_salt("set_aud_mon_dev")
+                    .selected_text(cur)
+                    .width(cw.min(320.0))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.monitoring_device_id, None, def_lbl);
+                        for dev in out_devices {
+                            ui.selectable_value(
+                                &mut d.monitoring_device_id,
                                 Some(dev.clone()),
                                 dev,
                             );
@@ -1589,6 +1714,44 @@ fn tab_overlays_and_alerts(
             });
         }
     });
+
+    ui.add_space(12.0);
+    v_card(ui, w, tr(d.language, "custom_badges_title"), |ui, iw| {
+        ui.label(
+            RichText::new("Optional local 24×24 PNG icons overriding built-in vector chat badges (100% offline). Kick channel subscriber badges load automatically.")
+                .size(11.0)
+                .color(palette().text_muted),
+        );
+        ui.add_space(4.0);
+        let badge_rows: [(&str, &mut String); 4] = [
+            ("Broadcaster PNG", &mut d.custom_badge_icons.broadcaster_png),
+            ("Moderator PNG", &mut d.custom_badge_icons.moderator_png),
+            ("VIP PNG", &mut d.custom_badge_icons.vip_png),
+            ("Subscriber PNG", &mut d.custom_badge_icons.subscriber_png),
+        ];
+        for (lbl, slot) in badge_rows {
+            setting_row(ui, iw, lbl, None, |ui, cw| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(slot)
+                            .hint_text("Default vector icon")
+                            .desired_width((cw - 92.0).max(110.0)),
+                    );
+                    if tool_button(ui, "Browse", false).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("PNG Image", &["png"])
+                            .pick_file()
+                        {
+                            *slot = path.to_string_lossy().to_string();
+                        }
+                    }
+                    if !slot.trim().is_empty() && tool_button(ui, "×", false).clicked() {
+                        slot.clear();
+                    }
+                });
+            });
+        }
+    });
 }
 
 // ============================================================================
@@ -1610,7 +1773,12 @@ fn color_hex_picker(ui: &mut egui::Ui, hex: &mut String, fallback: Color32) -> b
     changed
 }
 
-fn tab_appearance_and_layout(ui: &mut egui::Ui, w: f32, d: &mut streamox_core::AppConfig) -> bool {
+fn tab_appearance_and_layout(
+    ui: &mut egui::Ui,
+    w: f32,
+    d: &mut streamox_core::AppConfig,
+    exported_sox: &mut bool,
+) -> bool {
     let mut theme_changed = false;
 
     v_card(ui, w, "APP THEME PRESET", |ui, iw| {
@@ -1741,7 +1909,9 @@ fn tab_appearance_and_layout(ui: &mut egui::Ui, w: f32, d: &mut streamox_core::A
                                 .save_file()
                             {
                                 if let Ok(json) = d.custom_theme.to_soxtheme_json() {
-                                    let _ = std::fs::write(path, json);
+                                    if std::fs::write(path, json).is_ok() {
+                                        *exported_sox = true;
+                                    }
                                 }
                             }
                         }
@@ -1933,6 +2103,15 @@ fn tab_performance(
     trigger_sleep: &mut bool,
 ) {
     v_card(ui, w, "UI PREVIEW & RESOURCE OPTIMIZATION", |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            tr(d.language, "ultra_low_ram_title"),
+            Some(tr(d.language, "ultra_low_ram_hint")),
+            |ui, _| {
+                toggle_switch(ui, &mut d.ultra_low_ram_mode);
+            },
+        );
         setting_row(
             ui,
             iw,
@@ -2318,6 +2497,16 @@ fn tab_workspace(
                 toggle_switch(ui, &mut d.mixer_vertical_meters);
             },
         );
+        let cur_lang = d.language;
+        setting_row(
+            ui,
+            iw,
+            tr(cur_lang, "ach_show_notifications"),
+            Some(tr(cur_lang, "ach_show_notifications_hint")),
+            |ui, _| {
+                toggle_switch(ui, &mut d.show_achievement_notifications);
+            },
+        );
     });
 
     v_card(ui, w, "PORTABLE MODE & GITHUB AUTO-UPDATER", |ui, iw| {
@@ -2346,7 +2535,7 @@ fn tab_workspace(
                         ui.label(bold("Checking...", 12.0, AMBER));
                     }
                     crate::updater::UpdateState::Downloading { tag, status } => {
-                        ui.label(bold(&format!("Updating {tag}: {status}"), 11.5, AMBER));
+                        ui.label(bold(format!("Updating {tag}: {status}"), 11.5, AMBER));
                     }
                     crate::updater::UpdateState::Available(info) => {
                         if cta_button(ui, &format!("Install {}...", info.tag), ACCENT, ACCENT_TEXT, vec2(126.0, 24.0)).clicked() {
@@ -2713,5 +2902,262 @@ fn tab_ai_mcp(
                 });
             }
         }
+    });
+}
+
+// ============================================================================
+// Tab: Integrations (Discord Rich Presence + Opt-In Donations & Tips)
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn tab_integrations(
+    ui: &mut egui::Ui,
+    w: f32,
+    d: &mut streamox_core::AppConfig,
+    show_se_jwt: &mut bool,
+    show_sl_token: &mut bool,
+    se_connected: bool,
+    sl_connected: bool,
+    webhook_listening: bool,
+    discord_connected: bool,
+    test_donate: &mut bool,
+    test_discord: &mut bool,
+    test_streamer_mode: &mut bool,
+) {
+    let lang = d.language;
+    let p = palette();
+
+    // ---- 1. Native Discord Rich Presence + Streamer Mode Helper ----
+    v_card(ui, w, tr(lang, "discord_rpc_title"), |ui, iw| {
+        setting_row(
+            ui,
+            iw,
+            tr(lang, "discord_enable"),
+            Some("Pure-Rust Windows Named Pipe IPC (0 background threads & 0 KB RAM when disabled)."),
+            |ui, _| {
+                ui.horizontal(|ui| {
+                    toggle_switch(ui, &mut d.discord_rpc.enabled);
+                    ui.add_space(8.0);
+                    let (col, lbl) = if discord_connected {
+                        (EMERALD, tr(lang, "discord_connected"))
+                    } else {
+                        (p.text_dim, tr(lang, "discord_not_detected"))
+                    };
+                    status_chip(ui, col, lbl, p.text_primary);
+                    if tool_button(ui, tr(lang, "discord_test_btn"), false).clicked() {
+                        *test_discord = true;
+                    }
+                });
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            tr(lang, "discord_client_id"),
+            Some("Pre-filled with StreamOx App ID; override with your own Discord Application ID if desired."),
+            |ui, cw| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.discord_rpc.client_id)
+                            .desired_width((cw - 64.0).max(140.0)),
+                    );
+                    if ghost_button(ui, "Reset", false).clicked() {
+                        d.discord_rpc.client_id =
+                            streamox_core::DEFAULT_STREAMOX_DISCORD_APP_ID.to_string();
+                    }
+                });
+            },
+        );
+        let auto_url = {
+            let tw = d.twitch_channel.trim().trim_start_matches('#');
+            let kk = d.kick_channel.trim().trim_start_matches('@');
+            if !tw.is_empty() {
+                format!("Auto: https://twitch.tv/{}", tw.to_lowercase())
+            } else if !kk.is_empty() {
+                format!("Auto: https://kick.com/{}", kk.to_lowercase())
+            } else {
+                "Auto-detected from Twitch / Kick / YouTube".to_string()
+            }
+        };
+        setting_row(
+            ui,
+            iw,
+            tr(lang, "discord_stream_url"),
+            Some("Twitch/YouTube URLs show Discord purple Streaming status; Kick shows Watching + Watch Live button."),
+            |ui, cw| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.discord_rpc.stream_url_override)
+                        .hint_text(auto_url)
+                        .desired_width(cw),
+                );
+            },
+        );
+        setting_row(
+            ui,
+            iw,
+            tr(lang, "discord_custom_status"),
+            Some("Optional game name or custom headline (blank = active stream title or scene)."),
+            |ui, cw| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.discord_rpc.custom_status_text)
+                        .hint_text("e.g. Counter-Strike 2 · Ranked")
+                        .desired_width(cw),
+                );
+            },
+        );
+        setting_row(ui, iw, tr(lang, "discord_display_opts"), None, |ui, _| {
+            ui.vertical(|ui| {
+                ui.checkbox(&mut d.discord_rpc.show_live_thumbnail, tr(lang, "discord_show_thumb"));
+                ui.checkbox(&mut d.discord_rpc.show_elapsed_time, tr(lang, "discord_show_elapsed"));
+                ui.checkbox(&mut d.discord_rpc.show_watch_live_button, tr(lang, "discord_show_watch_btn"));
+                ui.checkbox(&mut d.discord_rpc.show_streamox_github_button, tr(lang, "discord_show_github_btn"));
+                ui.checkbox(&mut d.discord_rpc.show_when_off_air, tr(lang, "discord_show_off_air"));
+            });
+        });
+        setting_row(
+            ui,
+            iw,
+            tr(lang, "discord_streamer_mode"),
+            Some("Match this combo in Discord -> Settings -> Keybinds -> Toggle Streamer Mode. Verifies Discord.exe is running before firing on Go Live / Stop."),
+            |ui, cw| {
+                ui.vertical(|ui| {
+                    ui.checkbox(
+                        &mut d.discord_rpc.auto_streamer_mode_hotkey,
+                        "Toggle Discord Streamer Mode automatically on Go Live / Stop",
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.discord_rpc.streamer_mode_hotkey)
+                                .hint_text("Ctrl+Alt+Shift+F12")
+                                .desired_width((cw - 104.0).max(140.0)),
+                        );
+                        if tool_button(ui, "Test Toggle", false).clicked() {
+                            *test_streamer_mode = true;
+                        }
+                    });
+                });
+            },
+        );
+    });
+
+    ui.add_space(12.0);
+
+    // ---- 2. Opt-In Donation & Tip Integrations (Strictly 0 KB RAM when disabled) ----
+    v_card(ui, w, tr(lang, "donations_optin_title"), |ui, iw| {
+        ui.label(
+            RichText::new(tr(lang, "donations_optin_hint"))
+                .size(11.0)
+                .color(p.text_muted),
+        );
+        ui.add_space(6.0);
+
+        // StreamElements
+        setting_row(
+            ui,
+            iw,
+            "StreamElements",
+            Some("Paste your StreamElements JWT Token (Account -> Channels -> Show Secrets)."),
+            |ui, cw| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        toggle_switch(ui, &mut d.donation_integrations.streamelements_enabled);
+                        if d.donation_integrations.streamelements_enabled {
+                            status_chip(
+                                ui,
+                                if se_connected { EMERALD } else { AMBER },
+                                if se_connected { "Connected" } else { "Connecting..." },
+                                p.text_primary,
+                            );
+                        }
+                    });
+                    if d.donation_integrations.streamelements_enabled {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.donation_integrations.streamelements_jwt)
+                                    .password(!*show_se_jwt)
+                                    .hint_text("StreamElements JWT Token...")
+                                    .desired_width((cw - 60.0).max(120.0)),
+                            );
+                            if ghost_button(ui, if *show_se_jwt { "Hide" } else { "Show" }, false).clicked() {
+                                *show_se_jwt = !*show_se_jwt;
+                            }
+                        });
+                    }
+                });
+            },
+        );
+
+        // Streamlabs
+        setting_row(
+            ui,
+            iw,
+            "Streamlabs",
+            Some("Paste your Streamlabs Socket API Token (API Settings -> API Tokens)."),
+            |ui, cw| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        toggle_switch(ui, &mut d.donation_integrations.streamlabs_enabled);
+                        if d.donation_integrations.streamlabs_enabled {
+                            status_chip(
+                                ui,
+                                if sl_connected { EMERALD } else { AMBER },
+                                if sl_connected { "Connected" } else { "Connecting..." },
+                                p.text_primary,
+                            );
+                        }
+                    });
+                    if d.donation_integrations.streamlabs_enabled {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.donation_integrations.streamlabs_socket_token)
+                                    .password(!*show_sl_token)
+                                    .hint_text("Streamlabs Socket API Token...")
+                                    .desired_width((cw - 60.0).max(120.0)),
+                            );
+                            if ghost_button(ui, if *show_sl_token { "Hide" } else { "Show" }, false).clicked() {
+                                *show_sl_token = !*show_sl_token;
+                            }
+                        });
+                    }
+                });
+            },
+        );
+
+        // Ko-fi / Tipply / Custom Webhook
+        setting_row(
+            ui,
+            iw,
+            "Ko-fi / Tipply / Webhook",
+            Some("POST JSON { donor, amount, currency, message } to http://127.0.0.1:<port>/webhook/tip"),
+            |ui, _| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        toggle_switch(ui, &mut d.donation_integrations.custom_webhook_enabled);
+                        if d.donation_integrations.custom_webhook_enabled {
+                            ui.label(RichText::new("Port").size(11.5).color(p.text_muted));
+                            ui.add(
+                                egui::DragValue::new(&mut d.donation_integrations.custom_webhook_port)
+                                    .range(1024..=65535),
+                            );
+                            status_chip(
+                                ui,
+                                if webhook_listening { EMERALD } else { AMBER },
+                                if webhook_listening { "Listening" } else { "Save to Start" },
+                                p.text_primary,
+                            );
+                        }
+                    });
+                });
+            },
+        );
+
+        setting_row(ui, iw, "Test Alert & Chat", None, |ui, _| {
+            if tool_button(ui, tr(lang, "test_donate"), false).clicked() {
+                *test_donate = true;
+            }
+        });
     });
 }

@@ -403,8 +403,8 @@ pub fn spawn_recording_smoke_test(app: &mut StreamOxApp) {
     let bus = app.bus.clone();
     let res = app.config.resolution;
     let (w, h) = res.dimensions();
-    let w_even = (w & !1).max(640).min(1920);
-    let h_even = (h & !1).max(360).min(1080);
+    let w_even = (w & !1).clamp(640, 1920);
+    let h_even = (h & !1).clamp(360, 1080);
 
     app.rt.spawn(async move {
         let out_path = std::env::temp_dir().join("streamox_selftest.mkv");
@@ -539,6 +539,14 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     let rows = app.diagnostics.rows.lock().unwrap().clone();
     let smoke = app.diagnostics.smoke.lock().unwrap().clone();
     let stamp = app.diagnostics.last_run_stamp.lock().unwrap().clone();
+    if !running
+        && !rows.is_empty()
+        && rows
+            .iter()
+            .all(|r| matches!(r.status, CheckStatus::Pass | CheckStatus::Warn))
+    {
+        app.notify_self_test_passed();
+    }
 
     egui::Area::new(egui::Id::new("streamox_diag_backdrop"))
         .order(Order::Middle)

@@ -335,14 +335,14 @@ mod win_loopback {
         engine_running: Arc<AtomicBool>,
     ) {
         unsafe {
-            let ole32 = LoadLibraryA(b"ole32.dll\0".as_ptr());
-            let mmdev = LoadLibraryA(b"mmdevapi.dll\0".as_ptr());
+            let ole32 = LoadLibraryA(c"ole32.dll".as_ptr().cast::<u8>());
+            let mmdev = LoadLibraryA(c"mmdevapi.dll".as_ptr().cast::<u8>());
             if ole32.is_null() || mmdev.is_null() {
                 return;
             }
-            let co_init_ptr = GetProcAddress(ole32, b"CoInitializeEx\0".as_ptr());
-            let co_uninit_ptr = GetProcAddress(ole32, b"CoUninitialize\0".as_ptr());
-            let act_ptr = GetProcAddress(mmdev, b"ActivateAudioInterfaceAsync\0".as_ptr());
+            let co_init_ptr = GetProcAddress(ole32, c"CoInitializeEx".as_ptr().cast::<u8>());
+            let co_uninit_ptr = GetProcAddress(ole32, c"CoUninitialize".as_ptr().cast::<u8>());
+            let act_ptr = GetProcAddress(mmdev, c"ActivateAudioInterfaceAsync".as_ptr().cast::<u8>());
             let (Some(co_init_raw), Some(co_uninit_raw), Some(act_raw)) =
                 (co_init_ptr, co_uninit_ptr, act_ptr)
             else {
@@ -535,7 +535,7 @@ mod win_loopback {
                             data_ptr as *const f32,
                             (num_frames as usize) * 2,
                         );
-                        for ch in floats.chunks_exact(2) {
+                        for ch in floats.as_chunks::<2>().0 {
                             q.push_back((ch[0].clamp(-1.0, 1.0), ch[1].clamp(-1.0, 1.0)));
                         }
                     }

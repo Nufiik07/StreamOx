@@ -3,15 +3,17 @@ use crate::chat_pacing::{ChatFilterTab, DisplayChatEntry};
 use crate::icons::{self, Icon};
 use crate::logo;
 use crate::theme::*;
+use crate::ui::chat_badges::{paint_platform_logo, paint_role_badge};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Rect, RichText, Sense,
-    Stroke, TextFormat, TextWrapMode, UiBuilder,
+    Stroke, TextWrapMode, UiBuilder,
 };
 use std::time::Instant;
 use crate::i18n::tr;
 use streamox_core::{
-    AppThemePreset, ChatBadge, ChatDockPosition, ChatLineDensity, ChatPaceMode, ChatPlatform,
-    ModAction, StreamEvent, StreamState, TwitchConnectionState, WorkspaceMode,
+    match_kick_sub_badge, AppThemePreset, ChatBadge, ChatDockPosition, ChatHighlightKind,
+    ChatLineDensity, ChatPaceMode, ChatPlatform, ModAction, StreamEvent, StreamState,
+    TwitchConnectionState, WorkspaceMode,
 };
 use streamox_emotes::{tokenize_message, EmoteSpan};
 use streamox_overlay::{ensure_readable_on_dark, fallback_user_color, parse_hex_color};
@@ -80,13 +82,12 @@ fn combined_connection_status(
     (dot, tip)
 }
 
-fn badge_color(b: ChatBadge) -> Color32 {
-    match b {
-        ChatBadge::Broadcaster => LIVE_RED,
-        ChatBadge::Moderator => EMERALD,
-        ChatBadge::Vip => PURPLE,
-        ChatBadge::Subscriber => ACCENT_HOVER,
-    }
+fn format_rgb_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
+fn color32_to_rgb(c: Color32) -> [u8; 3] {
+    [c.r(), c.g(), c.b()]
 }
 
 /// Docked chat panel placed on Right, Left, or Bottom according to `config.layout.chat_position`.
@@ -294,6 +295,7 @@ pub fn render_chat_panel(
     let mut set_chat_pos: Option<ChatDockPosition> = None;
     let mut send_text: Option<String> = None;
     let mut mod_to_run: Option<ModAction> = None;
+    let mut test_hl_kind: Option<ChatHighlightKind> = None;
     let p = palette();
 
     // ---- header (zero-overlap two-zone layout) ----
@@ -301,7 +303,7 @@ pub fn render_chat_panel(
         let header_h = 30.0;
         let (header_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
 
-        let btn_count = 5 + usize::from(!in_popout) * 2 + usize::from(show_collapse);
+        let btn_count = 6 + usize::from(!in_popout) * 2 + usize::from(show_collapse);
         let buttons_w = (btn_count as f32) * 26.0 + 18.0;
         let right_rect = Rect::from_min_max(
             pos2((header_rect.right() - buttons_w).max(header_rect.left()), header_rect.top()),
@@ -339,6 +341,119 @@ pub fn render_chat_panel(
                 if icons::icon_button(ui, Icon::Clock, 23.0, show_ts, "Toggle timestamps").clicked() {
                     do_ts = true;
                 }
+
+                // Highlights & Ping Chimes configuration popover
+                let hl_pid = ui.make_persistent_id((salt, "chat_highlights_pop"));
+                let hl_any_on = ChatHighlightKind::ALL
+                    .iter()
+                    .any(|&k| app.config.chat_highlights.rule(k).enabled);
+                let hl_resp = icons::icon_button(
+                    ui,
+                    Icon::Bell,
+                    23.0,
+                    hl_any_on,
+                    tr(lang, "chat_highlights_title"),
+                );
+                if hl_resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(hl_pid));
+                }
+                egui::popup_below_widget(
+                    ui,
+                    hl_pid,
+                    &hl_resp,
+                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                    |ui| {
+                        ui.set_min_width(310.0);
+                        ui.set_max_width(340.0);
+                        section_label(ui, tr(lang, "chat_highlights_title"));
+                        ui.add_space(4.0);
+                        cfg_dirty |= ui
+                            .checkbox(
+                                &mut app.config.chat_highlights.show_highlights_on_overlay,
+                                tr(lang, "chat_hl_show_overlay"),
+                            )
+                            .changed();
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt((salt, "hl_rules_scroll"))
+                            .max_height(330.0)
+                            .show(ui, |ui| {
+                                for kind in ChatHighlightKind::ALL {
+                                    let rule = app.config.chat_highlights.rule_mut(kind);
+                                    egui::Frame::new()
+                                        .fill(p.bg_surface)
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .corner_radius(p.ctrl_radius)
+                                        .inner_margin(Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                cfg_dirty |= ui.checkbox(&mut rule.enabled, bold(kind.default_label(), 11.5, p.text_primary)).changed();
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    if ghost_button(ui, tr(lang, "chat_hl_test_ping"), false).clicked() {
+                                                        test_hl_kind = Some(kind);
+                                                    }
+                                                    let mut rgb = color32_to_rgb(parse_hex_color(&rule.color_hex));
+                                                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                                        rule.color_hex = format_rgb_hex(rgb);
+                                                        cfg_dirty = true;
+                                                    }
+                                                });
+                                            });
+                                            if rule.enabled {
+                                                ui.add_space(3.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new(tr(lang, "chat_hl_pulse")).size(10.5).color(p.text_muted));
+                                                    cfg_dirty |= ui
+                                                        .add(egui::Slider::new(&mut rule.pulse_secs, 0.0..=15.0).step_by(0.5).suffix("s"))
+                                                        .changed();
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    cfg_dirty |= ui.checkbox(&mut rule.ping_enabled, tr(lang, "chat_hl_ping")).changed();
+                                                    if rule.ping_enabled {
+                                                        let mut vol_pct = (rule.ping_volume * 100.0).round() as u32;
+                                                        if ui.add(egui::Slider::new(&mut vol_pct, 0..=100).suffix("%")).changed() {
+                                                            rule.ping_volume = (vol_pct as f32) / 100.0;
+                                                            cfg_dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                                if rule.ping_enabled {
+                                                    ui.horizontal(|ui| {
+                                                        let wav_lbl = if rule.custom_wav_path.trim().is_empty() {
+                                                            "Built-in Chime".to_string()
+                                                        } else {
+                                                            std::path::Path::new(&rule.custom_wav_path)
+                                                                .file_name()
+                                                                .and_then(|s| s.to_str())
+                                                                .unwrap_or("Custom WAV")
+                                                                .to_string()
+                                                        };
+                                                        ui.label(RichText::new(wav_lbl).size(10.0).color(p.text_dim));
+                                                        if ghost_button(ui, "WAV...", false).clicked() {
+                                                            if let Some(path) = rfd::FileDialog::new()
+                                                                .add_filter("Audio", &["wav", "mp3", "ogg"])
+                                                                .pick_file()
+                                                            {
+                                                                rule.custom_wav_path = path.to_string_lossy().to_string();
+                                                                cfg_dirty = true;
+                                                            }
+                                                        }
+                                                        if !rule.custom_wav_path.trim().is_empty()
+                                                            && ghost_button(ui, "×", false).clicked()
+                                                        {
+                                                            rule.custom_wav_path.clear();
+                                                            cfg_dirty = true;
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                        });
+                                    ui.add_space(4.0);
+                                }
+                            });
+                    },
+                );
 
                 // `Aa` Chat Display Settings popover (font size, density, zebra, focus mode, unread line)
                 let aa_pid = ui.make_persistent_id((salt, "chat_display_pop"));
@@ -480,7 +595,7 @@ pub fn render_chat_panel(
                 if !t_chan.is_empty() {
                     names.push(format!("#{t_chan}"));
                 }
-                let k_chan = app.config.kick_channel.trim().trim_start_matches('@').to_lowercase();
+                let k_chan = streamox_kick::normalize_kick_slug(&app.config.kick_channel);
                 if !k_chan.is_empty() {
                     names.push(format!("kick/{k_chan}"));
                 } else if !app.config.kick_chatroom_id.trim().is_empty() {
@@ -533,7 +648,7 @@ pub fn render_chat_panel(
                 .iter()
                 .map(|(u, c)| (u.clone(), *c))
                 .collect();
-            leaders.sort_by(|a, b| b.1.cmp(&a.1));
+            leaders.sort_by_key(|a| std::cmp::Reverse(a.1));
             leaders.truncate(3);
 
             egui::Frame::new()
@@ -607,7 +722,7 @@ pub fn render_chat_panel(
                             let in_w = (ui.available_width() - btn_w - 6.0).max(60.0);
                             let hint = match app.chat_quick_platform {
                                 ChatPlatform::Twitch => "Twitch channel...",
-                                ChatPlatform::Kick => "Kick channel...",
+                                ChatPlatform::Kick => "Kick channel, URL, or ID...",
                                 ChatPlatform::YouTube => "YouTube Video ID / URL...",
                             };
                             let resp = ui.add(
@@ -630,24 +745,47 @@ pub fn render_chat_panel(
         } else {
             // Live connection status pill + Reconnect / Disconnect quick controls
             ui.add_space(3.0);
-            let (st_col, st_lbl) = if matches!(app.twitch_state, TwitchConnectionState::Connected { .. })
-                || matches!(app.kick_state, TwitchConnectionState::Connected { .. })
-                || matches!(app.youtube_state, TwitchConnectionState::Connected { .. })
-            {
-                (EMERALD, "Connected")
+            let kick_connected = matches!(app.kick_state, TwitchConnectionState::Connected { .. });
+            let any_connected = matches!(app.twitch_state, TwitchConnectionState::Connected { .. })
+                || kick_connected
+                || matches!(app.youtube_state, TwitchConnectionState::Connected { .. });
+            let (st_col, st_lbl, st_tip): (Color32, String, Option<String>) = if any_connected {
+                if kick_connected && !app.config.kick_chatroom_id.trim().is_empty() {
+                    (
+                        EMERALD,
+                        format!("Connected · #{}", app.config.kick_chatroom_id.trim()),
+                        None,
+                    )
+                } else {
+                    (EMERALD, "Connected".to_string(), None)
+                }
             } else if matches!(app.twitch_state, TwitchConnectionState::Connecting)
                 || matches!(app.kick_state, TwitchConnectionState::Connecting)
                 || matches!(app.youtube_state, TwitchConnectionState::Connecting)
             {
-                (AMBER, "Connecting...")
+                (AMBER, "Connecting...".to_string(), None)
+            } else if let Some((failed_slug, reason)) = app.kick_resolve_failed.as_ref() {
+                (
+                    LIVE_RED,
+                    format!("Reconnecting... ({reason})"),
+                    Some(format!(
+                        "Kick chat error for '{failed_slug}': {reason}. Check ENGINE LOGS or paste Chatroom ID below."
+                    )),
+                )
             } else {
-                (LIVE_RED, "Reconnecting...")
+                (LIVE_RED, "Reconnecting...".to_string(), None)
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
                 ui.painter().circle_filled(dr.center(), 3.0, st_col);
-                ui.label(bold(st_lbl, 10.5, st_col));
+                let lbl_resp = ui.add(
+                    egui::Label::new(bold(&st_lbl, 10.5, st_col))
+                        .wrap_mode(TextWrapMode::Truncate),
+                );
+                if let Some(tip) = st_tip {
+                    lbl_resp.on_hover_text(tip);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ghost_button(ui, "Disconnect", false).clicked() {
                         do_disconnect_chat = true;
@@ -657,6 +795,66 @@ pub fn render_chat_panel(
                     }
                 });
             });
+
+            // Graceful last-resort fallback card (shown ONLY if Cloudflare blocked all automatic stages)
+            if !kick_connected {
+                if let Some((failed_slug, reason)) = app.kick_resolve_failed.clone() {
+                    ui.add_space(4.0);
+                    let mut open_link = false;
+                    let mut apply_paste = false;
+                    egui::Frame::new()
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0_f32, AMBER.gamma_multiply(0.55)))
+                        .corner_radius(p.ctrl_radius)
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Kick ({reason}) for '{failed_slug}'. Open link & paste Chatroom ID or JSON:"
+                                    ))
+                                    .size(10.5)
+                                    .color(AMBER),
+                                );
+                                if tool_button(ui, "Open Kick ID Link", false).clicked() {
+                                    open_link = true;
+                                }
+                                ui.horizontal(|ui| {
+                                    let bw = 62.0;
+                                    let iw = (ui.available_width() - bw - 6.0).max(50.0);
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut app.kick_id_paste_buf)
+                                            .hint_text("Paste ID or full JSON...")
+                                            .desired_width(iw),
+                                    );
+                                    let enter = resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let clicked = cta_button(
+                                        ui,
+                                        "Connect",
+                                        p.accent,
+                                        p.accent_text,
+                                        vec2(bw, 22.0),
+                                    )
+                                    .clicked();
+                                    if (enter || clicked) && !app.kick_id_paste_buf.trim().is_empty()
+                                    {
+                                        apply_paste = true;
+                                    }
+                                });
+                            });
+                        });
+                    if open_link {
+                        app.open_kick_id_link(&failed_slug);
+                    }
+                    if apply_paste {
+                        let raw = app.kick_id_paste_buf.clone();
+                        app.apply_pasted_kick_chatroom_id(&raw);
+                    }
+                }
+            }
         }
 
         if let Some((plat, chan)) = do_quick_connect {
@@ -851,8 +1049,7 @@ pub fn render_chat_panel(
                     });
                 }
                 let w = ui.available_width();
-                let regular = egui::FontId::proportional(font_sz);
-                let show_platform_badge = app.config.has_kick_channel() || app.config.has_youtube_chat();
+                let show_platform_badge = true;
                 let emo_flags = app.emote_flags();
                 let plat_filter = if app.config.has_multiple_chat_platforms() {
                     app.chat_filter
@@ -861,6 +1058,10 @@ pub fn render_chat_panel(
                 };
                 let tab_filter = app.chat_pacer.filter_tab;
                 let mut rendered_row = 0usize;
+                let now_time = ui.ctx().input(|i| i.time);
+                let custom_icons = app.config.custom_badge_icons.clone();
+                let kick_sub_tiers = app.kick_sub_badges.clone();
+                let hl_cfg = app.config.chat_highlights.clone();
 
                 for idx in 0..total {
                     let entry = app.chat_pacer.visible[idx].clone();
@@ -889,10 +1090,8 @@ pub fn render_chat_panel(
                             .unwrap_or_else(|| fallback_user_color(&m.user)),
                     );
                     let spans = tokenize_message(&m.text, &app.emotes.catalog, emo_flags);
-                    let has_emotes = spans.iter().any(|sp| matches!(sp, EmoteSpan::Emote(_)));
                     let name_col = if m.deleted { p.text_dim } else { user_col };
                     let text_col = if m.deleted { p.text_dim } else { p.text_primary };
-                    let strike = if m.deleted { Stroke::new(1.0_f32, p.text_dim) } else { Stroke::NONE };
                     let is_selected = selected_mod_idx == Some(idx);
                     let zebra_bg = if rcfg.zebra_rows && (rendered_row % 2 == 1) {
                         Color32::from_rgb(0x14, 0x14, 0x18)
@@ -901,195 +1100,164 @@ pub fn render_chat_panel(
                     };
                     rendered_row += 1;
 
-                    let yt_avatar_pad = if p.preset == AppThemePreset::YouTube { 24.0 } else { 0.0 };
-                    let resp = if !has_emotes {
-                        let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = (w - 18.0 - yt_avatar_pad).max(20.0);
-                        if show_ts {
-                            job.append(
-                                &format!("{}  ", m.timestamp_hm),
-                                0.0,
-                                TextFormat {
-                                    font_id: egui::FontId::proportional((font_sz - 2.5).max(10.0)),
-                                    color: p.text_dim,
-                                    valign: Align::Center,
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                        if !rcfg.focus_hide_badges && show_platform_badge {
-                            let (pbg, pfg) = match m.platform {
-                                ChatPlatform::Twitch => (TWITCH_PURPLE, Color32::WHITE),
-                                ChatPlatform::Kick => (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04)),
-                                ChatPlatform::YouTube => (YOUTUBE_RED, Color32::WHITE),
-                            };
-                            job.append(
-                                &format!(" {} ", m.platform.short_label()),
-                                0.0,
-                                TextFormat {
-                                    font_id: bold_font(9.5),
-                                    color: pfg,
-                                    background: pbg,
-                                    valign: Align::Center,
-                                    ..Default::default()
-                                },
-                            );
-                            job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
-                        }
-                        if !rcfg.focus_hide_badges {
-                            if entry.is_first_time {
-                                job.append(
-                                    " FIRST ",
-                                    0.0,
-                                    TextFormat {
-                                        font_id: bold_font(9.0),
-                                        color: Color32::WHITE,
-                                        background: EMERALD.gamma_multiply(0.85),
-                                        valign: Align::Center,
-                                        ..Default::default()
-                                    },
-                                );
-                                job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
+                    // Compute customizable highlight card tint + pulsing glow for Donations / Kicks / Subs / Bits / Mentions
+                    let (hl_rgb, hl_pulse) = if !m.deleted {
+                        if let Some(hk) = m.highlight_kind {
+                            let rule = hl_cfg.rule(hk);
+                            if rule.enabled {
+                                let base_c = parse_hex_color(&rule.color_hex);
+                                let age = m.received_at.elapsed().as_secs_f32();
+                                let pulse = if let Some(decay) = rule.pulse_intensity(age) {
+                                    let wave = 0.5 + 0.5 * (now_time as f32 * 5.2).sin();
+                                    decay * (0.55 + 0.45 * wave)
+                                } else {
+                                    0.0
+                                };
+                                (Some(base_c), pulse)
+                            } else {
+                                (None, 0.0)
                             }
-                            for &b in &m.badges {
-                                let bc = badge_color(b);
-                                job.append(
-                                    &format!(" {} ", b.short_label()),
-                                    0.0,
-                                    TextFormat {
-                                        font_id: bold_font(9.5),
-                                        color: Color32::WHITE,
-                                        background: bc.gamma_multiply(0.85),
-                                        valign: Align::Center,
-                                        ..Default::default()
-                                    },
-                                );
-                                job.append(" ", 0.0, TextFormat { font_id: regular.clone(), ..Default::default() });
-                            }
+                        } else {
+                            (None, 0.0)
                         }
-                        job.append(
-                            &format!("{}  ", m.user),
-                            0.0,
-                            TextFormat { font_id: bold_font(font_sz), color: name_col, strikethrough: strike, ..Default::default() },
-                        );
-                        job.append(
-                            &m.text,
-                            0.0,
-                            TextFormat { font_id: regular.clone(), color: text_col, strikethrough: strike, ..Default::default() },
-                        );
-                        if entry.repeat_count > 1 {
-                            job.append(
-                                &format!("  ×{} ", entry.repeat_count),
-                                0.0,
-                                TextFormat {
-                                    font_id: bold_font((font_sz - 1.5).max(10.5)),
-                                    color: p.accent_hover,
-                                    background: p.accent_tint,
-                                    valign: Align::Center,
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                        let galley = ui.painter().layout_job(job);
-                        let row_h = (galley.size().y + pad_y + 2.0).max(if yt_avatar_pad > 0.0 { 24.0 } else { 0.0 });
-                        let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
-                        let bg = if resp.hovered() || is_selected { p.bg_row_hover } else { zebra_bg };
-                        if bg != Color32::TRANSPARENT {
-                            ui.painter().rect_filled(rect, p.ctrl_radius, bg);
-                        }
-                        if entry.should_highlight() && !m.deleted {
-                            let bar_col = if entry.is_mention { p.accent } else if entry.is_question { AMBER } else { EMERALD };
-                            let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(2.0, (rect.height() - 4.0).max(4.0)));
-                            ui.painter().rect_filled(bar, CornerRadius::same(1), bar_col);
-                        }
-                        if yt_avatar_pad > 0.0 {
-                            let ac = pos2(rect.left() + 15.0, rect.top() + pad_y * 0.5 + 10.0);
-                            ui.painter().circle_filled(ac, 9.0, user_col.gamma_multiply(0.85));
-                            let ch = m.user.chars().next().unwrap_or('U').to_uppercase().to_string();
-                            ui.painter().text(ac, Align2::CENTER_CENTER, ch, bold_font(9.5), Color32::WHITE);
-                        }
-                        ui.painter().galley(rect.min + vec2(8.0 + yt_avatar_pad, pad_y * 0.5 + 1.0), galley, p.text_primary);
-                        resp
                     } else {
-                        // Inline 7TV / BTTV / FFZ emote rendering row
-                        let row_frame = egui::Frame::new()
-                            .fill(if is_selected { p.bg_row_hover } else { zebra_bg })
-                            .corner_radius(p.ctrl_radius)
-                            .inner_margin(Margin::symmetric(8, (pad_y * 0.5).round() as i8));
-                        let inner = row_frame.show(ui, |ui| {
-                            ui.set_width((w - 16.0).max(20.0));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
-                                if yt_avatar_pad > 0.0 {
-                                    let (ar, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                    ui.painter().circle_filled(ar.center(), 8.5, user_col.gamma_multiply(0.85));
-                                    let ch = m.user.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                    ui.painter().text(ar.center(), Align2::CENTER_CENTER, ch, bold_font(9.0), Color32::WHITE);
+                        (None, 0.0)
+                    };
+
+                    let row_bg = if is_selected {
+                        p.bg_row_hover
+                    } else if let Some(hc) = hl_rgb {
+                        let alpha = (0.12 + hl_pulse * 0.22).clamp(0.10, 0.36);
+                        Color32::from_rgba_unmultiplied(hc.r(), hc.g(), hc.b(), (alpha * 255.0) as u8)
+                    } else {
+                        zebra_bg
+                    };
+                    let row_stroke = if let Some(hc) = hl_rgb {
+                        let sa = (0.30 + hl_pulse * 0.55).clamp(0.25, 0.85);
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(hc.r(), hc.g(), hc.b(), (sa * 255.0) as u8))
+                    } else {
+                        Stroke::NONE
+                    };
+
+                    let yt_avatar_pad = if p.preset == AppThemePreset::YouTube { 24.0 } else { 0.0 };
+                    let badge_h = (font_sz + 2.0).clamp(14.0, 20.0);
+                    let row_frame = egui::Frame::new()
+                        .fill(row_bg)
+                        .stroke(row_stroke)
+                        .corner_radius(p.ctrl_radius)
+                        .inner_margin(Margin::symmetric(8, (pad_y * 0.5 + 1.0).round() as i8));
+                    let inner = row_frame.show(ui, |ui| {
+                        ui.set_width((w - 18.0).max(20.0));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                            if yt_avatar_pad > 0.0 {
+                                let (ar, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                ui.painter().circle_filled(ar.center(), 8.5, user_col.gamma_multiply(0.85));
+                                let ch = m.user.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                ui.painter().text(ar.center(), Align2::CENTER_CENTER, ch, bold_font(9.0), Color32::WHITE);
+                            }
+                            if show_ts {
+                                ui.label(RichText::new(&m.timestamp_hm).size((font_sz - 2.5).max(10.0)).color(p.text_dim));
+                            }
+                            if !rcfg.focus_hide_badges && show_platform_badge {
+                                paint_platform_logo(ui, m.platform, badge_h);
+                            }
+                            if !rcfg.focus_hide_badges {
+                                if entry.is_first_time && !m.badges.contains(&ChatBadge::FirstTime) {
+                                    paint_role_badge(ui, ChatBadge::FirstTime, m.platform, None, badge_h, "First-Time Chatter");
                                 }
-                                if show_ts {
-                                    ui.label(RichText::new(&m.timestamp_hm).size((font_sz - 2.5).max(10.0)).color(p.text_dim));
-                                }
-                                if !rcfg.focus_hide_badges && show_platform_badge {
-                                    let (pbg, pfg) = match m.platform {
-                                        ChatPlatform::Twitch => (TWITCH_PURPLE, Color32::WHITE),
-                                        ChatPlatform::Kick => (KICK_GREEN, Color32::from_rgb(0x06, 0x12, 0x04)),
-                                        ChatPlatform::YouTube => (YOUTUBE_RED, Color32::WHITE),
+                                for &b in &m.badges {
+                                    // 1. Check user local PNG override first
+                                    let mut custom_tex = app.badge_cache.texture_for_local_override(b, &custom_icons);
+                                    // 2. For Kick Subscribers, check channel's real custom subscriber_badges tier!
+                                    if custom_tex.is_none()
+                                        && m.platform == ChatPlatform::Kick
+                                        && b == ChatBadge::Subscriber
+                                    {
+                                        if let Some(tier) = match_kick_sub_badge(&kick_sub_tiers, m.sub_months) {
+                                            custom_tex = app.badge_cache.texture_for_remote_url(&app.rt, &tier.image_url);
+                                        }
+                                    }
+                                    let tip = if b == ChatBadge::Subscriber && m.sub_months > 0 {
+                                        format!("Subscriber ({} mo)", m.sub_months)
+                                    } else {
+                                        b.display_name().to_string()
                                     };
-                                    egui::Frame::new().fill(pbg).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(3, 1)).show(ui, |ui| {
-                                        ui.label(bold(m.platform.short_label(), 9.0, pfg));
+                                    paint_role_badge(ui, b, m.platform, custom_tex, badge_h, &tip);
+                                }
+                            }
+                            if let Some(ref pill) = m.highlight_badge {
+                                let pill_bg = hl_rgb.unwrap_or(p.accent);
+                                let lum = 0.299 * pill_bg.r() as f32 + 0.587 * pill_bg.g() as f32 + 0.114 * pill_bg.b() as f32;
+                                let pill_fg = if lum > 145.0 { Color32::from_rgb(8, 10, 14) } else { Color32::WHITE };
+                                egui::Frame::new()
+                                    .fill(pill_bg)
+                                    .corner_radius(CornerRadius::same(3))
+                                    .inner_margin(Margin::symmetric(5, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(bold(pill, (font_sz - 2.5).max(9.5), pill_fg));
                                     });
-                                }
-                                if !rcfg.focus_hide_badges {
-                                    if entry.is_first_time {
-                                        egui::Frame::new().fill(EMERALD).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(3, 1)).show(ui, |ui| {
-                                            ui.label(bold("FIRST", 8.5, Color32::WHITE));
-                                        });
-                                    }
-                                    for &b in &m.badges {
-                                        egui::Frame::new().fill(badge_color(b)).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(3, 1)).show(ui, |ui| {
-                                            ui.label(bold(b.short_label(), 9.0, Color32::WHITE));
-                                        });
-                                    }
-                                }
-                                ui.label(bold(&m.user, font_sz, name_col));
-                                let mut emo_count = 0usize;
-                                let emo_sz = (font_sz + 8.0).clamp(18.0, 32.0);
-                                for sp in &spans {
-                                    match sp {
-                                        EmoteSpan::Text(t) => {
-                                            if !t.trim().is_empty() {
-                                                ui.label(RichText::new(t.trim()).size(font_sz).color(text_col));
+                            }
+                            let mut name_rt = bold(&m.user, font_sz, name_col);
+                            if m.deleted {
+                                name_rt = name_rt.strikethrough();
+                            }
+                            ui.label(name_rt);
+                            let mut emo_count = 0usize;
+                            let emo_sz = (font_sz + 8.0).clamp(18.0, 32.0);
+                            for sp in &spans {
+                                match sp {
+                                    EmoteSpan::Text(t) => {
+                                        if !t.is_empty() {
+                                            let mut rt = RichText::new(t).size(font_sz).color(text_col);
+                                            if m.deleted {
+                                                rt = rt.strikethrough();
                                             }
+                                            ui.label(rt);
                                         }
-                                        EmoteSpan::Emote(def) => {
-                                            if rcfg.focus_max_emotes > 0 && emo_count >= rcfg.focus_max_emotes {
-                                                continue;
-                                            }
-                                            emo_count += 1;
-                                            if let Some(tid) = app.emotes.texture_for_url(&app.rt, &def.url) {
-                                                ui.add(egui::Image::new((tid, vec2(emo_sz, emo_sz))))
-                                                    .on_hover_text(format!("{} ({})", def.code, def.provider.label()));
-                                            } else {
-                                                ui.label(RichText::new(&def.code).size(font_sz).color(p.accent_hover));
-                                            }
+                                    }
+                                    EmoteSpan::Emote(def) => {
+                                        if rcfg.focus_max_emotes > 0 && emo_count >= rcfg.focus_max_emotes {
+                                            continue;
+                                        }
+                                        emo_count += 1;
+                                        if let Some(tid) = app.emotes.texture_for_url(&app.rt, &def.url) {
+                                            ui.add(egui::Image::new((tid, vec2(emo_sz, emo_sz))))
+                                                .on_hover_text(format!("{} ({})", def.code, def.provider.label()));
+                                        } else {
+                                            ui.label(RichText::new(&def.code).size(font_sz).color(p.accent_hover));
                                         }
                                     }
                                 }
-                                if entry.repeat_count > 1 {
-                                    egui::Frame::new().fill(p.accent_tint).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(4, 1)).show(ui, |ui| {
+                            }
+                            if entry.repeat_count > 1 {
+                                egui::Frame::new()
+                                    .fill(p.accent_tint)
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(4, 1))
+                                    .show(ui, |ui| {
                                         ui.label(bold(format!("×{}", entry.repeat_count), (font_sz - 2.0).max(10.0), p.accent_hover));
                                     });
-                                }
-                            });
+                            }
                         });
-                        if entry.should_highlight() && !m.deleted {
-                            let r = inner.response.rect;
-                            let bar_col = if entry.is_mention { p.accent } else if entry.is_question { AMBER } else { EMERALD };
+                    });
+                    // Crisp left accent bar (glowing 3px for highlighted events, subtle 2px platform/role bar otherwise)
+                    if !m.deleted {
+                        let r = inner.response.rect;
+                        if let Some(hc) = hl_rgb {
+                            let bar = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(3.0, (r.height() - 4.0).max(6.0)));
+                            ui.painter().rect_filled(bar, CornerRadius::same(1), hc);
+                        } else if entry.should_highlight() {
+                            let bar_col = match m.platform {
+                                ChatPlatform::Twitch => TWITCH_PURPLE,
+                                ChatPlatform::Kick => KICK_GREEN,
+                                ChatPlatform::YouTube => YOUTUBE_RED,
+                            };
                             let bar = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(2.0, (r.height() - 4.0).max(4.0)));
                             ui.painter().rect_filled(bar, CornerRadius::same(1), bar_col);
                         }
-                        inner.response.interact(Sense::click())
-                    };
+                    }
+                    let resp = inner.response.interact(Sense::click());
 
                     if !m.deleted && resp.clicked() {
                         if is_selected {
@@ -1229,6 +1397,9 @@ pub fn render_chat_panel(
     }
     if let Some(action) = mod_to_run {
         app.execute_moderation(action);
+    }
+    if let Some(hk) = test_hl_kind {
+        app.test_chat_highlight(hk);
     }
     if do_ts {
         app.config.chat_show_timestamps = !app.config.chat_show_timestamps;

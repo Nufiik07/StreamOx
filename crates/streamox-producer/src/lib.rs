@@ -761,11 +761,13 @@ mod tests {
         assert_eq!(decoded, patch);
 
         // Local AppConfig with sensitive secrets must remain 100% untouched!
-        let mut app_cfg = AppConfig::default();
-        app_cfg.stream_key = "live_TOP_SECRET_TWITCH".into();
-        app_cfg.twitch_oauth_token = "oauth:SECRET_OAUTH".into();
-        app_cfg.kick_stream_key = "sk_SECRET_KICK".into();
-        app_cfg.youtube_stream_key = "yt-SECRET-KEY".into();
+        let mut app_cfg = AppConfig {
+            stream_key: "live_TOP_SECRET_TWITCH".into(),
+            twitch_oauth_token: "oauth:SECRET_OAUTH".into(),
+            kick_stream_key: "sk_SECRET_KICK".into(),
+            youtube_stream_key: "yt-SECRET-KEY".into(),
+            ..Default::default()
+        };
 
         let mut target_scenes = SceneCollection::default();
         let msg = decoded.apply_safely(&mut target_scenes, &mut app_cfg).unwrap();

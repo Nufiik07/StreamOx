@@ -30,7 +30,7 @@ pub fn scan_obs_scene_files() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for ent in entries.flatten() {
         let p = ent.path();
-        if p.extension().and_then(|e| e.to_str()).map_or(false, |e| e.eq_ignore_ascii_case("json")) {
+        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json")) {
             out.push(p);
         }
     }
@@ -164,6 +164,10 @@ pub fn import_obs_scene_json(raw_json: &str) -> anyhow::Result<ObsImportResult> 
                             edge_blur_enabled: false,
                             edge_blur_radius: 0.55,
                             audio_reactive_border: false,
+                            flip_v: false,
+                            resolution_preset: "auto".into(),
+                            corner_radius: 16.0,
+                            deactivate_when_hidden: true,
                         },
                     )
                 }
@@ -282,8 +286,10 @@ pub fn import_obs_scene_json(raw_json: &str) -> anyhow::Result<ObsImportResult> 
 
             let final_w = if bw > 10.0 { bw } else { (w_def * sx).clamp(60.0, CANVAS_W) };
             let final_h = if bh > 10.0 { bh } else { (h_def * sy).clamp(30.0, CANVAS_H) };
-            let mut style = LayerStyle::default();
-            style.rotation_deg = rot.clamp(-180.0, 180.0);
+            let style = LayerStyle {
+                rotation_deg: rot.clamp(-180.0, 180.0),
+                ..Default::default()
+            };
 
             scene.widgets.push(OverlayWidget {
                 id: format!("obs-w-{}-{}", s_idx + 1, i_idx + 1),

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use streamox_alerts::{
-    spawn_eventsub_client, start_donation_webhook, AlertStudioConfig, EventSubConfig,
-    EventSubHandle, WebhookServerHandle,
+    spawn_eventsub_client, start_donation_webhook, AlertStudioConfig, DonationIntegrationsManager,
+    EventSubConfig, EventSubHandle, WebhookServerHandle,
 };
 use streamox_bot::{
     handle_utility_command, AutoModAction, AutoModConfig, AutoModEngine, AutoModVerdict,
@@ -14,31 +14,36 @@ use streamox_bot::{
     UtilityAction,
 };
 use streamox_core::{
-    is_inside_home_zone, resolve_runtime_data_dir, AlertKind, AppConfig,
-    AppThemePreset, BridgeEvent, CategoryGroupTab, ChatBadge, ChatDockPosition, ChatPlatform,
-    EventBus, GhostHudCorner, LayoutPreset, MacroStep, MarketplacePack, MarketplaceRegistry,
-    ModAction, PackCategory, PanicRestoreSnapshot, PanicShieldAction, PerformanceSleepTarget,
-    PetAction, PetState, RemoteCommand, SceneTransitionKind, SidebarPosition, SoundCategory,
-    SoundClip, SoundboardConfig, StreakState, StreamBackend, StreamEvent, StreamRecapSummary,
-    StreamState, StreamStats, TimelineChapter, TwitchConnectionState, WorkspaceLayoutConfig,
-    WorkspaceMode,
+    is_inside_home_zone, resolve_runtime_data_dir, AchievementId, AchievementsState, AlertKind,
+    AppConfig, AppThemePreset, BridgeEvent, CategoryGroupTab, ChatBadge, ChatDockPosition,
+    ChatHighlightKind, ChatPlatform, EventBus, GhostHudCorner, KickSubBadgeTier, LayoutPreset,
+    MacroStep, MarketplacePack, MarketplaceRegistry, ModAction, PackCategory, PanicRestoreSnapshot,
+    PanicShieldAction, PerformanceSleepTarget, PetAction, PetState, RemoteCommand,
+    SceneTransitionKind, SidebarPosition, SoundCategory, SoundClip, SoundboardConfig, StreakState,
+    StreamBackend, StreamEvent, StreamRecapSummary, StreamState, StreamStats, TimelineChapter,
+    TwitchConnectionState, WorkspaceLayoutConfig, WorkspaceMode,
 };
 use streamox_emotes::EmoteProviderFlags;
 use streamox_engine::{
     downscale_rgba_if_needed, find_fullscreen_window, get_foreground_exe,
-    list_dshow_video_devices, list_visible_windows, list_wasapi_input_devices,
+    list_dshow_video_devices, list_monitors, list_visible_windows, list_wasapi_input_devices,
     list_wasapi_output_devices, list_windows_tts_voices, matches_process_list,
-    process_webcam_frame_into, resolve_matching_window, run_auto_optimize, FfmpegBackend,
-    HypeConfig, HypeDetector, LocalRecorder, OptimizeReport, PreviewCapture, PreviewFrame,
-    PreviewTarget, RealAudioEngine, ReplayBuffer, TtsEngine, TtsRequest, VideoDecodeSpec,
-    VideoSourcePlayer, WebcamCapture, WebcamEffectParams, WebcamLutPreset, WindowInfo,
-    MAX_PREVIEW_TEX_H, MAX_PREVIEW_TEX_W,
+    process_webcam_frame_into, resolve_matching_window, resolve_monitor, run_auto_optimize,
+    transform_phone_rgba_into, unix_now_secs, DiscordPresenceSnapshot, DiscordRpcManager,
+    DiscordStreamerModeController, FfmpegBackend, HypeConfig, HypeDetector, LocalRecorder,
+    MonitorInfo, OptimizeReport, PhoneCameraReceiver, PreviewCapture, PreviewFrame, PreviewTarget,
+    RealAudioEngine, ReplayBuffer, StreamerModeResult, TtsEngine, TtsRequest, VideoDecodeSpec,
+    VideoSourcePlayer, WebcamCapture, WebcamEffectParams, WebcamLutPreset, WebcamResolutionPreset,
+    WindowInfo, PREVIEW_HEIGHT, PREVIEW_WIDTH,
 };
 use streamox_irl::{
     detect_network_ips, format_privacy_location, DisconnectProtector, IrlSignalState,
     IrlTelemetrySnapshot, NetworkEndpoints, SrtIngestHandle,
 };
-use streamox_kick::{spawn_kick_client, KickClientConfig, KickClientHandle};
+use streamox_kick::{
+    extract_kick_chatroom_id, kick_chatroom_api_url, normalize_kick_slug,
+    resolve_cached_chatroom_id, spawn_kick_client, KickClientConfig, KickClientHandle,
+};
 use streamox_overlay::{
     export_soxpack, import_obs_scene_file, import_soxpack, merge_obs_import_into,
     parse_donation_amount_eur, parse_hex_color, CounterMode, DrawEditorState, DrawLayer,
@@ -63,7 +68,7 @@ use streamox_twitch::{
 use streamox_youtube::{spawn_youtube_client, YouTubeClientConfig, YouTubeClientHandle};
 use tokio::sync::broadcast;
 
-const MAX_CHAT: usize = 200;
+const MAX_CHAT: usize = 150;
 const MAX_LOG: usize = 400;
 const MAX_ACTIVITY: usize = 200;
 const MAX_SPARKLINE: usize = 60;
@@ -80,6 +85,9 @@ pub struct ChatItem {
     pub timestamp_hm: String,
     pub received_at: Instant,
     pub deleted: bool,
+    pub highlight_kind: Option<ChatHighlightKind>,
+    pub highlight_badge: Option<String>,
+    pub sub_months: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,6 +160,7 @@ pub enum SettingsTab {
     Performance,
     GhostHud,
     IrlMode,
+    Integrations,
     Moderators,
     AiMcp,
     Workspace,
@@ -168,12 +177,13 @@ impl SettingsTab {
             SettingsTab::Performance => "Performance & Sleep",
             SettingsTab::GhostHud => "Ghost HUD",
             SettingsTab::IrlMode => "IRL & Sensors",
+            SettingsTab::Integrations => "Integrations",
             SettingsTab::Moderators => "Moderators & Producer",
             SettingsTab::AiMcp => "AI & MCP",
             SettingsTab::Workspace => "Workspace & General",
         }
     }
-    pub fn all() -> [SettingsTab; 11] {
+    pub fn all() -> [SettingsTab; 12] {
         [
             SettingsTab::Account,
             SettingsTab::Video,
@@ -183,6 +193,7 @@ impl SettingsTab {
             SettingsTab::Performance,
             SettingsTab::GhostHud,
             SettingsTab::IrlMode,
+            SettingsTab::Integrations,
             SettingsTab::Moderators,
             SettingsTab::AiMcp,
             SettingsTab::Workspace,
@@ -260,6 +271,7 @@ pub struct StreamOxApp {
     pub show_yt_api: bool,
     pub show_token: bool,
     pub preflight_open: bool,
+    pub preflight_edit_live: bool,
 
     // v0.3 Mobile Remote & 1-Monitor Ghost HUD & Chat Mod
     pub remote_server: Option<RemoteServerHandle>,
@@ -277,6 +289,7 @@ pub struct StreamOxApp {
 
     // v0.4 Window Picker, Panic Shield, Auto-Game, Auto-Optimize & Health
     pub visible_windows: Vec<WindowInfo>,
+    pub monitors: Vec<MonitorInfo>,
     pub last_foreground_poll: Instant,
     pub panic_blur_active: bool,
     pub panic_prev_scene_id: Option<String>,
@@ -407,6 +420,11 @@ pub struct StreamOxApp {
     pub portable_mode: bool,
     pub updater: crate::updater::UpdaterState,
     pub diagnostics: crate::ui::diagnostics::DiagnosticsState,
+    pub achievements: AchievementsState,
+    pub achievements_path: PathBuf,
+    pub achievements_ui: crate::ui::achievements::AchievementsUiState,
+    pub advanced_audio_open: bool,
+    pub last_scene_count: usize,
 
     // v1.3 OBS-Killer Source Modals, Studio Mode (Preview/Program), Virtual Cam, Zoom/Pan & Sys Stats
     pub add_source_modal: crate::ui::add_source_modal::AddSourceModalState,
@@ -436,6 +454,8 @@ pub struct StreamOxApp {
     pub chat_filter: ChatPlatformFilter,
     pub chat_quick_platform: ChatPlatform,
     pub chat_quick_channel: String,
+    pub kick_resolve_failed: Option<(String, String)>,
+    pub kick_id_paste_buf: String,
     pub yt_stream_unlisted: bool,
     pub yt_chat_live_mode: bool,
     pub screenshot_dir: Option<PathBuf>,
@@ -514,6 +534,22 @@ pub struct StreamOxApp {
     pub bot_viewer_search: String,
     pub lang_search_query: String,
     pub chat_pacer: crate::chat_pacing::ChatPacer,
+    // Quick Scene Off-Air Composer, Mobile Phone Camera Receiver, Kick Sub Badges & Highlight Pings
+    pub quick_scene: crate::ui::quick_scene::QuickSceneComposerState,
+    pub phone_cam: PhoneCameraReceiver,
+    pub phone_cam_texture: Option<egui::TextureHandle>,
+    pub last_phone_cam_seq: u64,
+    pub phone_cam_scratch: Vec<u8>,
+    pub kick_sub_badges: Vec<KickSubBadgeTier>,
+    pub badge_cache: crate::ui::chat_badges::BadgeTextureCache,
+    // Opt-In Donation Integrations (0 KB when disabled) + Native Discord Rich Presence
+    pub donation_integrations: DonationIntegrationsManager,
+    pub show_se_jwt: bool,
+    pub show_sl_token: bool,
+    pub discord_rpc: DiscordRpcManager,
+    pub discord_live_started_unix: Option<u64>,
+    pub discord_studio_started_unix: u64,
+    pub discord_streamer_mode: DiscordStreamerModeController,
 }
 
 impl StreamOxApp {
@@ -535,7 +571,7 @@ impl StreamOxApp {
             ..Default::default()
         };
         // Only wake GDI screen capture on startup if a visible capture source exists on the active scene
-        let initial_has_cap = scenes.active_scene().map_or(false, scene_has_visible_capture);
+        let initial_has_cap = scenes.active_scene().is_some_and(scene_has_visible_capture);
         let initial_preview = config.preview_enabled && !config.performance_mode && initial_has_cap;
         let preview = PreviewCapture::spawn(initial_preview, initial_target);
         preview.set_fps(config.preview_fps);
@@ -569,7 +605,10 @@ impl StreamOxApp {
         let quote_store = QuoteStore::load_or_default(&quotes_path);
         let loyalty_path = PathBuf::from("loyalty.json");
         let loyalty_store = LoyaltyStore::load_or_default(&loyalty_path);
-        let (_, portable_mode) = resolve_runtime_data_dir();
+        let (data_dir, portable_mode) = resolve_runtime_data_dir();
+        let achievements_path = data_dir.join("achievements.json");
+        let achievements = AchievementsState::load(&achievements_path);
+        let initial_scene_count = scenes.scenes.len();
 
         Self {
             rt,
@@ -596,6 +635,7 @@ impl StreamOxApp {
             show_yt_api: false,
             show_token: false,
             preflight_open: false,
+            preflight_edit_live: false,
             remote_server: None,
             remote_modal_open: false,
             ghost_hud_applied_lock: None,
@@ -609,6 +649,7 @@ impl StreamOxApp {
             last_remote_sync: Instant::now(),
             sidebar_tab: SidebarTab::Layers,
             visible_windows: Vec::new(),
+            monitors: list_monitors(),
             last_foreground_poll: Instant::now(),
             panic_blur_active: false,
             panic_prev_scene_id: None,
@@ -723,6 +764,11 @@ impl StreamOxApp {
             portable_mode,
             updater: crate::updater::UpdaterState::default(),
             diagnostics: crate::ui::diagnostics::DiagnosticsState::default(),
+            achievements,
+            achievements_path,
+            achievements_ui: crate::ui::achievements::AchievementsUiState::default(),
+            advanced_audio_open: false,
+            last_scene_count: initial_scene_count,
             add_source_modal: crate::ui::add_source_modal::AddSourceModalState::default(),
             filters_modal: crate::ui::filters_modal::FiltersModalState::default(),
             obs_classic: crate::ui::obs_modals::ObsClassicState::default(),
@@ -747,6 +793,8 @@ impl StreamOxApp {
             chat_filter: ChatPlatformFilter::All,
             chat_quick_platform: ChatPlatform::Twitch,
             chat_quick_channel: String::new(),
+            kick_resolve_failed: None,
+            kick_id_paste_buf: String::new(),
             yt_stream_unlisted: false,
             yt_chat_live_mode: false,
             screenshot_dir: None,
@@ -815,6 +863,20 @@ impl StreamOxApp {
             bot_viewer_search: String::new(),
             lang_search_query: String::new(),
             chat_pacer: crate::chat_pacing::ChatPacer::default(),
+            quick_scene: crate::ui::quick_scene::QuickSceneComposerState::default(),
+            phone_cam: PhoneCameraReceiver::new(),
+            phone_cam_texture: None,
+            last_phone_cam_seq: 0,
+            phone_cam_scratch: Vec::new(),
+            kick_sub_badges: Vec::new(),
+            badge_cache: crate::ui::chat_badges::BadgeTextureCache::default(),
+            donation_integrations: DonationIntegrationsManager::new(),
+            show_se_jwt: false,
+            show_sl_token: false,
+            discord_rpc: DiscordRpcManager::new(),
+            discord_live_started_unix: None,
+            discord_studio_started_unix: unix_now_secs(),
+            discord_streamer_mode: DiscordStreamerModeController::new(),
         }
     }
 
@@ -851,6 +913,10 @@ impl StreamOxApp {
         }
         if self.alert_studio.webhook_enabled {
             self.restart_donation_webhook();
+        }
+        self.sync_donation_integrations();
+        if self.screenshot_dir.is_none() {
+            self.sync_discord_presence(true);
         }
         if self.producer_config.gist_sync_enabled && !self.producer_config.gist_id.trim().is_empty() {
             self.check_gist_mod_patch();
@@ -891,6 +957,143 @@ impl StreamOxApp {
         self.config.theme_preset = preset;
         crate::theme::set_active_theme(ctx, self.config.theme_preset, &self.config.custom_theme);
         self.save_config_quiet();
+        if matches!(
+            preset,
+            AppThemePreset::Kick | AppThemePreset::Twitch | AppThemePreset::YouTube
+        ) {
+            self.notify_platform_theme();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // O(1) Event-Driven Achievements Engine Hooks (zero polling / zero threads)
+    // ------------------------------------------------------------------------
+
+    fn commit_achievements(&mut self, newly: Vec<AchievementId>) {
+        if newly.is_empty() {
+            return;
+        }
+        self.save_achievements();
+        for id in newly {
+            self.push_log(format!(
+                "Achievement Unlocked: {} — {}",
+                id.default_title(),
+                id.default_description()
+            ));
+            if self.config.show_achievement_notifications && self.screenshot_dir.is_none() {
+                self.achievements_ui.enqueue_toast(id);
+            }
+        }
+    }
+
+    pub fn save_achievements(&self) {
+        if let Err(e) = self.achievements.save(&self.achievements_path) {
+            self.bus.log(format!("ERROR: {e}"));
+        }
+    }
+
+    pub fn reset_achievements(&mut self) {
+        self.achievements.reset();
+        self.achievements_ui.toast_queue.clear();
+        self.achievements_ui.active_toast = None;
+        self.save_achievements();
+        self.bus.log("Achievements progress reset.");
+    }
+
+    pub fn notify_recording_saved(&mut self) {
+        let newly = self.achievements.record_recording_saved();
+        self.commit_achievements(newly);
+        self.save_achievements();
+    }
+
+    pub fn notify_stream_started(&mut self) {
+        let newly = self.achievements.record_stream_started();
+        self.commit_achievements(newly);
+        self.save_achievements();
+    }
+
+    pub fn notify_active_minute(&mut self) {
+        let newly = self.achievements.add_active_minutes(1);
+        self.commit_achievements(newly);
+        self.save_achievements();
+    }
+
+    pub fn notify_studio_transition(&mut self) {
+        let newly = self.achievements.record_studio_transition();
+        self.commit_achievements(newly);
+    }
+
+    pub fn sync_scene_count_achievement(&mut self) {
+        let cur = self.scenes.scenes.len();
+        if cur > self.last_scene_count {
+            let delta = cur - self.last_scene_count;
+            self.last_scene_count = cur;
+            let mut newly = Vec::new();
+            for step in 0..delta {
+                newly.extend(
+                    self.achievements
+                        .record_scene_created(cur.saturating_sub(delta - 1 - step)),
+                );
+            }
+            self.commit_achievements(newly);
+            self.save_achievements();
+        } else {
+            self.last_scene_count = cur;
+        }
+    }
+
+    pub fn notify_per_app_audio(&mut self) {
+        let newly = self.achievements.record_per_app_audio();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_self_test_passed(&mut self) {
+        let newly = self.achievements.record_self_test_passed();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_ram_sample(&mut self, ram_mb: f32) {
+        if self.achievements.is_unlocked(AchievementId::Featherweight) {
+            return;
+        }
+        let newly = self.achievements.record_ram_sample(ram_mb);
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_pack_installed(&mut self) {
+        let newly = self.achievements.record_pack_installed();
+        self.commit_achievements(newly);
+        self.save_achievements();
+    }
+
+    pub fn notify_platform_theme(&mut self) {
+        let newly = self.achievements.record_platform_theme_tried();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_custom_theme_saved(&mut self) {
+        let newly = self.achievements.record_custom_theme_saved();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_language_switched(&mut self) {
+        let newly = self.achievements.record_language_switched();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_chat_connected(&mut self) {
+        let newly = self.achievements.record_chat_connected();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_mcp_command(&mut self) {
+        let newly = self.achievements.record_mcp_command();
+        self.commit_achievements(newly);
+    }
+
+    pub fn notify_hotkey_used(&mut self) {
+        let newly = self.achievements.record_hotkey_used();
+        self.commit_achievements(newly);
     }
 
     pub fn apply_layout_preset(&mut self, preset: LayoutPreset) {
@@ -1025,13 +1228,19 @@ impl StreamOxApp {
             h.shutdown();
         }
         self.kick_state = TwitchConnectionState::Disconnected;
+        self.kick_resolve_failed = None;
         if !self.config.has_kick_channel() {
             return;
+        }
+        let clean_slug = normalize_kick_slug(&self.config.kick_channel);
+        if !clean_slug.is_empty() && clean_slug != self.config.kick_channel {
+            self.config.kick_channel = clean_slug;
         }
         let cfg = KickClientConfig {
             channel_slug: self.config.kick_channel.clone(),
             chatroom_id_override: Some(self.config.kick_chatroom_id.clone())
                 .filter(|s| !s.trim().is_empty()),
+            chatroom_cache: self.config.kick_chatroom_cache.clone(),
         };
         let _guard = self.rt.enter();
         self.kick = Some(spawn_kick_client(cfg, self.bus.clone()));
@@ -1065,8 +1274,32 @@ impl StreamOxApp {
                 self.restart_twitch();
             }
             ChatPlatform::Kick => {
-                self.config.kick_channel = clean.trim_start_matches('@').to_lowercase();
-                self.restart_kick();
+                if let Some(id) = extract_kick_chatroom_id(&clean) {
+                    // User pasted a numeric chatroom ID or raw Kick JSON directly
+                    self.config.kick_chatroom_id = id.to_string();
+                    let slug = normalize_kick_slug(&self.config.kick_channel);
+                    if !slug.is_empty() {
+                        self.config.kick_chatroom_cache.insert(slug, id);
+                    }
+                    self.kick_resolve_failed = None;
+                    self.restart_kick();
+                } else {
+                    let slug = normalize_kick_slug(&clean);
+                    if slug.is_empty() {
+                        return;
+                    }
+                    self.config.kick_channel = slug.clone();
+                    // Step A: Instant cache lookup -> auto-fill UI chatroom ID on hit, or clear stale ID
+                    if let Some(cached_id) =
+                        resolve_cached_chatroom_id(&self.config.kick_chatroom_cache, &slug)
+                    {
+                        self.config.kick_chatroom_id = cached_id.to_string();
+                    } else {
+                        self.config.kick_chatroom_id.clear();
+                    }
+                    self.kick_resolve_failed = None;
+                    self.restart_kick();
+                }
             }
             ChatPlatform::YouTube => {
                 self.config.youtube_channel_or_video = clean;
@@ -1099,14 +1332,58 @@ impl StreamOxApp {
         }
         self.twitch_state = TwitchConnectionState::Disconnected;
         self.kick_state = TwitchConnectionState::Disconnected;
+        self.kick_resolve_failed = None;
+        self.kick_id_paste_buf.clear();
         self.youtube_state = TwitchConnectionState::Disconnected;
         self.config.twitch_channel.clear();
         self.config.kick_channel.clear();
         self.config.kick_chatroom_id.clear();
         self.config.youtube_channel_or_video.clear();
+        self.emotes.clear_textures();
+        self.badge_cache.clear_textures();
         self.save_config_quiet();
         self.reclaim_idle_memory();
         self.bus.log("Chat disconnected");
+    }
+
+    /// Opens `https://kick.com/api/v2/channels/<slug>/chatroom` in the user's browser (last-resort helper).
+    pub fn open_kick_id_link(&self, slug: &str) {
+        let url = kick_chatroom_api_url(slug);
+        #[cfg(windows)]
+        let res = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn();
+        #[cfg(not(windows))]
+        let res = std::process::Command::new("xdg-open").arg(&url).spawn();
+        if let Err(e) = res {
+            self.bus.log(format!("Could not open Kick ID link: {e}"));
+        }
+    }
+
+    /// Parses a pasted Kick chatroom ID or raw JSON payload, caches it, and connects immediately.
+    pub fn apply_pasted_kick_chatroom_id(&mut self, pasted: &str) -> bool {
+        let Some(id) = extract_kick_chatroom_id(pasted) else {
+            self.bus
+                .hud_notice("Could not find a numeric Kick chatroom ID in pasted text");
+            return false;
+        };
+        let slug = normalize_kick_slug(&self.config.kick_channel);
+        self.config.kick_chatroom_id = id.to_string();
+        if !slug.is_empty() {
+            self.config.kick_chatroom_cache.insert(slug.clone(), id);
+        }
+        if let Some(d) = self.draft.as_mut() {
+            d.kick_chatroom_id = id.to_string();
+            if !slug.is_empty() {
+                d.kick_chatroom_cache.insert(slug, id);
+            }
+        }
+        self.kick_resolve_failed = None;
+        self.kick_id_paste_buf.clear();
+        self.save_config_quiet();
+        self.restart_kick();
+        self.bus.hud_notice(format!("Kick Chatroom #{id} connected"));
+        true
     }
 
     /// Configures deterministic 4-shot native GPU screenshot capture (`--capture-screenshots <dir>`).
@@ -1163,6 +1440,9 @@ impl StreamOxApp {
                 timestamp_hm: format!("20:{:02}", 10 + i),
                 received_at: now,
                 deleted: false,
+                highlight_kind: None,
+                highlight_badge: None,
+                sub_months: 0,
             };
             push_chat_with_ring_cap(
                 &mut self.chat,
@@ -1292,13 +1572,18 @@ impl StreamOxApp {
 
     pub fn toggle_draw_mode(&mut self) {
         self.draw_editor.enabled = !self.draw_editor.enabled;
+        if self.draw_editor.enabled && self.scenes.is_empty() {
+            let sid = self.scenes.add_scene("Scene 1");
+            self.scenes.select_scene(&sid);
+            self.save_scenes_quiet();
+        }
         if !self.draw_editor.enabled {
             self.draw_editor.active_stroke = None;
             self.draw_editor.pending_text_pos = None;
             self.draw_editor.pending_text_buf.clear();
         }
         self.bus.hud_notice(if self.draw_editor.enabled {
-            "Draw Mode ON (F10)"
+            "Draw Mode ON (Ctrl+D / F10)"
         } else {
             "Draw Mode OFF"
         });
@@ -1331,7 +1616,7 @@ impl StreamOxApp {
 
     pub fn save_drawings_to_scene(&mut self) {
         if let Some(scene) = self.scenes.active_scene_mut() {
-            let drained: Vec<_> = self.global_draw.strokes.drain(..).collect();
+            let drained: Vec<_> = std::mem::take(&mut self.global_draw.strokes);
             for mut st in drained {
                 st.auto_fade = false;
                 st.created_at = None;
@@ -1408,11 +1693,13 @@ impl StreamOxApp {
         self.replay_ring.shrink_to_fit();
         self.replay_playback = None;
         self.preview_downscale_scratch.clear();
-        self.preview_downscale_scratch.shrink_to_fit();
+        self.preview_downscale_scratch.shrink_to(0);
         self.webcam_scratch.clear();
-        self.webcam_scratch.shrink_to_fit();
+        self.webcam_scratch.shrink_to(0);
         self.webcam_blur_scratch.clear();
-        self.webcam_blur_scratch.shrink_to_fit();
+        self.webcam_blur_scratch.shrink_to(0);
+        self.phone_cam_scratch.clear();
+        self.phone_cam_scratch.shrink_to(0);
         self.bitrate_history.clear();
         self.bitrate_history.shrink_to_fit();
         self.media_cache.shrink_to_fit();
@@ -1420,6 +1707,94 @@ impl StreamOxApp {
         if self.config.performance_mode || !self.active_scenes_have_visible_capture() {
             self.preview.set_enabled(false);
             self.preview_texture = None;
+        }
+        self.sys_stats.trim_os_working_set_now();
+    }
+
+    /// Lightweight non-disruptive cache trim triggered automatically by the 85 MB RAM watchdog
+    /// while streaming/recording — never drops a single broadcast frame.
+    pub fn trim_live_caches_watchdog(&mut self) {
+        self.emotes.evict_oldest(16);
+        self.badge_cache.evict_oldest(12);
+        if self.webcam_texture.is_none() {
+            self.webcam_scratch.clear();
+            self.webcam_scratch.shrink_to(0);
+            self.webcam_blur_scratch.clear();
+            self.webcam_blur_scratch.shrink_to(0);
+        }
+        if self.phone_cam_texture.is_none() {
+            self.phone_cam_scratch.clear();
+            self.phone_cam_scratch.shrink_to(0);
+        }
+        if self.preview_texture.is_none() {
+            self.preview_downscale_scratch.clear();
+            self.preview_downscale_scratch.shrink_to(0);
+        }
+        self.audio_engine.shrink_idle_buffers();
+        self.sys_stats.trim_os_working_set_if_due();
+        self.sys_stats.watchdog_trim_count = self.sys_stats.watchdog_trim_count.saturating_add(1);
+    }
+
+    /// Reconciles strictly opt-in StreamElements, Streamlabs, and Ko-fi/Tipply/Custom webhook workers.
+    pub fn sync_donation_integrations(&mut self) {
+        self.donation_integrations
+            .sync(&self.rt, &self.config.donation_integrations, &self.bus);
+    }
+
+    /// Updates native Windows Named Pipe Discord Rich Presence on state transitions (zero threads when disabled).
+    pub fn sync_discord_presence(&mut self, force: bool) {
+        let is_live = matches!(self.state, StreamState::Live { .. });
+        let active_scene = self
+            .scenes
+            .active_scene()
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let snap = DiscordPresenceSnapshot {
+            is_streaming: is_live,
+            destination: self.config.stream_destination,
+            twitch_channel: self.config.twitch_channel.clone(),
+            kick_channel: self.config.kick_channel.clone(),
+            youtube_video_or_channel: self.config.youtube_channel_or_video.clone(),
+            kick_thumbnail_url: None,
+            stream_title: self.config.stream_title.clone(),
+            active_scene,
+            fps: self.config.fps,
+            live_started_unix: self.discord_live_started_unix,
+            studio_started_unix: self.discord_studio_started_unix,
+            nonce_seq: 0,
+        };
+        self.discord_rpc.sync(&self.config.discord_rpc, snap, force);
+    }
+
+    pub fn test_discord_presence(&mut self) {
+        self.sync_discord_presence(true);
+        if !self.config.discord_rpc.enabled {
+            self.bus.hud_notice("Enable Discord Rich Presence first");
+        } else if self.discord_rpc.is_connected() {
+            self.bus.hud_notice("Discord Presence refreshed!");
+            self.bus.log("Discord Rich Presence: test activity sent.");
+        } else {
+            self.bus.hud_notice("Connecting to Discord IPC pipe...");
+            self.bus.log("Discord Rich Presence: attempting Named Pipe handshake...");
+        }
+    }
+
+    pub fn test_discord_streamer_mode(&mut self, combo: &str) {
+        match self.discord_streamer_mode.test_toggle(combo) {
+            StreamerModeResult::Toggled => {
+                self.bus.hud_notice(format!("Discord Streamer Mode toggled ({combo})"));
+                self.bus.log(format!("Discord Streamer Mode: test shortcut sent ({combo})."));
+            }
+            StreamerModeResult::DiscordNotRunning => {
+                self.bus.hud_notice("Discord.exe not running — shortcut suppressed");
+                self.bus.log("Discord Streamer Mode: skipped test because Discord.exe is not running.");
+            }
+            StreamerModeResult::InvalidHotkey => {
+                self.bus.hud_notice("Invalid hotkey combo");
+            }
+            StreamerModeResult::SendFailed | StreamerModeResult::Skipped => {
+                self.bus.hud_notice("Could not send Discord Streamer Mode shortcut");
+            }
         }
     }
 
@@ -1430,6 +1805,7 @@ impl StreamOxApp {
             self.bus.system("Replay Buffer stopped");
             self.bus.hud_notice("Replay Buffer OFF");
         } else {
+            self.sync_active_scene_capture_to_config();
             let _g = self.rt.enter();
             match self.replay_buffer.start(&self.config, self.replay_duration_secs) {
                 Ok(()) => {
@@ -1477,7 +1853,7 @@ impl StreamOxApp {
                         timestamp: ts,
                     });
                     bus.hud_notice(if make_vertical {
-                        format!("Saved 16:9 + 9:16 clip!")
+                        "Saved 16:9 + 9:16 clip!".to_string()
                     } else {
                         format!("Clip saved: {fname}")
                     });
@@ -1511,6 +1887,7 @@ impl StreamOxApp {
         if self.recorder.is_recording() {
             self.recorder.stop();
             self.reclaim_idle_memory();
+            self.notify_recording_saved();
             self.bus.hud_notice("Stopping recording & finalizing file...");
         } else {
             if self.ffmpeg_version.is_none() {
@@ -1536,6 +1913,7 @@ impl StreamOxApp {
                 ));
             }
             // Wake lazy screen capture immediately when recording starts
+            self.sync_active_scene_capture_to_config();
             self.preview.set_enabled(true);
             let _g = self.rt.enter();
             match self.recorder.start(&self.config) {
@@ -1861,6 +2239,7 @@ impl StreamOxApp {
             let name = preview.name.clone();
             self.program_scene = Some(preview);
             self.scene_transition_at = Some(Instant::now());
+            self.notify_studio_transition();
             self.bus.system(format!("Studio Mode Transition -> '{name}' is now LIVE on Program"));
             self.bus.hud_notice(format!("LIVE: {name}"));
         }
@@ -1988,9 +2367,9 @@ impl StreamOxApp {
 
     /// Returns true if a Display, Window, or Game Capture layer is currently visible on the active Preview/Program scene.
     pub fn active_scenes_have_visible_capture(&self) -> bool {
-        let preview_has = self.scenes.active_scene().map_or(false, scene_has_visible_capture);
+        let preview_has = self.scenes.active_scene().is_some_and(scene_has_visible_capture);
         let program_has = self.config.studio_mode_enabled
-            && self.program_scene.as_ref().map_or(false, scene_has_visible_capture);
+            && self.program_scene.as_ref().is_some_and(scene_has_visible_capture);
         preview_has || program_has
     }
 
@@ -2394,6 +2773,81 @@ impl StreamOxApp {
 
     pub fn refresh_visible_windows(&mut self) {
         self.visible_windows = list_visible_windows();
+        self.monitors = list_monitors();
+    }
+
+    pub fn monitor_label(&self, monitor_index: u32) -> String {
+        if let Some(m) = self.monitors.iter().find(|m| m.index == monitor_index) {
+            return m.display_label();
+        }
+        resolve_monitor(&self.monitors, monitor_index).display_label()
+    }
+
+    /// Synchronizes the active scene's selected `DisplayCapture` / `WindowCapture` monitor & window
+    /// into `self.config` AND updates the live preview target so BOTH canvas preview and FFmpeg
+    /// recording/streaming always capture the exact selected single monitor.
+    pub fn sync_active_scene_capture_to_config(&mut self) {
+        let mut changed = false;
+        if let Some(sc) = self.scenes.active_scene() {
+            let mut found_layer = false;
+            for w in &sc.widgets {
+                if !w.visible {
+                    continue;
+                }
+                match &w.kind {
+                    WidgetKind::DisplayCapture { monitor_index, .. } => {
+                        if self.config.capture_monitor != *monitor_index
+                            || !self.config.capture_window.is_empty()
+                        {
+                            self.config.capture_monitor = *monitor_index;
+                            self.config.capture_window.clear();
+                            changed = true;
+                        }
+                        found_layer = true;
+                        break;
+                    }
+                    WidgetKind::WindowCapture {
+                        title,
+                        window_class,
+                        exe_name,
+                        match_priority,
+                        ..
+                    } => {
+                        let resolved = resolve_matching_window(
+                            &self.visible_windows,
+                            title,
+                            window_class,
+                            exe_name,
+                            *match_priority,
+                        )
+                        .map(|w| w.title.clone())
+                        .unwrap_or_else(|| title.clone());
+                        if !resolved.trim().is_empty() && self.config.capture_window != resolved {
+                            self.config.capture_window = resolved;
+                            changed = true;
+                        }
+                        found_layer = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if !found_layer {
+                if let SceneSourceBinding::Display { monitor_index } = sc.source_binding {
+                    if self.config.capture_monitor != monitor_index
+                        || !self.config.capture_window.is_empty()
+                    {
+                        self.config.capture_monitor = monitor_index;
+                        self.config.capture_window.clear();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        self.sync_preview_target();
+        if changed {
+            self.save_config_quiet();
+        }
     }
 
     pub fn run_auto_optimize_wizard(&mut self) {
@@ -2604,14 +3058,63 @@ impl StreamOxApp {
             return;
         }
         if self.config.preflight_check_enabled {
+            self.preflight_edit_live = false;
             self.preflight_open = true;
         } else {
             self.start_stream_now();
         }
     }
 
+    /// Opens the Stream Info modal in live edit-only mode (updates Title & Category without interrupting FFmpeg).
+    pub fn open_edit_stream_info(&mut self) {
+        self.preflight_edit_live = true;
+        self.preflight_open = true;
+    }
+
+    /// Applies updated Stream Title & Category across config, any `Stream Title` text widget,
+    /// platform API (Twitch Helix if OAuth exists), and Discord Rich Presence.
+    pub fn apply_stream_title_and_category(&mut self) {
+        let title = self.config.stream_title.trim().to_string();
+        let category = self.config.stream_category.trim().to_string();
+        self.config.stream_title = title.clone();
+        self.config.stream_category = category.clone();
+
+        // Sync live into any TextLabel widget named "Stream Title" (or "Title") on the active scene
+        if !title.is_empty() {
+            let sync_scene = |scene: &mut streamox_overlay::OverlayScene| -> bool {
+                let mut changed = false;
+                for w in &mut scene.widgets {
+                    let lower = w.name.trim().to_lowercase();
+                    if lower == "stream title" || lower == "title" || lower.contains("stream title") {
+                        if let WidgetKind::TextLabel { ref mut text, .. } = w.kind {
+                            if *text != title {
+                                *text = title.clone();
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                changed
+            };
+            let mut scene_changed = false;
+            if let Some(sc) = self.scenes.active_scene_mut() {
+                scene_changed |= sync_scene(sc);
+            }
+            if let Some(ps) = self.program_scene.as_mut() {
+                scene_changed |= sync_scene(ps);
+            }
+            if scene_changed {
+                self.save_scenes_quiet();
+            }
+        }
+
+        self.update_stream_info();
+        self.sync_discord_presence(true);
+    }
+
     pub fn start_stream_now(&mut self) {
         self.preflight_open = false;
+        self.preflight_edit_live = false;
         // Auto-create a default primary display capture scene if starting from a blank canvas
         if self.scenes.is_empty() {
             let sid = self.scenes.add_scene("Scene 1");
@@ -2626,7 +3129,7 @@ impl StreamOxApp {
             self.save_scenes_quiet();
         }
         // Wake lazy capture & WASAPI audio (including active per-app Process Loopback strips) immediately
-        self.sync_preview_target();
+        self.sync_active_scene_capture_to_config();
         if self.config.preview_enabled && !self.config.performance_mode {
             self.preview.set_enabled(true);
         }
@@ -2647,6 +3150,20 @@ impl StreamOxApp {
                 title: self.config.stream_category.trim().to_string(),
             });
         }
+        self.discord_live_started_unix = Some(unix_now_secs());
+        match self.discord_streamer_mode.on_stream_start(
+            self.config.discord_rpc.auto_streamer_mode_hotkey,
+            &self.config.discord_rpc.streamer_mode_hotkey,
+        ) {
+            StreamerModeResult::Toggled => {
+                self.bus.log("Discord: triggered Streamer Mode ON hotkey.");
+            }
+            StreamerModeResult::DiscordNotRunning => {
+                self.bus.log("Discord: not running — Streamer Mode hotkey skipped.");
+            }
+            _ => {}
+        }
+        self.sync_discord_presence(true);
         let backend = self.backend.clone();
         let cfg = self.config.clone();
         let bus = self.bus.clone();
@@ -2664,6 +3181,15 @@ impl StreamOxApp {
         self.rt.spawn(async move {
             let _ = backend.stop().await;
         });
+        self.discord_live_started_unix = None;
+        if self
+            .discord_streamer_mode
+            .on_stream_stop(&self.config.discord_rpc.streamer_mode_hotkey)
+            == StreamerModeResult::Toggled
+        {
+            self.bus.log("Discord: triggered Streamer Mode OFF hotkey.");
+        }
+        self.sync_discord_presence(true);
         self.reclaim_idle_memory();
         if self.session_was_live && self.session_duration_secs >= 1 {
             self.build_and_open_recap();
@@ -3255,6 +3781,7 @@ impl StreamOxApp {
     }
 
     pub fn save_scenes(&mut self) {
+        self.sync_scene_count_achievement();
         match self.scenes.save(&self.config.scene_path) {
             Ok(()) => {
                 self.editor.dirty = false;
@@ -3265,6 +3792,7 @@ impl StreamOxApp {
     }
 
     pub fn save_scenes_quiet(&mut self) {
+        self.sync_scene_count_achievement();
         if let Err(e) = self.scenes.save(&self.config.scene_path) {
             self.bus.log(format!("ERROR: could not save scenes: {e}"));
         } else {
@@ -3605,6 +4133,9 @@ impl StreamOxApp {
             counter_pulse_age,
             preview_texture,
             webcam_texture: self.webcam_texture.as_ref().map(|t| t.id()),
+            phone_cam_texture: self.phone_cam_texture.as_ref().map(|t| t.id()),
+            phone_cam_connected: self.phone_cam.is_connected(),
+            show_chat_highlights: self.config.chat_highlights.show_highlights_on_overlay,
             irl_texture: self.irl_texture.as_ref().map(|t| t.id()),
             video_texture: self.video_texture.as_ref().map(|t| t.id()),
             guest_texture: self.guest_texture.as_ref().map(|t| t.id()),
@@ -3707,7 +4238,7 @@ impl StreamOxApp {
             || self.recorder.is_recording()
             || self.replay_buffer.is_running();
         let has_capture_source = self.active_scenes_have_visible_capture();
-        let has_replay_widget = self.scenes.active_scene().map_or(false, |sc| {
+        let has_replay_widget = self.scenes.active_scene().is_some_and(|sc| {
             sc.widgets
                 .iter()
                 .any(|w| w.visible && matches!(w.kind, WidgetKind::ReplayWidget { .. }))
@@ -3731,9 +4262,13 @@ impl StreamOxApp {
             self.preview.set_enabled(needs_preview);
         }
         if !needs_preview {
-            // Immediately free preview texture & replay ring RAM when idle / Performance Mode / minimized
+            // Immediately free preview texture, scratch & replay ring RAM when idle / Performance Mode / minimized
             if self.preview_texture.is_some() {
                 self.preview_texture = None;
+            }
+            if !self.preview_downscale_scratch.is_empty() || self.preview_downscale_scratch.capacity() > 0 {
+                self.preview_downscale_scratch.clear();
+                self.preview_downscale_scratch.shrink_to(0);
             }
             if !self.replay_ring.is_empty() || self.replay_ring.capacity() > 0 {
                 self.replay_ring.clear();
@@ -3763,13 +4298,14 @@ impl StreamOxApp {
                         self.replay_ring.pop_front();
                     }
                 }
-                // Cap any oversized frame to <= 1280x720 before uploading to egui
+                // Cap UI preview texture strictly to 960×540 (outgoing FFmpeg stays full native 1080p/4K!)
+                let (cap_w, cap_h) = (PREVIEW_WIDTH, PREVIEW_HEIGHT);
                 let (uw, uh, scaled) = downscale_rgba_if_needed(
                     frame.width,
                     frame.height,
                     &frame.rgba,
-                    MAX_PREVIEW_TEX_W,
-                    MAX_PREVIEW_TEX_H,
+                    cap_w,
+                    cap_h,
                     &mut self.preview_downscale_scratch,
                 );
                 let pixels = if scaled {
@@ -3792,8 +4328,43 @@ impl StreamOxApp {
         }
     }
 
+    /// Plays a non-blocking synthesized highlight chime (or custom .wav) on the monitoring/headphone output.
+    pub fn trigger_chat_highlight_ping(&self, kind: ChatHighlightKind) {
+        let rule = self.config.chat_highlights.rule(kind);
+        if !rule.enabled || !rule.ping_enabled {
+            return;
+        }
+        let vol = rule.ping_volume.clamp(0.0, 1.0);
+        self.audio_engine
+            .play_highlight_ping(kind, vol, &rule.custom_wav_path);
+    }
+
+    /// Fires a live pulsing preview message in Chat + plays the configured chime so the user can test Highlights & Pings.
+    pub fn test_chat_highlight(&mut self, kind: ChatHighlightKind) {
+        let (badge, msg) = match kind {
+            ChatHighlightKind::Donation => ("+$10.00", "Keep crushing the stream! Love the low-RAM Rust setup!"),
+            ChatHighlightKind::Kicks => ("500 KICKS", "Dropping 500 Kicks for the clutch win!"),
+            ChatHighlightKind::Subscription => ("GIFTED 5 SUBS", "Sub hype! Enjoy the custom badges!"),
+            ChatHighlightKind::BitsOrSuperChat => ("1000 BITS", "Super Chat / Cheer test highlight!"),
+            ChatHighlightKind::MentionOrQuestion => ("@MENTION", "Hey streamer, what mic & settings do you use?"),
+        };
+        let plat = if kind == ChatHighlightKind::Kicks {
+            ChatPlatform::Kick
+        } else {
+            ChatPlatform::Twitch
+        };
+        self.bus.publish(StreamEvent::ChatHighlightEvent {
+            kind,
+            platform: plat,
+            user: "StreamOxFan".into(),
+            amount_label: badge.into(),
+            text: msg.into(),
+            timestamp: chrono::Utc::now(),
+        });
+    }
+
     fn poll_webcam_and_irl_frames(&mut self, ctx: &egui::Context) {
-        // 1. WebcamWidget live preview + flip/zoom/brightness/contrast/Chroma Key pipeline
+        // 1. WebcamWidget live preview + flip H/V / zoom / brightness / contrast / Chroma Key / Auto-Deactivate
         let active_cam = self.scenes.active_scene().and_then(|s| {
             s.widgets.iter().find_map(|w| {
                 if !w.visible {
@@ -3801,7 +4372,9 @@ impl StreamOxApp {
                 }
                 if let WidgetKind::WebcamWidget {
                     device_name,
+                    resolution_preset,
                     flip_h,
+                    flip_v,
                     zoom,
                     brightness,
                     contrast,
@@ -3827,8 +4400,10 @@ impl StreamOxApp {
                     };
                     Some((
                         device_name.clone(),
+                        WebcamResolutionPreset::from_code(resolution_preset),
                         WebcamEffectParams {
                             flip_h: *flip_h,
+                            flip_v: *flip_v,
                             zoom: *zoom,
                             brightness: *brightness,
                             contrast: *contrast,
@@ -3849,10 +4424,10 @@ impl StreamOxApp {
             })
         });
 
-        if let Some((dev, params)) = active_cam {
+        if let Some((dev, preset, params)) = active_cam {
             if !dev.trim().is_empty() {
                 let _g = self.rt.enter();
-                self.webcam.ensure_device(&dev);
+                self.webcam.ensure_device_with_preset(&dev, preset);
                 if let Some(frame) = self.webcam.take_latest_frame() {
                     if frame.seq != self.last_webcam_seq {
                         self.last_webcam_seq = frame.seq;
@@ -3883,10 +4458,74 @@ impl StreamOxApp {
             } else {
                 self.webcam.stop();
                 self.webcam_texture = None;
+                self.webcam_scratch.clear();
+                self.webcam_scratch.shrink_to(0);
+                self.webcam_blur_scratch.clear();
+                self.webcam_blur_scratch.shrink_to(0);
             }
-        } else if !self.webcam.active_device().is_empty() {
+        } else if !self.webcam.active_device().is_empty() || self.webcam_scratch.capacity() > 0 {
+            // Zero idle overhead: immediately release camera handle & scratch buffers when no visible WebcamWidget exists
             self.webcam.stop();
             self.webcam_texture = None;
+            self.webcam_scratch.clear();
+            self.webcam_scratch.shrink_to(0);
+            self.webcam_blur_scratch.clear();
+            self.webcam_blur_scratch.shrink_to(0);
+        }
+
+        // 1b. Lazy PhoneCameraWidget receiver (ONLY opens TCP port 9847 while a Phone Camera source is visible!)
+        let active_phone = self.scenes.active_scene().and_then(|s| {
+            s.widgets.iter().find_map(|w| {
+                if !w.visible {
+                    return None;
+                }
+                if let WidgetKind::PhoneCameraWidget {
+                    port,
+                    rotation_deg,
+                    flip_h,
+                    ..
+                } = &w.kind
+                {
+                    Some((*port, *rotation_deg, *flip_h))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some((port, rot, flip_h)) = active_phone {
+            let _g = self.rt.enter();
+            self.phone_cam.ensure_started(port);
+            if let Some(pf) = self.phone_cam.take_latest_frame() {
+                if pf.seq != self.last_phone_cam_seq {
+                    self.last_phone_cam_seq = pf.seq;
+                    let (rw, rh) = transform_phone_rgba_into(
+                        pf.width,
+                        pf.height,
+                        &pf.rgba,
+                        rot,
+                        flip_h,
+                        &mut self.phone_cam_scratch,
+                    );
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [rw as usize, rh as usize],
+                        &self.phone_cam_scratch,
+                    );
+                    if let Some(tex) = &mut self.phone_cam_texture {
+                        tex.set(img, egui::TextureOptions::LINEAR);
+                    } else {
+                        self.phone_cam_texture = Some(ctx.load_texture(
+                            "live_phone_cam_preview",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+            }
+        } else if self.phone_cam.is_running() || self.phone_cam_scratch.capacity() > 0 {
+            self.phone_cam.stop();
+            self.phone_cam_texture = None;
+            self.phone_cam_scratch.clear();
+            self.phone_cam_scratch.shrink_to(0);
         }
 
         // 2. IRL Camera frame polling (either /ws/irl-cam browser frames or SRT listener frames)
@@ -4001,7 +4640,7 @@ impl StreamOxApp {
                 self.video_player.stop();
                 self.video_texture = None;
             }
-        } else if self.video_player.is_active() {
+        } else if self.video_player.is_active() || self.video_texture.is_some() {
             self.video_player.stop();
             self.video_texture = None;
         }
@@ -4034,6 +4673,7 @@ impl StreamOxApp {
             (egui::Key::F5, "F5"),
             (egui::Key::F6, "F6"),
         ];
+        let mut hotkey_fired = false;
         for (key, name) in keys {
             if ctx.input(|i| i.key_pressed(key)) {
                 if let Some(switched_to) = self.scenes.select_by_hotkey(name) {
@@ -4042,15 +4682,18 @@ impl StreamOxApp {
                     self.apply_active_scene_source();
                     self.save_scenes_quiet();
                     self.bus.system(format!("Scene '{switched_to}' activated via {name}"));
+                    hotkey_fired = true;
                 }
                 break;
             }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
             self.toggle_privacy_masks();
+            hotkey_fired = true;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
             self.save_clip("Manual", "Hotkey F8 clip".into());
+            hotkey_fired = true;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
             self.config.ghost_hud_locked = !self.config.ghost_hud_locked;
@@ -4062,19 +4705,35 @@ impl StreamOxApp {
                 "Ghost HUD Unlocked (Drag & Resize)"
             };
             self.bus.hud_notice(msg);
+            hotkey_fired = true;
         }
         // Shift+F9 (or F9 when Ghost HUD is off) -> Live On-Stream Instant Replay (v1.5)
         if ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::F9))
             || (!self.config.ghost_hud_enabled && ctx.input(|i| i.key_pressed(egui::Key::F9)))
         {
             self.trigger_instant_replay(None);
+            hotkey_fired = true;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F10)) {
             self.toggle_draw_mode();
+            hotkey_fired = true;
+        }
+        // Ctrl+D toggles Draw Mode when no source widget is selected (or when Draw Mode is active)
+        if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::D))
+            && (self.draw_editor.enabled || self.editor.selected_widget_id.is_none() || !self.editor.edit_mode)
+        {
+            self.toggle_draw_mode();
+            hotkey_fired = true;
         }
         // F12 -> Performance Sleep Mode toggle (v1.2)
         if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.toggle_perf_sleep();
+            hotkey_fired = true;
+        }
+        // Ctrl+Shift+Q -> Instant Quick Scene / Off-Air Note Composer
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Q)) {
+            self.quick_scene.open = !self.quick_scene.open;
+            hotkey_fired = true;
         }
         // Ctrl+Shift+Backspace -> Global 1-Click PANIC SHIELD (v1.2)
         if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Backspace)) {
@@ -4083,6 +4742,7 @@ impl StreamOxApp {
             } else {
                 self.trigger_global_panic();
             }
+            hotkey_fired = true;
         }
         // Studio Edit Mode shortcuts: Ctrl+D Duplicate, Ctrl+F Fit to Screen, Ctrl+Z Undo, Ctrl+Y Redo
         if !self.draw_editor.enabled && self.editor.edit_mode {
@@ -4136,7 +4796,10 @@ impl StreamOxApp {
         }
         if self.draw_editor.enabled {
             let undo = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z));
-            let clear = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::X));
+            let clear = ctx.input(|i| {
+                (i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::X))
+                    || (!i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(egui::Key::C))
+            });
             if undo {
                 self.undo_drawing();
             }
@@ -4155,6 +4818,10 @@ impl StreamOxApp {
                 "Chat reading resumed"
             };
             self.bus.hud_notice(msg);
+            hotkey_fired = true;
+        }
+        if hotkey_fired {
+            self.notify_hotkey_used();
         }
     }
 
@@ -4240,6 +4907,28 @@ impl StreamOxApp {
                             }
                         }
 
+                        let mention_names = self.streamer_mention_names();
+                        let is_mention_or_q =
+                            crate::chat_pacing::is_mention_for_streamer(&text, &mention_names)
+                                || text.contains('?');
+                        let msg_highlight_kind = if is_mention_or_q
+                            && self
+                                .config
+                                .chat_highlights
+                                .rule(ChatHighlightKind::MentionOrQuestion)
+                                .enabled
+                        {
+                            Some(ChatHighlightKind::MentionOrQuestion)
+                        } else {
+                            None
+                        };
+                        let msg_highlight_color = msg_highlight_kind.map(|k| {
+                            self.config.chat_highlights.rule(k).color_hex.clone()
+                        });
+                        if let Some(hk) = msg_highlight_kind {
+                            self.trigger_chat_highlight_ping(hk);
+                        }
+
                         let show_plat_tag = self.config.has_kick_channel() || self.config.has_youtube_chat();
                         self.overlay_chat.push(OverlayChatMessage {
                             user: user.clone(),
@@ -4252,6 +4941,8 @@ impl StreamOxApp {
                             },
                             text: text.clone(),
                             received_at: Some(Instant::now()),
+                            highlight_color: msg_highlight_color,
+                            highlight_badge: None,
                         });
 
                         // Track unified loyalty + watchtime activity + smart timer chat lines
@@ -4621,8 +5312,10 @@ impl StreamOxApp {
                             timestamp_hm: hm,
                             received_at: now,
                             deleted: false,
+                            highlight_kind: msg_highlight_kind,
+                            highlight_badge: None,
+                            sub_months: 0,
                         };
-                        let mention_names = self.streamer_mention_names();
                         self.chat_pacer.enqueue(
                             chat_item.clone(),
                             &self.config.chat_readability,
@@ -4647,6 +5340,8 @@ impl StreamOxApp {
                         }
                     }
                     StreamEvent::StreamStatus(s) => {
+                        let entering_live = matches!(s, StreamState::Live { .. })
+                            && !matches!(self.state, StreamState::Live { .. });
                         if matches!(s, StreamState::Live { .. }) {
                             self.session_was_live = true;
                         }
@@ -4655,6 +5350,9 @@ impl StreamOxApp {
                             self.logs_open = true;
                         }
                         self.state = s;
+                        if entering_live {
+                            self.notify_stream_started();
+                        }
                     }
                     StreamEvent::Stats(s) => {
                         if matches!(self.state, StreamState::Live { .. }) {
@@ -4694,9 +5392,48 @@ impl StreamOxApp {
                     StreamEvent::Log(l) => {
                         self.push_log(l);
                     }
-                    StreamEvent::TwitchConnection(c) => self.twitch_state = c,
-                    StreamEvent::KickConnection(c) => self.kick_state = c,
-                    StreamEvent::YouTubeConnection(c) => self.youtube_state = c,
+                    StreamEvent::TwitchConnection(c) => {
+                        let connected = matches!(c, TwitchConnectionState::Connected { .. });
+                        self.twitch_state = c;
+                        if connected {
+                            self.notify_chat_connected();
+                        }
+                    }
+                    StreamEvent::KickConnection(c) => {
+                        let connected = matches!(c, TwitchConnectionState::Connected { .. });
+                        self.kick_state = c;
+                        if connected {
+                            self.kick_resolve_failed = None;
+                            self.notify_chat_connected();
+                        }
+                    }
+                    StreamEvent::KickChatroomResolved { slug, chatroom_id } => {
+                        let id_str = chatroom_id.to_string();
+                        self.config.kick_chatroom_id = id_str.clone();
+                        if !slug.is_empty() {
+                            self.config
+                                .kick_chatroom_cache
+                                .insert(slug.clone(), chatroom_id);
+                        }
+                        if let Some(d) = self.draft.as_mut() {
+                            d.kick_chatroom_id = id_str;
+                            if !slug.is_empty() {
+                                d.kick_chatroom_cache.insert(slug, chatroom_id);
+                            }
+                        }
+                        self.kick_resolve_failed = None;
+                        self.save_config_quiet();
+                    }
+                    StreamEvent::KickResolveFailed { slug, reason } => {
+                        self.kick_resolve_failed = Some((slug, reason));
+                    }
+                    StreamEvent::YouTubeConnection(c) => {
+                        let connected = matches!(c, TwitchConnectionState::Connected { .. });
+                        self.youtube_state = c;
+                        if connected {
+                            self.notify_chat_connected();
+                        }
+                    }
                     StreamEvent::Alert { kind, user, detail, timestamp } => {
                         let style = self.alert_studio.style_for(kind).clone();
                         let headline = if matches!(kind, AlertKind::Marker | AlertKind::HypeClip) {
@@ -4716,6 +5453,53 @@ impl StreamOxApp {
                         }
                         if kind.is_alert() {
                             self.session_alerts_count += 1;
+                            // Emit a corresponding highlighted event card into unified Chat + optional ping chime
+                            let hl_kind = match kind {
+                                AlertKind::Donate => Some(ChatHighlightKind::Donation),
+                                AlertKind::Sub => Some(ChatHighlightKind::Subscription),
+                                _ => None,
+                            };
+                            if let Some(hk) = hl_kind {
+                                let badge_lbl = if detail.trim().is_empty() {
+                                    kind.label().to_uppercase()
+                                } else {
+                                    detail.trim().chars().take(22).collect()
+                                };
+                                let hm = chrono::Local::now().format("%H:%M").to_string();
+                                let now_ev = Instant::now();
+                                let rule = self.config.chat_highlights.rule(hk).clone();
+                                if rule.enabled {
+                                    self.trigger_chat_highlight_ping(hk);
+                                    let ev_item = ChatItem {
+                                        id: format!("alert-{}", now_ev.elapsed().as_nanos()),
+                                        user_id: user.clone(),
+                                        user: user.clone(),
+                                        color: Some(rule.color_hex.clone()),
+                                        badges: Vec::new(),
+                                        platform: ChatPlatform::Twitch,
+                                        text: detail.clone(),
+                                        timestamp_hm: hm,
+                                        received_at: now_ev,
+                                        deleted: false,
+                                        highlight_kind: Some(hk),
+                                        highlight_badge: Some(badge_lbl.clone()),
+                                        sub_months: 0,
+                                    };
+                                    let mnames = self.streamer_mention_names();
+                                    self.chat_pacer.enqueue(
+                                        ev_item.clone(),
+                                        &self.config.chat_readability,
+                                        &mnames,
+                                        now_ev,
+                                    );
+                                    push_chat_with_ring_cap(
+                                        &mut self.chat,
+                                        &mut self.overlay_chat,
+                                        ev_item,
+                                        MAX_CHAT,
+                                    );
+                                }
+                            }
                             if kind == AlertKind::Donate && self.config.tts_enabled && self.config.tts_read_donations {
                                 self.speak_tts(format!("{user} donated: {detail}"));
                             }
@@ -5240,6 +6024,55 @@ impl StreamOxApp {
                         });
                         self.bus.hud_notice(format!("Shoutout: @{username}!"));
                     }
+                    StreamEvent::KickSubscriberBadges { slug, tiers } => {
+                        let n = tiers.len();
+                        self.kick_sub_badges = tiers;
+                        self.push_log(format!("Kick: loaded {n} custom subscriber badge tier(s) for #{slug}"));
+                    }
+                    StreamEvent::ChatHighlightEvent {
+                        kind,
+                        platform,
+                        user,
+                        amount_label,
+                        text,
+                        timestamp,
+                    } => {
+                        let now_ev = Instant::now();
+                        let rule = self.config.chat_highlights.rule(kind).clone();
+                        self.trigger_chat_highlight_ping(kind);
+                        let hm = timestamp
+                            .with_timezone(&chrono::Local)
+                            .format("%H:%M")
+                            .to_string();
+                        let item = ChatItem {
+                            id: format!("alert-hl-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)),
+                            user_id: user.clone(),
+                            user,
+                            color: Some(rule.color_hex.clone()),
+                            badges: Vec::new(),
+                            platform,
+                            text,
+                            timestamp_hm: hm,
+                            received_at: now_ev,
+                            deleted: false,
+                            highlight_kind: Some(kind),
+                            highlight_badge: Some(amount_label),
+                            sub_months: 0,
+                        };
+                        let mnames = self.streamer_mention_names();
+                        self.chat_pacer.enqueue(
+                            item.clone(),
+                            &self.config.chat_readability,
+                            &mnames,
+                            now_ev,
+                        );
+                        push_chat_with_ring_cap(
+                            &mut self.chat,
+                            &mut self.overlay_chat,
+                            item,
+                            MAX_CHAT,
+                        );
+                    }
                     StreamEvent::CategoryChanged { .. } | StreamEvent::PollStarted { .. } | StreamEvent::PollEnded { .. } => {}
                     StreamEvent::SendChat(_) => {}
                 },
@@ -5278,7 +6111,21 @@ impl eframe::App for StreamOxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.poll_mcp_requests(ctx);
-        self.sys_stats.sample_if_due();
+        if self.sys_stats.sample_if_due() {
+            self.notify_ram_sample(self.sys_stats.ram_mb);
+            let is_live_or_rec =
+                matches!(self.state, StreamState::Live { .. }) || self.recorder.is_recording();
+            if crate::sys_stats::SystemStatsMonitor::should_trigger_watchdog_trim(
+                self.sys_stats.ram_mb,
+                is_live_or_rec,
+                self.config.ultra_low_ram_mode,
+            ) {
+                self.trim_live_caches_watchdog();
+            }
+        }
+        if self.screenshot_dir.is_none() {
+            self.sync_discord_presence(false);
+        }
         // Zero-cost hidden docks: only poll emote texture uploads when chat or an overlay ChatBox is visible
         let chat_ui_visible = self.config.workspace_mode == WorkspaceMode::ChatOnly
             || self.config.chat_popout_open
@@ -5287,11 +6134,12 @@ impl eframe::App for StreamOxApp {
                     self.config.layout.chat_position,
                     ChatDockPosition::Hidden | ChatDockPosition::Floating
                 ))
-            || self.scenes.active_scene().map_or(false, |sc| {
+            || self.scenes.active_scene().is_some_and(|sc| {
                 sc.widgets.iter().any(|w| w.visible && matches!(w.kind, WidgetKind::ChatBox { .. }))
             });
         if chat_ui_visible {
             self.emotes.poll(ctx, &self.bus);
+            self.badge_cache.poll(ctx);
         }
         self.map_tiles.poll(ctx);
         if self.cat_helix_loading && !self.cat_helix_results.lock().unwrap().is_empty() {
@@ -5363,15 +6211,18 @@ impl eframe::App for StreamOxApp {
             }
             if self.preview_texture.is_some()
                 || self.webcam_texture.is_some()
+                || self.phone_cam_texture.is_some()
                 || self.video_texture.is_some()
                 || self.irl_texture.is_some()
                 || self.guest_texture.is_some()
             {
                 self.preview_texture = None;
                 self.webcam_texture = None;
+                self.phone_cam_texture = None;
                 self.video_texture = None;
                 self.irl_texture = None;
                 self.guest_texture = None;
+                self.badge_cache.clear_textures();
                 self.reclaim_idle_memory();
             }
             crate::ui::ghost_hud::show(self, ctx);
@@ -5544,8 +6395,12 @@ impl eframe::App for StreamOxApp {
         self.chat_pacer
             .tick(now, &self.config.chat_readability, &mention_names);
         // Tick Loyalty watchtime (+1 min every 60s for active chatters while LIVE)
+        // + Marathon achievement counter (+1 min when LIVE or Recording)
         if self.last_watchtime_tick.elapsed() >= Duration::from_secs(60) {
             self.last_watchtime_tick = now;
+            if matches!(self.state, StreamState::Live { .. }) || self.recorder.is_recording() {
+                self.notify_active_minute();
+            }
             if matches!(self.state, StreamState::Live { .. }) && !self.active_chatters_minute.is_empty() {
                 let bonus = if self.bot_config.points_enabled { 5 } else { 0 };
                 let chatters: Vec<String> = self.active_chatters_minute.drain().collect();
@@ -5644,8 +6499,12 @@ impl eframe::App for StreamOxApp {
         crate::ui::filters_modal::show(self, ctx);
         crate::ui::obs_modals::show_properties_modal(self, ctx);
         crate::ui::obs_modals::show_vcam_modal(self, ctx);
+        crate::ui::quick_scene::show(self, ctx);
         crate::ui::ai_director::show(self, ctx);
         crate::ui::diagnostics::show(self, ctx);
+        crate::ui::audio_mixer::show_advanced_audio_modal(self, ctx);
+        crate::ui::achievements::show_modal(self, ctx);
+        let ach_toast_anim = crate::ui::achievements::show_toast(self, ctx);
         crate::updater::show_banner_and_modal(self, ctx);
         crate::ui::marketplace::show_modals(self, ctx);
         crate::ui::canvas::show_soxpack_import_modal(self, ctx);
@@ -5694,7 +6553,7 @@ impl eframe::App for StreamOxApp {
             || self
                 .scenes
                 .active_scene()
-                .map_or(false, |s| s.draw_layer.has_fading_strokes());
+                .is_some_and(|s| s.draw_layer.has_fading_strokes());
         let stage_visible = !self.config.performance_mode
             && (matches!(
                 self.config.workspace_mode,
@@ -5705,7 +6564,19 @@ impl eframe::App for StreamOxApp {
             && (!self.scenes.is_empty()
                 || self.config.workspace_mode == WorkspaceMode::Marketplace
                 || self.active_alert.is_some());
-        let fast_anim = !self.config.performance_mode
+        let has_pulsing_highlight = self.chat_pacer.visible.iter().rev().take(20).any(|e| {
+            e.item.highlight_kind.is_some_and(|k| {
+                let rule = self.config.chat_highlights.rule(k);
+                rule.enabled
+                    && rule
+                        .pulse_intensity(e.item.received_at.elapsed().as_secs_f32())
+                        .is_some()
+            })
+        });
+        let fast_anim = ach_toast_anim
+            || has_pulsing_highlight
+            || self.phone_cam.is_connected()
+            || (!self.config.performance_mode
             && (matches!(self.state, StreamState::Live { .. })
                 || self.recorder.is_recording()
                 || self.active_alert.is_some()
@@ -5716,13 +6587,11 @@ impl eframe::App for StreamOxApp {
                 || self.draw_editor.enabled
                 || (self.config.preview_enabled
                     && self.active_scenes_have_visible_capture()
-                    && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor)));
+                    && matches!(self.config.workspace_mode, WorkspaceMode::Studio | WorkspaceMode::Monitor))));
         let wait_ms = if self.config.performance_mode {
             // Performance Mode: keep UI repaints ultra-low (~2 Hz) so gaming CPU/GPU stays untouched
             500
-        } else if smooth_anim {
-            preview_frame_ms.max(33)
-        } else if fast_anim {
+        } else if smooth_anim || fast_anim {
             preview_frame_ms.max(33)
         } else {
             // True Idle: throttle background UI repaints to 500 ms (pointer/key events still wake instantly!)
@@ -5738,6 +6607,12 @@ impl eframe::App for StreamOxApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.preview.set_enabled(false);
         self.webcam.stop();
+        self.phone_cam.stop();
+        self.donation_integrations.stop_all();
+        self.discord_rpc.stop();
+        let _ = self
+            .discord_streamer_mode
+            .on_stream_stop(&self.config.discord_rpc.streamer_mode_hotkey);
         self.video_player.stop();
         self.cloudflare_tunnel.stop();
         self.irl_ingest.stop();
@@ -5791,6 +6666,10 @@ pub fn sync_scene_audio_channels_into_config(
     let mut desired: Vec<streamox_core::AudioChannelConfig> = Vec::new();
     if let Some(sc) = scene {
         for w in &sc.widgets {
+            // Hidden audio sources never spawn background WASAPI Process Loopback threads or allocate ring buffers.
+            if !w.visible {
+                continue;
+            }
             match &w.kind {
                 WidgetKind::AppAudioSource {
                     app_name,
@@ -5819,6 +6698,9 @@ pub fn sync_scene_audio_channels_into_config(
                     } else {
                         "Application Audio".to_string()
                     };
+                    let existing = channels
+                        .iter()
+                        .find(|c| c.source_widget_id.as_deref() == Some(w.id.as_str()));
                     desired.push(streamox_core::AudioChannelConfig {
                         id: format!("app-src-{}", w.id),
                         label,
@@ -5826,6 +6708,7 @@ pub fn sync_scene_audio_channels_into_config(
                         gain_pct: *gain_pct,
                         muted: *muted,
                         vod_track: *vod_track,
+                        monitor_mode: existing.map(|e| e.monitor_mode).unwrap_or_default(),
                         window_title: window_title.clone(),
                         window_class: window_class.clone(),
                         match_priority: *match_priority,
@@ -5887,6 +6770,7 @@ pub fn sync_scene_audio_channels_into_config(
                         gain_pct: existing.map(|e| e.gain_pct).unwrap_or(100.0),
                         muted: existing.map(|e| e.muted).unwrap_or(false),
                         vod_track: existing.map(|e| e.vod_track).unwrap_or(true),
+                        monitor_mode: existing.map(|e| e.monitor_mode).unwrap_or_default(),
                         window_title: window_title.clone(),
                         window_class: window_class.clone(),
                         match_priority: *match_priority,
@@ -5967,6 +6851,12 @@ pub fn push_chat_with_ring_cap(
         badges: item.badges.iter().map(|b| b.short_label().to_string()).collect(),
         platform: Some(item.platform.short_label().to_string()),
         received_at: Some(item.received_at),
+        highlight_color: if item.highlight_kind.is_some() {
+            item.color.clone()
+        } else {
+            None
+        },
+        highlight_badge: item.highlight_badge.clone(),
     });
     if overlay_chat.len() > max_cap {
         let drop_ov = overlay_chat.len() - max_cap;
@@ -6198,13 +7088,19 @@ mod tests {
                 timestamp_hm: "12:00".into(),
                 received_at: now,
                 deleted: false,
+                highlight_kind: None,
+                highlight_badge: None,
+                sub_months: 0,
             };
             push_chat_with_ring_cap(&mut chat, &mut overlay, item, MAX_CHAT);
         }
-        assert_eq!(MAX_CHAT, 200);
-        assert_eq!(chat.len(), 200);
-        assert_eq!(overlay.len(), 200);
-        assert_eq!(chat.first().unwrap().id, "m-50");
+        assert_eq!(MAX_CHAT, 150);
+        assert_eq!(crate::chat_pacing::MAX_VISIBLE_CHAT, 150);
+        assert_eq!(crate::emotes::MAX_CACHED_TEXTURES, 48);
+        assert_eq!(crate::ui::chat_badges::MAX_BADGE_TEXTURES, 24);
+        assert_eq!(chat.len(), 150);
+        assert_eq!(overlay.len(), 150);
+        assert_eq!(chat.first().unwrap().id, "m-100");
         assert_eq!(chat.last().unwrap().id, "m-249");
         assert_eq!(overlay.last().unwrap().user, "viewer249");
         assert_eq!(overlay.last().unwrap().platform.as_deref(), Some("K"));

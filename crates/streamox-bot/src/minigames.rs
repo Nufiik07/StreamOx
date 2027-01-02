@@ -426,7 +426,7 @@ impl MiniGameManager {
                                     .iter()
                                     .map(|(u, d)| (u.clone(), *d))
                                     .collect();
-                                attackers.sort_by(|a, b| b.1.cmp(&a.1));
+                                attackers.sort_by_key(|a| std::cmp::Reverse(a.1));
                                 for (idx, (u, _)) in attackers.iter().take(10).enumerate() {
                                     let pts = if idx == 0 { 200 } else { 80 };
                                     out.point_rewards.push((u.clone(), pts));

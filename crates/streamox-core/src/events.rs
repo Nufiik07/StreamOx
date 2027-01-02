@@ -76,14 +76,19 @@ impl ChatPlatform {
     }
 }
 
-/// Chat user badges parsed from Twitch IRCv3 tags or Kick sender identity.
+/// Chat user badges parsed from Twitch IRCv3 tags, Kick sender identity, or YouTube authorDetails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatBadge {
     Broadcaster,
     Moderator,
     Vip,
+    Verified,
     Subscriber,
+    SubGifter,
+    OgFounder,
+    FirstTime,
+    Staff,
 }
 
 impl ChatBadge {
@@ -92,7 +97,96 @@ impl ChatBadge {
             ChatBadge::Broadcaster => "HOST",
             ChatBadge::Moderator => "MOD",
             ChatBadge::Vip => "VIP",
+            ChatBadge::Verified => "VER",
             ChatBadge::Subscriber => "SUB",
+            ChatBadge::SubGifter => "GIFT",
+            ChatBadge::OgFounder => "OG",
+            ChatBadge::FirstTime => "1ST",
+            ChatBadge::Staff => "STAFF",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ChatBadge::Broadcaster => "Broadcaster",
+            ChatBadge::Moderator => "Moderator",
+            ChatBadge::Vip => "VIP",
+            ChatBadge::Verified => "Verified",
+            ChatBadge::Subscriber => "Subscriber",
+            ChatBadge::SubGifter => "Sub Gifter",
+            ChatBadge::OgFounder => "OG / Founder",
+            ChatBadge::FirstTime => "First-Time Chatter",
+            ChatBadge::Staff => "Platform Staff",
+        }
+    }
+}
+
+/// Custom Kick channel subscriber badge tier fetched from Kick channel metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KickSubBadgeTier {
+    pub months: u32,
+    pub image_url: String,
+}
+
+/// Resolves the highest matching Kick custom subscriber badge tier where `tier.months <= sub_months`.
+/// Returns `None` if `tiers` is empty or `sub_months` does not qualify for any tier.
+pub fn match_kick_sub_badge(
+    tiers: &[KickSubBadgeTier],
+    sub_months: u32,
+) -> Option<&KickSubBadgeTier> {
+    tiers
+        .iter()
+        .filter(|t| !t.image_url.trim().is_empty() && t.months <= sub_months)
+        .max_by_key(|t| t.months)
+}
+
+/// Distinct chat highlight & ping alert event categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatHighlightKind {
+    Donation,
+    Kicks,
+    Subscription,
+    BitsOrSuperChat,
+    MentionOrQuestion,
+}
+
+impl ChatHighlightKind {
+    pub const ALL: [Self; 5] = [
+        Self::Donation,
+        Self::Kicks,
+        Self::Subscription,
+        Self::BitsOrSuperChat,
+        Self::MentionOrQuestion,
+    ];
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Donation => "hl_donation",
+            Self::Kicks => "hl_kicks",
+            Self::Subscription => "hl_subscription",
+            Self::BitsOrSuperChat => "hl_bits_superchat",
+            Self::MentionOrQuestion => "hl_mention",
+        }
+    }
+
+    pub fn default_color_hex(self) -> &'static str {
+        match self {
+            Self::Donation => "#FFB800",
+            Self::Kicks => "#53FC18",
+            Self::Subscription => "#9146FF",
+            Self::BitsOrSuperChat => "#A855F7",
+            Self::MentionOrQuestion => "#38BDF8",
+        }
+    }
+
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Donation => "Donation",
+            Self::Kicks => "Kicks",
+            Self::Subscription => "Sub / Gift Sub",
+            Self::BitsOrSuperChat => "Bits / SuperChat",
+            Self::MentionOrQuestion => "@Mention",
         }
     }
 }
@@ -312,6 +406,26 @@ pub enum StreamEvent {
     Stats(StreamStats),
     TwitchConnection(TwitchConnectionState),
     KickConnection(TwitchConnectionState),
+    KickChatroomResolved {
+        slug: String,
+        chatroom_id: u64,
+    },
+    KickResolveFailed {
+        slug: String,
+        reason: String,
+    },
+    KickSubscriberBadges {
+        slug: String,
+        tiers: Vec<KickSubBadgeTier>,
+    },
+    ChatHighlightEvent {
+        platform: ChatPlatform,
+        kind: ChatHighlightKind,
+        user: String,
+        amount_label: String,
+        text: String,
+        timestamp: DateTime<Utc>,
+    },
     YouTubeConnection(TwitchConnectionState),
     Alert {
         kind: AlertKind,

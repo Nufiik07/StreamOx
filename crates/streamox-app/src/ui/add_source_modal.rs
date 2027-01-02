@@ -19,6 +19,7 @@ pub enum AddSourceCategory {
     WindowCapture,
     GameCapture,
     Webcam,
+    PhoneCamera,
     IrlCamera,
     GuestCamera,
     // Audio
@@ -62,6 +63,7 @@ impl AddSourceCategory {
             Self::WindowCapture => "src_window",
             Self::GameCapture => "src_game",
             Self::Webcam => "src_webcam",
+            Self::PhoneCamera => "src_phone_cam",
             Self::IrlCamera => "src_irl_cam",
             Self::GuestCamera => "src_guest_cam",
             Self::AppAudio => "src_app_audio",
@@ -98,7 +100,8 @@ impl AddSourceCategory {
             Self::DisplayCapture => "Capture any connected monitor as a draggable, croppable scene layer.",
             Self::WindowCapture => "Capture a specific running desktop application window.",
             Self::GameCapture => "Low-overhead fullscreen/game layer with auto-detect foreground mode.",
-            Self::Webcam => "DirectShow camera with 1-click Circle/Hexagon masks & Chroma Key.",
+            Self::Webcam => "Universal webcam (Logitech, Elgato, Razer, virtual) with Circle/Hexagon masks & Chroma Key.",
+            Self::PhoneCamera => "Use your iPhone or Android camera over Wi-Fi via StreamOx Mobile app (QR scan, port 9847).",
             Self::IrlCamera => "Home-PC SRT / phone IRL camera feed with signal badge.",
             Self::GuestCamera => "Zero-install browser guest camera stream via /guest invite link.",
             Self::AppAudio => "Per-app WASAPI audio capture (Spotify, Discord, Game) with VOD Shield.",
@@ -134,6 +137,7 @@ impl AddSourceCategory {
             Self::DisplayCapture | Self::GameCapture => Icon::Monitor,
             Self::WindowCapture => Icon::Studio,
             Self::Webcam | Self::GuestCamera => Icon::EyeOpen,
+            Self::PhoneCamera => Icon::MobileRemote,
             Self::IrlCamera => Icon::IrlSignal,
             Self::AppAudio | Self::AudioInput | Self::AudioOutput => Icon::Dashboard,
             Self::NestedScene => Icon::GhostHud,
@@ -164,6 +168,7 @@ impl AddSourceCategory {
                     Self::WindowCapture,
                     Self::GameCapture,
                     Self::Webcam,
+                    Self::PhoneCamera,
                     Self::IrlCamera,
                     Self::GuestCamera,
                 ],
@@ -213,6 +218,7 @@ impl AddSourceCategory {
                 | (Self::WindowCapture, "WINDOW")
                 | (Self::GameCapture, "GAME CAPTURE")
                 | (Self::Webcam, "WEBCAM")
+                | (Self::PhoneCamera, "PHONE CAM")
                 | (Self::IrlCamera, "IRL CAMERA")
                 | (Self::GuestCamera, "GUEST CAM")
                 | (Self::AppAudio, "APP AUDIO")
@@ -306,8 +312,11 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
             let dev = app.video_devices.lock().unwrap().first().cloned().unwrap_or_default();
             WidgetKind::WebcamWidget {
                 device_name: dev,
+                resolution_preset: "auto".into(),
                 shape: WebcamShape::RoundedCard,
+                corner_radius: 12.0,
                 flip_h: true,
+                flip_v: false,
                 zoom: 1.0,
                 brightness: 0.0,
                 contrast: 1.0,
@@ -320,8 +329,16 @@ fn build_widget_kind(app: &StreamOxApp, cat: AddSourceCategory) -> WidgetKind {
                 edge_blur_enabled: false,
                 edge_blur_radius: 0.55,
                 audio_reactive_border: false,
+                deactivate_when_hidden: true,
             }
         }
+        AddSourceCategory::PhoneCamera => WidgetKind::PhoneCameraWidget {
+            port: streamox_engine::DEFAULT_PHONE_CAM_PORT,
+            rotation_deg: 0,
+            flip_h: false,
+            corner_radius: 10.0,
+            deactivate_when_hidden: true,
+        },
         AddSourceCategory::IrlCamera => WidgetKind::IrlCameraWidget { show_signal_badge: true },
         AddSourceCategory::GuestCamera => WidgetKind::GuestCamWidget {
             guest_label: "Guest".into(),
@@ -827,13 +844,30 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                         match sel {
                                             AddSourceCategory::DisplayCapture => {
                                                 ui.add_space(8.0);
+                                                let mons = app.monitors.clone();
+                                                let cur_lbl = app.monitor_label(app.add_source_modal.display_index);
                                                 ui.horizontal(|ui| {
                                                     ui.label(RichText::new("Monitor").size(12.0).color(p.text_muted));
-                                                    for idx in 0..3u32 {
-                                                        if ghost_toggle(ui, &format!("Display {}", idx + 1), app.add_source_modal.display_index == idx).clicked() {
-                                                            app.add_source_modal.display_index = idx;
-                                                            app.add_source_modal.name_buf = format!("Display {}", idx + 1);
-                                                        }
+                                                    egui::ComboBox::from_id_salt("add_src_mon")
+                                                        .selected_text(cur_lbl)
+                                                        .width(290.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for m in &mons {
+                                                                if ui
+                                                                    .selectable_value(
+                                                                        &mut app.add_source_modal.display_index,
+                                                                        m.index,
+                                                                        m.display_label(),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    app.add_source_modal.name_buf =
+                                                                        format!("Monitor {}", m.index + 1);
+                                                                }
+                                                            }
+                                                        });
+                                                    if icons::icon_button(ui, Icon::Refresh, 24.0, false, "Refresh monitors").clicked() {
+                                                        app.refresh_visible_windows();
                                                     }
                                                 });
                                             }
@@ -861,6 +895,32 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                                                     if icons::icon_button(ui, Icon::Refresh, 24.0, false, "Refresh windows").clicked() {
                                                         app.refresh_visible_windows();
                                                     }
+                                                });
+                                            }
+                                            AddSourceCategory::PhoneCamera => {
+                                                ui.add_space(8.0);
+                                                let lan_ip = streamox_engine::detect_lan_ip();
+                                                let port = streamox_engine::DEFAULT_PHONE_CAM_PORT;
+                                                let payload = streamox_engine::format_phone_cam_qr_payload(&lan_ip, port);
+                                                ui.horizontal(|ui| {
+                                                    crate::ui::remote_modal::paint_qr(ui, &payload, 108.0);
+                                                    ui.add_space(8.0);
+                                                    ui.vertical(|ui| {
+                                                        ui.label(bold(tr(lang, "phone_cam_scan_hint"), 11.5, p.text_primary));
+                                                        ui.add_space(4.0);
+                                                        ui.label(
+                                                            RichText::new(format!("{lan_ip}:{port}"))
+                                                                .monospace()
+                                                                .size(12.0)
+                                                                .color(p.accent_hover),
+                                                        );
+                                                        ui.add_space(3.0);
+                                                        ui.label(
+                                                            RichText::new("Zero idle RAM — port only opens when Phone Camera is visible on a scene.")
+                                                                .size(10.5)
+                                                                .color(p.text_dim),
+                                                        );
+                                                    });
                                                 });
                                             }
                                             AddSourceCategory::NestedScene => {
@@ -967,9 +1027,17 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
         }
         // Sync audio sources & capture settings straight into Audio Mixer and live preview when added!
         match kind {
-            WidgetKind::AppAudioSource { .. } | WidgetKind::GameCapture { .. } => {
+            WidgetKind::AppAudioSource { .. } => {
                 app.sync_scene_audio_channels();
                 app.sync_preview_target();
+                app.notify_per_app_audio();
+            }
+            WidgetKind::GameCapture { capture_audio, .. } => {
+                app.sync_scene_audio_channels();
+                app.sync_preview_target();
+                if capture_audio {
+                    app.notify_per_app_audio();
+                }
             }
             WidgetKind::DisplayCapture { monitor_index, .. } => {
                 app.config.capture_monitor = monitor_index;

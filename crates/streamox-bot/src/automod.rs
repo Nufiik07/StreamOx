@@ -334,6 +334,7 @@ impl AutoModEngine {
     }
 
     /// Evaluates an incoming chat message in real time (0 ms latency, independent of visual slow-read).
+    #[allow(clippy::too_many_arguments)]
     pub fn check_message(
         &mut self,
         cfg: &AutoModConfig,
@@ -771,8 +772,10 @@ mod tests {
 
     #[test]
     fn hate_raid_burst_auto_activates_shield() {
-        let mut cfg = AutoModConfig::default();
-        cfg.hate_raid_burst_users = 4;
+        let cfg = AutoModConfig {
+            hate_raid_burst_users: 4,
+            ..Default::default()
+        };
         let mut eng = AutoModEngine::default();
         let t0 = Instant::now();
 

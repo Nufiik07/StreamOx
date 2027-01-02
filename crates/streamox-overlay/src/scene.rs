@@ -145,7 +145,7 @@ impl DrawStroke {
         if elapsed >= fade_secs {
             return 0.0;
         }
-        let fade_window = (fade_secs * 0.32).min(1.5).max(0.25);
+        let fade_window = (fade_secs * 0.32).clamp(0.25, 1.5);
         let fade_start = (fade_secs - fade_window).max(0.0);
         if elapsed <= fade_start {
             1.0
@@ -881,6 +881,18 @@ fn default_true_flag() -> bool {
     true
 }
 
+fn default_webcam_res_preset() -> String {
+    "auto".to_string()
+}
+
+fn default_webcam_corner_radius() -> f32 {
+    16.0
+}
+
+fn default_phone_cam_port() -> u16 {
+    9847
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WidgetKind {
@@ -1002,6 +1014,27 @@ pub enum WidgetKind {
         edge_blur_radius: f32,
         #[serde(default)]
         audio_reactive_border: bool,
+        #[serde(default)]
+        flip_v: bool,
+        #[serde(default = "default_webcam_res_preset")]
+        resolution_preset: String,
+        #[serde(default = "default_webcam_corner_radius")]
+        corner_radius: f32,
+        #[serde(default = "default_true_flag")]
+        deactivate_when_hidden: bool,
+    },
+    /// Wireless/USB Phone Camera source receiving low-latency MJPEG frames from StreamOx Mobile.
+    PhoneCameraWidget {
+        #[serde(default = "default_phone_cam_port")]
+        port: u16,
+        #[serde(default)]
+        rotation_deg: u16,
+        #[serde(default)]
+        flip_h: bool,
+        #[serde(default = "default_webcam_corner_radius")]
+        corner_radius: f32,
+        #[serde(default = "default_true_flag")]
+        deactivate_when_hidden: bool,
     },
     PollWidget {
         title: String,
@@ -1232,6 +1265,7 @@ impl WidgetKind {
             WidgetKind::CounterWidget { .. } => "COUNTER",
             WidgetKind::CountdownWidget { .. } => "TIMER",
             WidgetKind::WebcamWidget { .. } => "WEBCAM",
+            WidgetKind::PhoneCameraWidget { .. } => "PHONE CAM",
             WidgetKind::PollWidget { .. } => "LIVE POLL",
             WidgetKind::IrlCameraWidget { .. } => "IRL CAMERA",
             WidgetKind::IrlTelemetryWidget { .. } => "IRL TELEMETRY",
@@ -2278,6 +2312,10 @@ impl OverlayScene {
                         edge_blur_enabled: false,
                         edge_blur_radius: 0.55,
                         audio_reactive_border: false,
+                        flip_v: false,
+                        resolution_preset: "auto".into(),
+                        corner_radius: 16.0,
+                        deactivate_when_hidden: true,
                     },
                 },
                 OverlayWidget {
@@ -2364,6 +2402,7 @@ impl OverlayScene {
                 };
                 ("webcam", "Webcam", ww, wh, 1.0)
             }
+            WidgetKind::PhoneCameraWidget { .. } => ("phonecam", "Phone Camera", 420.0, 240.0, 1.0),
             WidgetKind::PollWidget { .. } => ("poll", "Live Poll", 460.0, 240.0, 0.92),
             WidgetKind::IrlCameraWidget { .. } => ("irlcam", "IRL Mobile Camera", 1920.0, 1080.0, 1.0),
             WidgetKind::IrlTelemetryWidget { .. } => ("irlstat", "IRL Telemetry", 420.0, 74.0, 0.90),

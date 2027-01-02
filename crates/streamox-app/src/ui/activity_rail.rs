@@ -35,9 +35,7 @@ fn rail_workspace_btn(
         painter.rect_filled(rect, p.ctrl_radius, p.bg_hover);
     }
 
-    let fg = if active {
-        p.text_primary
-    } else if hovered {
+    let fg = if active || hovered {
         p.text_primary
     } else {
         p.text_muted
@@ -134,11 +132,30 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                     Icon::SettingsGear,
                     settings_open,
                     None,
-                    "Settings",
+                    crate::i18n::t(lang, crate::i18n::TextKey::Settings),
                 )
                 .clicked()
                 {
                     app.open_settings();
+                }
+
+                // 4b. Achievements trophy button
+                let ach_tip = format!(
+                    "{} ({}/{})",
+                    crate::i18n::tr(lang, "achievements_title"),
+                    app.achievements.unlocked_count(),
+                    streamox_core::AchievementsState::TOTAL_COUNT,
+                );
+                if rail_utility_btn(
+                    ui,
+                    Icon::Trophy,
+                    app.achievements_ui.open,
+                    None,
+                    &ach_tip,
+                )
+                .clicked()
+                {
+                    app.achievements_ui.open = !app.achievements_ui.open;
                 }
 
                 // 4. Theme switcher popover

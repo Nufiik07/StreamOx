@@ -7,9 +7,10 @@ use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::*;
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText,
-    Sense, Stroke, StrokeKind, TextWrapMode,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Order, Rect,
+    RichText, Sense, Stroke, StrokeKind, TextWrapMode,
 };
+use streamox_core::AudioMonitorMode;
 use streamox_engine::{discover_audio_app_channels, supports_process_loopback, vod_excluded_count};
 
 pub(crate) fn gain_pct_to_db(pct: f32) -> f32 {
@@ -22,7 +23,7 @@ pub(crate) fn gain_pct_to_db(pct: f32) -> f32 {
 
 /// Returns the localized display label for the 2 built-in OS global channels (`Mic/Aux`, `Desktop Audio`),
 /// preserving custom user labels on per-app channels verbatim.
-fn channel_display_label<'a>(ch: &'a streamox_core::AudioChannelConfig, lang: streamox_core::AppLanguage) -> &'a str {
+fn channel_display_label(ch: &streamox_core::AudioChannelConfig, lang: streamox_core::AppLanguage) -> &str {
     if ch.id == "mic" && (ch.label == "Mic/Aux" || ch.label == "Microphone") {
         tr(lang, "mic_aux")
     } else if ch.id == "desktop" && (ch.label == "Desktop Audio" || ch.label == "Game Audio") {
@@ -283,6 +284,8 @@ pub(crate) fn show_obs32_vertical_mixer(
     let mut dirty = false;
     let mut dsp_dirty = false;
     let mut scan_apps = false;
+    let mut open_advanced = false;
+    let feedback_guarded = app.audio_engine.meters_snapshot().diagnostic.desktop_feedback_guarded;
     let footer_h = 22.0;
     let body_h = (bh - footer_h).max(100.0);
 
@@ -412,9 +415,9 @@ pub(crate) fn show_obs32_vertical_mixer(
                                     );
                                 });
 
-                                // 4. Bottom icon row: Mute speaker/mic (red × when muted) + compact Gear/options
+                                // 4. Bottom icon row: Mute + 1-click Headphones Monitor toggle + compact Gear/options
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.spacing_mut().item_spacing.x = 4.0;
                                     let ch_icon = match (is_mic, ch.muted) {
                                         (true, true) => Icon::MicMuted,
                                         (true, false) => Icon::Mic,
@@ -438,6 +441,41 @@ pub(crate) fn show_obs32_vertical_mixer(
                                         dirty = true;
                                     }
 
+                                    let mon_on = ch.monitor_mode.sends_to_monitor();
+                                    let is_desk_guard = ch.id == "desktop" && mon_on && feedback_guarded;
+                                    let mon_col = if is_desk_guard {
+                                        AMBER
+                                    } else if mon_on {
+                                        p.accent
+                                    } else {
+                                        p.text_muted
+                                    };
+                                    let mon_tip = if is_desk_guard {
+                                        format!(
+                                            "{} — {}",
+                                            tr(lang, ch.monitor_mode.i18n_key()),
+                                            tr(lang, "monitor_feedback_guard")
+                                        )
+                                    } else {
+                                        tr(lang, ch.monitor_mode.i18n_key()).to_string()
+                                    };
+                                    if icons::icon_button_tinted(
+                                        ui,
+                                        Icon::Headphones,
+                                        18.0,
+                                        mon_col,
+                                        if mon_on { mon_col } else { p.text_primary },
+                                        &mon_tip,
+                                    )
+                                    .clicked()
+                                    {
+                                        ch.monitor_mode = ch.monitor_mode.toggle_quick();
+                                        if is_mic {
+                                            app.config.mic_monitor_enabled = ch.monitor_mode.sends_to_monitor();
+                                        }
+                                        dirty = true;
+                                    }
+
                                     let gpid = ui.make_persistent_id(("obs32_mix_gear", idx));
                                     let gresp = icons::icon_button(ui, Icon::SettingsGear, 18.0, false, "Audio properties & DSP");
                                     if gresp.clicked() {
@@ -450,14 +488,27 @@ pub(crate) fn show_obs32_vertical_mixer(
                                         egui::AboveOrBelow::Above,
                                         egui::PopupCloseBehavior::CloseOnClickOutside,
                                         |ui| {
-                                            ui.set_min_width(196.0);
+                                            ui.set_min_width(210.0);
                                             if is_mic {
                                                 dsp_dirty |= ui.checkbox(&mut app.config.mic_ai_noise_cancel, "RNNoise AI Noise Cancel").changed();
                                                 dsp_dirty |= ui.checkbox(&mut app.config.mic_auto_ducking, "Auto-Ducking").changed();
                                                 dsp_dirty |= ui.checkbox(&mut app.config.mic_limiter_enabled, "Limiter (-1 dB)").changed();
-                                                dsp_dirty |= ui.checkbox(&mut app.config.mic_monitor_enabled, "Monitor Mic").changed();
                                             }
+                                            ui.label(RichText::new(tr(lang, "audio_monitoring")).size(10.5).color(p.text_muted));
+                                            for mode in AudioMonitorMode::ALL {
+                                                if ui.selectable_value(&mut ch.monitor_mode, mode, tr(lang, mode.i18n_key())).clicked() {
+                                                    if is_mic {
+                                                        app.config.mic_monitor_enabled = ch.monitor_mode.sends_to_monitor();
+                                                    }
+                                                    dsp_dirty = true;
+                                                }
+                                            }
+                                            ui.separator();
                                             dsp_dirty |= ui.checkbox(&mut ch.vod_track, "Twitch VOD Track").changed();
+                                            if ui.button(tr(lang, "advanced_audio_properties")).clicked() {
+                                                open_advanced = true;
+                                                ui.memory_mut(|m| m.close_popup());
+                                            }
                                             if ui.button("Reset Gain (0.0 dB)").clicked() {
                                                 ch.gain_pct = 100.0;
                                                 dsp_dirty = true;
@@ -509,7 +560,11 @@ pub(crate) fn show_obs32_vertical_mixer(
                     egui::AboveOrBelow::Above,
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     |ui| {
-                        ui.set_min_width(180.0);
+                        ui.set_min_width(210.0);
+                        if ui.button(tr(lang, "advanced_audio_properties")).clicked() {
+                            open_advanced = true;
+                            ui.memory_mut(|m| m.close_popup());
+                        }
                         if ui.button("Scan Running Audio Apps").clicked() {
                             scan_apps = true;
                             ui.memory_mut(|m| m.close_popup());
@@ -524,12 +579,16 @@ pub(crate) fn show_obs32_vertical_mixer(
                         }
                     },
                 );
-                if icons::icon_button(ui, Icon::SettingsGear, 18.0, false, tr(lang, "settings")).clicked() {
-                    app.open_settings_tab(crate::app::SettingsTab::Audio);
+                if icons::icon_button(ui, Icon::SettingsGear, 18.0, false, tr(lang, "advanced_audio_properties")).clicked() {
+                    open_advanced = true;
                 }
             });
         },
     );
+
+    if open_advanced {
+        app.advanced_audio_open = true;
+    }
 
     if scan_apps {
         let found = discover_audio_app_channels(&app.config.audio_channels);
@@ -555,7 +614,9 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     let mut dirty = false;
     let mut scan_apps = false;
     let mut run_mic_test = false;
+    let mut open_advanced = false;
     let mut remove_idx: Option<usize> = None;
+    let feedback_guarded = diag.desktop_feedback_guarded;
 
     // Flat docked matte graphite panel (zero box-in-box borders)
     egui::Frame::new()
@@ -609,6 +670,12 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                         .clicked()
                     {
                         scan_apps = true;
+                    }
+                    if ghost_button(ui, tr(lang, "audio_monitoring"), false)
+                        .on_hover_text(tr(lang, "advanced_audio_properties"))
+                        .clicked()
+                    {
+                        open_advanced = true;
                     }
                     if ghost_toggle(ui, "VOD Track", app.config.vod_track_enabled)
                         .on_hover_text("Twitch VOD Track 2 separation (excludes unchecked apps from VODs)")
@@ -733,6 +800,40 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                                                 }
                                                 dirty = true;
                                             }
+                                            let mon_on = ch.monitor_mode.sends_to_monitor();
+                                            let is_desk_guard = ch.id == "desktop" && mon_on && feedback_guarded;
+                                            let mon_col = if is_desk_guard {
+                                                AMBER
+                                            } else if mon_on {
+                                                p.accent
+                                            } else {
+                                                p.text_muted
+                                            };
+                                            let mon_tip = if is_desk_guard {
+                                                format!(
+                                                    "{} — {}",
+                                                    tr(lang, ch.monitor_mode.i18n_key()),
+                                                    tr(lang, "monitor_feedback_guard")
+                                                )
+                                            } else {
+                                                tr(lang, ch.monitor_mode.i18n_key()).to_string()
+                                            };
+                                            if icons::icon_button_tinted(
+                                                ui,
+                                                Icon::Headphones,
+                                                22.0,
+                                                mon_col,
+                                                if mon_on { mon_col } else { p.text_primary },
+                                                &mon_tip,
+                                            )
+                                            .clicked()
+                                            {
+                                                ch.monitor_mode = ch.monitor_mode.toggle_quick();
+                                                if is_mic {
+                                                    app.config.mic_monitor_enabled = ch.monitor_mode.sends_to_monitor();
+                                                }
+                                                dirty = true;
+                                            }
                                             if ghost_toggle(ui, "VOD", ch.vod_track)
                                                 .on_hover_text("Include in Twitch VOD Track 2")
                                                 .clicked()
@@ -806,7 +907,7 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                             });
 
                             // Segmented green -> amber -> red broadcast dB meter (-60 to 0 dB)
-                            let meter_w = (ui.available_width() - 318.0).clamp(110.0, 240.0);
+                            let meter_w = (ui.available_width() - 344.0).clamp(96.0, 240.0);
                             let (mrect, _) = ui.allocate_exact_size(vec2(meter_w, 22.0), Sense::hover());
                             paint_horizontal_broadcast_meter(ui.painter(), mrect, level, peak, ch.muted, &p);
 
@@ -878,9 +979,6 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                                             open_mic_dsp_dirty |= ui
                                                 .checkbox(&mut app.config.mic_limiter_enabled, "Peak Limiter (-1 dB)")
                                                 .changed();
-                                            open_mic_dsp_dirty |= ui
-                                                .checkbox(&mut app.config.mic_monitor_enabled, "Monitor Mic (Headphones)")
-                                                .changed();
                                         } else {
                                             section_label(ui, &ch_disp.to_uppercase());
                                             ui.add_space(4.0);
@@ -894,8 +992,59 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                                                 ui.memory_mut(|m| m.close_popup());
                                             }
                                         }
+                                        ui.separator();
+                                        ui.label(RichText::new(tr(lang, "audio_monitoring")).size(10.5).color(p.text_muted));
+                                        for mode in AudioMonitorMode::ALL {
+                                            if ui.selectable_value(&mut ch.monitor_mode, mode, tr(lang, mode.i18n_key())).clicked() {
+                                                if is_mic {
+                                                    app.config.mic_monitor_enabled = ch.monitor_mode.sends_to_monitor();
+                                                }
+                                                open_mic_dsp_dirty = true;
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button(tr(lang, "advanced_audio_properties")).clicked() {
+                                            open_advanced = true;
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
                                     },
                                 );
+
+                                // 1-Click Headphones Audio Monitor toggle (Off <-> Monitor & Output)
+                                let mon_on = ch.monitor_mode.sends_to_monitor();
+                                let is_desk_guard = ch.id == "desktop" && mon_on && feedback_guarded;
+                                let mon_col = if is_desk_guard {
+                                    AMBER
+                                } else if mon_on {
+                                    p.accent
+                                } else {
+                                    p.text_muted
+                                };
+                                let mon_tip = if is_desk_guard {
+                                    format!(
+                                        "{} — {}",
+                                        tr(lang, ch.monitor_mode.i18n_key()),
+                                        tr(lang, "monitor_feedback_guard")
+                                    )
+                                } else {
+                                    tr(lang, ch.monitor_mode.i18n_key()).to_string()
+                                };
+                                if icons::icon_button_tinted(
+                                    ui,
+                                    Icon::Headphones,
+                                    22.0,
+                                    mon_col,
+                                    if mon_on { mon_col } else { p.text_primary },
+                                    &mon_tip,
+                                )
+                                .clicked()
+                                {
+                                    ch.monitor_mode = ch.monitor_mode.toggle_quick();
+                                    if is_mic {
+                                        app.config.mic_monitor_enabled = ch.monitor_mode.sends_to_monitor();
+                                    }
+                                    dirty = true;
+                                }
 
                                 // Compact VOD toggle pill
                                 let vod_resp = ghost_toggle(
@@ -958,8 +1107,261 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     if run_mic_test {
         app.audio_engine.start_mic_test();
     }
+    if open_advanced {
+        app.advanced_audio_open = true;
+    }
     if dirty {
         app.audio_engine.sync_from_config(&app.config);
         app.save_config_quiet();
+    }
+}
+
+/// OBS-parity "Advanced Audio Properties" modal (`Rozšírené vlastnosti zvuku`) with
+/// per-channel Volume, Mute, 3-mode `Audio Monitoring` dropdown (`Monitor Off`,
+/// `Monitor Only (mute output)`, `Monitor and Output`), VOD Track, and Monitoring Device shortcut.
+pub fn show_advanced_audio_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
+    if !app.advanced_audio_open {
+        return;
+    }
+
+    let p = palette();
+    let lang = app.config.language;
+    let divider = hairline_border(&p);
+    let screen = ctx.screen_rect();
+    let modal_w = (screen.width() - 48.0).clamp(560.0, 780.0);
+    let modal_h = (screen.height() - 80.0).clamp(320.0, 520.0);
+
+    egui::Area::new(egui::Id::new("adv_audio_backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let resp = ui.allocate_response(screen.size(), Sense::click());
+            ui.painter().rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+            );
+            if resp.clicked() {
+                app.advanced_audio_open = false;
+            }
+        });
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.advanced_audio_open = false;
+        return;
+    }
+
+    let diag = app.audio_engine.meters_snapshot().diagnostic;
+    let mut dirty = false;
+    let mut close_now = false;
+    let mut open_audio_settings = false;
+
+    egui::Window::new("streamox_advanced_audio_modal")
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .fixed_size(vec2(modal_w, modal_h))
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg_elevated)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(p.card_radius)
+                .inner_margin(Margin::same(0)),
+        )
+        .show(ctx, |ui| {
+            // Header bar
+            egui::Frame::new()
+                .fill(p.bg_surface)
+                .inner_margin(Margin::symmetric(16, 11))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        icons::paint_icon(ui.painter(), ir, Icon::Headphones, p.accent);
+                        ui.add_space(4.0);
+                        ui.label(bold(tr(lang, "advanced_audio_properties"), 14.5, p.text_primary));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button(ui, Icon::CloseX, 22.0, false, tr(lang, "close")).clicked() {
+                                close_now = true;
+                            }
+                        });
+                    });
+                });
+            let hr = ui.max_rect();
+            ui.painter().hline(hr.x_range(), ui.cursor().top(), Stroke::new(1.0_f32, divider));
+
+            let body_h = (modal_h - 92.0).max(160.0);
+            ui.allocate_ui_with_layout(
+                vec2(modal_w, body_h),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            // Monitoring Device quick strip
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{}:", tr(lang, "monitoring_device")))
+                                        .size(11.5)
+                                        .color(p.text_muted),
+                                );
+                                let dev_name = app
+                                    .config
+                                    .monitoring_device_id
+                                    .as_deref()
+                                    .unwrap_or_else(|| tr(lang, "monitoring_device_default"));
+                                ui.label(bold(dev_name, 11.5, p.text_primary));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ghost_button(ui, tr(lang, "settings"), false).clicked() {
+                                        open_audio_settings = true;
+                                    }
+                                });
+                            });
+
+                            if diag.desktop_feedback_guarded {
+                                ui.add_space(6.0);
+                                egui::Frame::new()
+                                    .fill(AMBER.gamma_multiply(0.12))
+                                    .stroke(Stroke::new(1.0_f32, AMBER.gamma_multiply(0.55)))
+                                    .corner_radius(p.ctrl_radius)
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(tr(lang, "monitor_feedback_guard"))
+                                                .size(11.0)
+                                                .color(AMBER),
+                                        );
+                                    });
+                            }
+
+                            ui.add_space(10.0);
+
+                            // Column header row
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                ui.allocate_ui(vec2(148.0, 18.0), |ui| {
+                                    ui.label(bold(tr(lang, "source_name"), 11.0, p.text_muted));
+                                });
+                                ui.allocate_ui(vec2(96.0, 18.0), |ui| {
+                                    ui.label(bold("Volume", 11.0, p.text_muted));
+                                });
+                                ui.allocate_ui(vec2(48.0, 18.0), |ui| {
+                                    ui.label(bold("Mute", 11.0, p.text_muted));
+                                });
+                                ui.allocate_ui(vec2(236.0, 18.0), |ui| {
+                                    ui.label(bold(tr(lang, "audio_monitoring"), 11.0, p.text_muted));
+                                });
+                                ui.label(bold("VOD", 11.0, p.text_muted));
+                            });
+                            ui.add_space(4.0);
+                            let ty = ui.cursor().top();
+                            ui.painter().hline(ui.max_rect().x_range(), ty, Stroke::new(1.0_f32, divider));
+                            ui.add_space(6.0);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("adv_audio_rows_scroll")
+                                .max_height((ui.available_height() - 4.0).max(80.0))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    for (idx, ch) in app.config.audio_channels.iter_mut().enumerate() {
+                                        let is_mic = ch.id == "mic";
+                                        if is_mic {
+                                            ch.muted = app.config.mic_muted;
+                                        }
+                                        let ch_disp = channel_display_label(ch, lang).to_string();
+                                        let db = gain_pct_to_db(ch.gain_pct);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                            ui.allocate_ui(vec2(148.0, 24.0), |ui| {
+                                                ui.add(
+                                                    egui::Label::new(bold(&ch_disp, 12.0, p.text_primary))
+                                                        .wrap_mode(TextWrapMode::Truncate),
+                                                );
+                                            });
+                                            ui.allocate_ui(vec2(96.0, 24.0), |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut ch.gain_pct)
+                                                            .range(0.0..=150.0)
+                                                            .speed(1.0)
+                                                            .suffix("%"),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    dirty = true;
+                                                }
+                                                ui.label(
+                                                    RichText::new(format!("{db:.1}dB"))
+                                                        .monospace()
+                                                        .size(9.5)
+                                                        .color(p.text_dim),
+                                                );
+                                            });
+                                            ui.allocate_ui(vec2(48.0, 24.0), |ui| {
+                                                if ui.checkbox(&mut ch.muted, "").changed() {
+                                                    if is_mic {
+                                                        app.config.mic_muted = ch.muted;
+                                                    }
+                                                    dirty = true;
+                                                }
+                                            });
+                                            ui.allocate_ui(vec2(236.0, 24.0), |ui| {
+                                                egui::ComboBox::from_id_salt(("adv_mon_mode", idx))
+                                                    .selected_text(tr(lang, ch.monitor_mode.i18n_key()))
+                                                    .width(228.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for mode in AudioMonitorMode::ALL {
+                                                            if ui
+                                                                .selectable_value(
+                                                                    &mut ch.monitor_mode,
+                                                                    mode,
+                                                                    tr(lang, mode.i18n_key()),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                if is_mic {
+                                                                    app.config.mic_monitor_enabled =
+                                                                        ch.monitor_mode.sends_to_monitor();
+                                                                }
+                                                                dirty = true;
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                            if ui.checkbox(&mut ch.vod_track, "").changed() {
+                                                dirty = true;
+                                            }
+                                        });
+                                    }
+                                });
+                        });
+                },
+            );
+
+            ui.painter().hline(hr.x_range(), ui.cursor().top(), Stroke::new(1.0_f32, divider));
+            egui::Frame::new()
+                .fill(p.bg_surface)
+                .inner_margin(Margin::symmetric(16, 9))
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if cta_button(ui, tr(lang, "close"), p.accent, p.accent_text, vec2(76.0, 26.0)).clicked() {
+                            close_now = true;
+                        }
+                    });
+                });
+        });
+
+    if dirty {
+        app.audio_engine.sync_from_config(&app.config);
+        app.save_config_quiet();
+    }
+    if open_audio_settings {
+        app.advanced_audio_open = false;
+        app.open_settings_tab(crate::app::SettingsTab::Audio);
+    }
+    if close_now {
+        app.advanced_audio_open = false;
     }
 }

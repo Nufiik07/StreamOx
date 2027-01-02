@@ -3,6 +3,7 @@
 //! optional scene overlay PNG compositing, live FFmpeg stderr diagnostics, and optional
 //! automatic lossless remux to `.mp4` on stop.
 
+use crate::monitors::{gdigrab_desktop_args, list_monitors, resolve_monitor, MonitorInfo};
 use crate::wasapi_audio::{spawn_named_pipe_audio_feeder, AudioPipeFeederHandle, RealAudioEngine};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -49,6 +50,26 @@ pub fn build_recorder_args(
     live_audio_pipe: Option<&str>,
     vod_audio_pipe: Option<&str>,
 ) -> Vec<String> {
+    let monitors = list_monitors();
+    build_recorder_args_for_monitors(
+        config,
+        mkv_path,
+        overlay_png,
+        live_audio_pipe,
+        vod_audio_pipe,
+        &monitors,
+    )
+}
+
+/// Pure, deterministic FFmpeg recording argument builder taking an explicit physical monitor list.
+pub fn build_recorder_args_for_monitors(
+    config: &AppConfig,
+    mkv_path: &Path,
+    overlay_png: Option<&Path>,
+    live_audio_pipe: Option<&str>,
+    vod_audio_pipe: Option<&str>,
+    monitors: &[MonitorInfo],
+) -> Vec<String> {
     let (raw_w, raw_h) = config.resolution.dimensions();
     // Strictly enforce even dimensions >= 320x240 so H.264/HEVC/AV1 yuv420p never rejects 0x0 or odd sizes
     let w = (raw_w & !1).max(320);
@@ -67,16 +88,19 @@ pub fn build_recorder_args(
     let mut next_idx: usize = 0;
     let gdi_video_idx = match config.capture_backend {
         CaptureBackend::GdiGrab => {
-            let target = match config.capture_window.trim() {
-                "" => "desktop".to_string(),
-                win => format!("title={win}"),
-            };
-            args.extend([
-                "-f".into(), "gdigrab".into(),
-                "-framerate".into(), fps.to_string(),
-                "-draw_mouse".into(), "1".into(),
-                "-i".into(), target,
-            ]);
+            // Keep gdigrab input options minimal & strictly before `-i` (no `-thread_queue_size` or `-probesize`).
+            let win = config.capture_window.trim();
+            if win.is_empty() {
+                let mon = resolve_monitor(monitors, config.capture_monitor);
+                args.extend(gdigrab_desktop_args(fps, &mon));
+            } else {
+                args.extend([
+                    "-f".into(), "gdigrab".into(),
+                    "-framerate".into(), fps.to_string(),
+                    "-draw_mouse".into(), "1".into(),
+                    "-i".into(), format!("title={win}"),
+                ]);
+            }
             let i = next_idx;
             next_idx += 1;
             Some(i)
@@ -153,7 +177,7 @@ pub fn build_recorder_args(
             args.extend([
                 "-filter_complex".into(),
                 format!(
-                    "[{vi}:v]scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
+                    "[{vi}:v]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
                 ),
                 "-map".into(), "[vout]".into(),
                 "-map".into(), format!("{live_audio_idx}:a:0"),
@@ -163,7 +187,7 @@ pub fn build_recorder_args(
             args.extend([
                 "-filter_complex".into(),
                 format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map".into(), "[vout]".into(),
@@ -175,14 +199,14 @@ pub fn build_recorder_args(
             args.extend([
                 "-map".into(), format!("{vi}:v:0"),
                 "-map".into(), format!("{live_audio_idx}:a:0"),
-                "-vf".into(), format!("scale={w}:{h}:flags=lanczos,format=yuv420p"),
+                "-vf".into(), format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p"),
             ]);
         }
         (CaptureBackend::DdaGrab, None) => {
             args.extend([
                 "-filter_complex".into(),
                 format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map".into(), "[vout]".into(),
@@ -230,13 +254,25 @@ pub fn build_recorder_args(
         streamox_core::EncoderKind::X264 => {
             args.extend(["-c:v".into(), codec_name.into()]);
             if effective_codec == streamox_core::VideoCodec::H264 {
-                args.extend(["-preset".into(), "veryfast".into(), "-tune".into(), "zerolatency".into()]);
+                args.extend(["-preset".into(), "veryfast".into(), "-tune".into(), "zerolatency".into(), "-threads".into(), "4".into()]);
             } else if effective_codec == streamox_core::VideoCodec::Hevc {
-                args.extend(["-preset".into(), "ultrafast".into()]);
+                args.extend(["-preset".into(), "ultrafast".into(), "-threads".into(), "4".into()]);
             } else {
                 args.extend(["-preset".into(), "8".into()]);
             }
         }
+    }
+    if !config.stream_title.trim().is_empty() {
+        args.extend([
+            "-metadata".into(),
+            format!("title={}", config.stream_title.trim()),
+        ]);
+    }
+    if !config.stream_category.trim().is_empty() {
+        args.extend([
+            "-metadata".into(),
+            format!("comment=Category: {}", config.stream_category.trim()),
+        ]);
     }
     args.extend([
         "-b:v".into(), format!("{bitrate}k"),
@@ -245,6 +281,7 @@ pub fn build_recorder_args(
         "-b:a".into(), format!("{}k", config.audio_bitrate_kbps.clamp(128, 320)),
         "-ar".into(), audio_out_rate.into(),
         "-ac".into(), "2".into(),
+        "-max_muxing_queue_size".into(), "128".into(),
         "-f".into(), "matroska".into(),
         mkv_path.to_string_lossy().to_string(),
     ]);
@@ -381,7 +418,8 @@ impl LocalRecorder {
                 );
 
                 inner.bus.log(format!(
-                    "Recording FFmpeg cmd: {}",
+                    "Recording FFmpeg [exe: {}] cmd: {}",
+                    crate::ffmpeg::resolve_ffmpeg_exe_display(),
                     crate::ffmpeg::redact_ffmpeg_args(&args, &active_cfg)
                 ));
 
@@ -592,8 +630,18 @@ mod tests {
         );
         let joined = args.join(" ");
         assert!(
-            !joined.contains("-thread_queue_size"),
-            "FFmpeg 9+ rejects -thread_queue_size on named pipe inputs with Invalid argument"
+            !args.iter().any(|t| t == "-thread_queue_size"),
+            "Windows FFmpeg rejects -thread_queue_size on gdigrab and named pipe inputs"
+        );
+        let i_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tok)| if tok == "-i" { Some(idx) } else { None })
+            .collect();
+        let last_i = *i_positions.last().expect("recorder inputs");
+        assert!(
+            !args[last_i + 2..].iter().any(|t| t == "-probesize" || t == "-analyzeduration"),
+            "input-only flags must strictly precede -i"
         );
         assert!(joined.contains(r"-f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_rec_live_1"));
         assert!(joined.contains(r"-f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_rec_vod_2"));
@@ -630,5 +678,137 @@ mod tests {
             rec.last_error().is_some(),
             "Failed start must record clear error diagnostics"
         );
+    }
+
+    #[test]
+    fn mixed_dual_monitor_recorder_bounds_and_negative_offsets() {
+        let monitors = vec![
+            MonitorInfo {
+                index: 0,
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+                device_name: r"\\.\DISPLAY1".into(),
+            },
+            MonitorInfo {
+                index: 1,
+                left: -1080,
+                top: -300,
+                width: 1080,
+                height: 1920,
+                is_primary: false,
+                device_name: r"\\.\DISPLAY2".into(),
+            },
+        ];
+
+        // Monitor 1 -> -offset_x 0 -offset_y 0 -video_size 1920x1080 -i desktop
+        let cfg1 = AppConfig {
+            capture_monitor: 0,
+            ..Default::default()
+        };
+        let a1 = build_recorder_args_for_monitors(
+            &cfg1,
+            Path::new("recordings/mon1.mkv"),
+            None,
+            None,
+            None,
+            &monitors,
+        );
+        let i1 = a1.iter().position(|x| x == "desktop").expect("desktop input");
+        assert_eq!(
+            &a1[i1 - 7..=i1],
+            &["-offset_x", "0", "-offset_y", "0", "-video_size", "1920x1080", "-i", "desktop"]
+        );
+
+        // Monitor 2 -> -offset_x -1080 -offset_y -300 -video_size 1080x1920 -i desktop
+        let cfg2 = AppConfig {
+            capture_monitor: 1,
+            ..Default::default()
+        };
+        let a2 = build_recorder_args_for_monitors(
+            &cfg2,
+            Path::new("recordings/mon2.mkv"),
+            None,
+            None,
+            None,
+            &monitors,
+        );
+        let i2 = a2.iter().position(|x| x == "desktop").expect("desktop input");
+        assert_eq!(
+            &a2[i2 - 7..=i2],
+            &["-offset_x", "-1080", "-offset_y", "-300", "-video_size", "1080x1920", "-i", "desktop"]
+        );
+    }
+
+    #[test]
+    #[ignore = "Live end-to-end test invoking real ffmpeg.exe to record a 2s MKV file and verify with ffprobe"]
+    fn live_test_a_real_ffmpeg_record_2s_mkv() {
+        let tmp_path = std::env::temp_dir().join("streamox_selftest.mkv");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let c = AppConfig {
+            composite_overlays_into_stream: false,
+            fps: 30,
+            bitrate_kbps: 4500,
+            encoder: crate::detect_best_hardware_encoder(),
+            audio_device: None,
+            ..Default::default()
+        };
+        let mut args = build_recorder_args(&c, &tmp_path, None, None, None);
+        let fmt_pos = args
+            .iter()
+            .rposition(|t| t == "-f")
+            .expect("expected -f matroska in production recorder args");
+        args.insert(fmt_pos, "2".into());
+        args.insert(fmt_pos, "-t".into());
+
+        println!(
+            "SANITIZED RECORD CMD: {}",
+            crate::ffmpeg::redact_ffmpeg_args(&args, &c)
+        );
+
+        let out = std::process::Command::new("ffmpeg")
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("failed to execute real ffmpeg.exe for recording");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        println!("FFMPEG RECORD EXIT: {:?}", out.status.code());
+        if !stderr.trim().is_empty() {
+            println!("FFMPEG RECORD STDERR:\n{stderr}");
+        }
+        assert!(
+            out.status.success(),
+            "Real ffmpeg.exe recording failed (exit {:?}):\n{stderr}",
+            out.status.code()
+        );
+
+        let size = std::fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+        println!("RECORDED MKV SIZE: {size} bytes ({})", tmp_path.display());
+        assert!(size > 10_240, "Expected recorded MKV > 10 KB, got {size} bytes");
+
+        // Verify valid video + audio streams with ffprobe if installed
+        if let Ok(probe) = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name,width,height,sample_rate",
+                "-of",
+                "compact",
+                &tmp_path.to_string_lossy(),
+            ])
+            .output()
+        {
+            let probe_out = String::from_utf8_lossy(&probe.stdout);
+            println!("FFPROBE STREAMS:\n{}", probe_out.trim());
+            assert!(probe.status.success(), "ffprobe failed");
+            assert!(probe_out.contains("codec_type=video"), "missing video stream in MKV");
+            assert!(probe_out.contains("codec_type=audio"), "missing audio stream in MKV");
+        }
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

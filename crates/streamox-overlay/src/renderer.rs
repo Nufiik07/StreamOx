@@ -389,11 +389,15 @@ pub struct OverlayChatMessage {
     pub user: String,
     pub color: Option<String>,
     pub badges: Vec<String>,
-    /// Optional short platform badge (`"T"` for Twitch, `"K"` for Kick) shown in multi-platform mode.
+    /// Optional short platform badge (`"T"` for Twitch, `"K"` for Kick, `"YT"` for YouTube).
     pub platform: Option<String>,
     pub text: String,
     /// Optional timestamp when received (used by ChatBox `fade_after_secs` timer).
     pub received_at: Option<Instant>,
+    /// Optional highlight tint hex color (synced from Chat Highlights when enabled on overlay).
+    pub highlight_color: Option<String>,
+    /// Optional event badge text (e.g. `+$5.00`, `500 KICKS`, `GIFTED 5 SUBS`).
+    pub highlight_badge: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -620,9 +624,12 @@ pub struct StageVisualState {
     pub counter_pulse_age: f32,
     pub preview_texture: Option<TextureId>,
     pub webcam_texture: Option<TextureId>,
+    pub phone_cam_texture: Option<TextureId>,
+    pub phone_cam_connected: bool,
     pub irl_texture: Option<TextureId>,
     pub video_texture: Option<TextureId>,
     pub guest_texture: Option<TextureId>,
+    pub show_chat_highlights: bool,
     pub global_panic_active: bool,
     pub anim_preview_widget_id: Option<String>,
     pub anim_preview_age_secs: f32,
@@ -671,25 +678,31 @@ fn placeholder_messages(bot_name: &str) -> Vec<OverlayChatMessage> {
             user: bn.into(),
             color: Some("#3B82F6".into()),
             badges: vec!["MOD".into()],
-            platform: None,
+            platform: Some("T".into()),
             text: "Welcome to the broadcast — zero Chromium, pure Rust!".into(),
             received_at: None,
+            highlight_color: None,
+            highlight_badge: None,
         },
         OverlayChatMessage {
             user: "NightOwl".into(),
             color: Some("#A855F7".into()),
             badges: vec!["VIP".into()],
-            platform: None,
+            platform: Some("K".into()),
             text: "1080p60 looking razor sharp today".into(),
             received_at: None,
+            highlight_color: None,
+            highlight_badge: None,
         },
         OverlayChatMessage {
             user: "PixelDrift".into(),
             color: Some("#10B981".into()),
             badges: vec!["SUB".into()],
-            platform: None,
+            platform: Some("YT".into()),
             text: "Let's gooo! Queue it up".into(),
             received_at: None,
+            highlight_color: None,
+            highlight_badge: None,
         },
     ]
 }
@@ -1397,6 +1410,33 @@ fn render_widget(
                 let mut job = egui::text::LayoutJob::default();
                 let pill_pad = if *message_pill_backdrop { 10.0 * s } else { 0.0 };
                 job.wrap.max_width = (inner.width() - pill_pad * 2.0).max(12.0);
+                let hl_col = if stage.show_chat_highlights {
+                    m.highlight_color.as_deref().map(parse_hex_color)
+                } else {
+                    None
+                };
+                if stage.show_chat_highlights {
+                    if let Some(hb) = m.highlight_badge.as_deref().filter(|b| !b.is_empty()) {
+                        let bg = hl_col.unwrap_or(AMBER);
+                        let fg = if bg == KICK_GREEN || bg == AMBER {
+                            Color32::from_rgb(0x06, 0x10, 0x04)
+                        } else {
+                            Color32::WHITE
+                        };
+                        job.append(
+                            &format!(" {hb} "),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: badge_font.clone(),
+                                color: fg.gamma_multiply(msg_alpha),
+                                background: bg.gamma_multiply(msg_alpha),
+                                valign: egui::Align::Center,
+                                ..Default::default()
+                            },
+                        );
+                        job.append(" ", 0.0, egui::TextFormat { font_id: font.clone(), ..Default::default() });
+                    }
+                }
                 if *show_platform_badges {
                     if let Some(plat) = &m.platform {
                         let (bg, fg) = if plat == "K" {
@@ -1454,16 +1494,31 @@ fn render_widget(
                     if bottom < inner.top() {
                         break;
                     }
-                    if *message_pill_backdrop {
+                    if *message_pill_backdrop || hl_col.is_some() {
                         let pill_r = Rect::from_min_max(
                             pos2(inner.left(), top),
-                            pos2((inner.left() + galley.size().x + pill_pad * 2.0).min(inner.right()), bottom),
+                            pos2(
+                                if hl_col.is_some() {
+                                    inner.right()
+                                } else {
+                                    (inner.left() + galley.size().x + pill_pad * 2.0).min(inner.right())
+                                },
+                                bottom,
+                            ),
                         );
-                        chat_painter.rect_filled(
-                            pill_r,
-                            radius(6.0 * s),
-                            Color32::from_rgba_unmultiplied(12, 15, 22, (205.0 * op * msg_alpha) as u8),
-                        );
+                        let bg_fill = if let Some(hc) = hl_col {
+                            Color32::from_rgba_unmultiplied(hc.r(), hc.g(), hc.b(), (42.0 * op * msg_alpha) as u8)
+                        } else {
+                            Color32::from_rgba_unmultiplied(12, 15, 22, (205.0 * op * msg_alpha) as u8)
+                        };
+                        chat_painter.rect_filled(pill_r, radius(6.0 * s), bg_fill);
+                        if let Some(hc) = hl_col {
+                            let lbar = Rect::from_min_max(
+                                pill_r.min,
+                                pos2(pill_r.left() + (3.0 * s).max(2.0), pill_r.bottom()),
+                            );
+                            chat_painter.rect_filled(lbar, CornerRadius::same(1), hc.gamma_multiply(msg_alpha));
+                        }
                     }
                     chat_painter.galley(pos2(inner.left() + pill_pad, top + row_pad_y), galley, Color32::WHITE);
                     bottom = top - 7.0 * s;
@@ -2166,7 +2221,7 @@ fn render_widget(
             );
         }
 
-        WidgetKind::WebcamWidget { device_name, shape, chroma_key_enabled, audio_reactive_border, .. } => {
+        WidgetKind::WebcamWidget { device_name, shape, chroma_key_enabled, audio_reactive_border, corner_radius, .. } => {
             let audio_boost = if *audio_reactive_border {
                 stage.mic_level_norm.clamp(0.0, 1.0)
             } else {
@@ -2189,7 +2244,7 @@ fn render_widget(
             let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
             let cr = match shape {
                 WebcamShape::Rectangle => CornerRadius::ZERO,
-                WebcamShape::RoundedCard => radius(16.0 * s),
+                WebcamShape::RoundedCard => radius(corner_radius.clamp(0.0, 80.0) * s),
                 WebcamShape::Circle => radius(wr.width().min(wr.height()) * 0.5),
                 WebcamShape::Hexagon => CornerRadius::ZERO,
             };
@@ -2274,6 +2329,46 @@ fn render_widget(
                     device_name.clone()
                 };
                 painter.text(wr.center(), Align2::CENTER_CENTER, lbl, FontId::proportional((15.0 * s).max(8.5)), TEXT_MUTED);
+            }
+        }
+
+        WidgetKind::PhoneCameraWidget { port, corner_radius, .. } => {
+            let cr = radius(corner_radius.clamp(0.0, 80.0) * s);
+            let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
+            let border_col = Color32::from_rgba_unmultiplied(
+                spec.accent.r(),
+                spec.accent.g(),
+                spec.accent.b(),
+                (220.0 * op) as u8,
+            );
+            if let Some(tid) = stage.phone_cam_texture {
+                let mut mesh = egui::Mesh::with_texture(tid);
+                mesh.add_rect_with_uv(wr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+                painter.add(egui::Shape::mesh(mesh));
+                painter.rect_stroke(wr, cr, Stroke::new((2.5 * s).max(1.5), border_col), StrokeKind::Inside);
+            } else {
+                let fill = Color32::from_rgba_unmultiplied(spec.card_rgb.0, spec.card_rgb.1, spec.card_rgb.2, (225.0 * op) as u8);
+                painter.rect_filled(wr, cr, fill);
+                painter.rect_stroke(wr, cr, Stroke::new((2.0 * s).max(1.2), border_col), StrokeKind::Inside);
+                let title = if stage.phone_cam_connected {
+                    "PHONE CAMERA (CONNECTED)"
+                } else {
+                    "PHONE CAMERA — SCAN QR IN PROPERTIES"
+                };
+                painter.text(
+                    pos2(wr.center().x, wr.center().y - 10.0 * s),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional((14.0 * s).max(8.5)),
+                    TEXT_PRIMARY,
+                );
+                painter.text(
+                    pos2(wr.center().x, wr.center().y + 12.0 * s),
+                    Align2::CENTER_CENTER,
+                    format!("StreamOx Mobile · Port {port}"),
+                    FontId::monospace((11.5 * s).max(7.5)),
+                    TEXT_MUTED,
+                );
             }
         }
 
@@ -3387,8 +3482,8 @@ fn render_widget(
         let overlay_a = ((0.35 + strength * 0.55) * 255.0 * op).clamp(20.0, 240.0) as u8;
         if pixelate {
             let cell = ((12.0 + strength * 24.0) * s).max(6.0);
-            let cols = ((wr.width() / cell).ceil() as i32).min(48).max(1);
-            let rows = ((wr.height() / cell).ceil() as i32).min(36).max(1);
+            let cols = ((wr.width() / cell).ceil() as i32).clamp(1, 48);
+            let rows = ((wr.height() / cell).ceil() as i32).clamp(1, 36);
             for ry in 0..rows {
                 for rx in 0..cols {
                     let v = 16 + (((rx * 31 + ry * 17).unsigned_abs() % 20) as u8);
@@ -4022,7 +4117,7 @@ pub fn render_overlay_canvas(
                             match &mut st.kind {
                                 DrawStrokeKind::Freehand { points }
                                 | DrawStrokeKind::Highlighter { points } => {
-                                    let push = points.last().map_or(true, |last| {
+                                    let push = points.last().is_none_or(|last| {
                                         let dx = last[0] - cpt[0];
                                         let dy = last[1] - cpt[1];
                                         dx * dx + dy * dy >= 9.0

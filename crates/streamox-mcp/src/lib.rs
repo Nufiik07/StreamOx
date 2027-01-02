@@ -596,14 +596,16 @@ mod tests {
 
     #[test]
     fn mcp_secret_redaction_guardrail_never_leaks_keys_or_tokens() {
-        let mut cfg = AppConfig::default();
-        cfg.twitch_channel = "nufiiik".into();
-        cfg.stream_key = "live_99999_SUPER_SECRET_TWITCH_KEY".into();
-        cfg.twitch_oauth_token = "oauth:SUPER_SECRET_OAUTH_TOKEN".into();
-        cfg.kick_stream_key = "sk_kick_SUPER_SECRET_KICK_KEY".into();
-        cfg.youtube_stream_key = "yt_SUPER_SECRET_YOUTUBE_KEY".into();
-        cfg.youtube_api_key = "AIzaSySUPER_SECRET_YT_API".into();
-        cfg.ai_api_key = "sk-ant-SUPER_SECRET_ANTHROPIC_KEY".into();
+        let cfg = AppConfig {
+            twitch_channel: "nufiiik".into(),
+            stream_key: "live_99999_SUPER_SECRET_TWITCH_KEY".into(),
+            twitch_oauth_token: "oauth:SUPER_SECRET_OAUTH_TOKEN".into(),
+            kick_stream_key: "sk_kick_SUPER_SECRET_KICK_KEY".into(),
+            youtube_stream_key: "yt_SUPER_SECRET_YOUTUBE_KEY".into(),
+            youtube_api_key: "AIzaSySUPER_SECRET_YT_API".into(),
+            ai_api_key: "sk-ant-SUPER_SECRET_ANTHROPIC_KEY".into(),
+            ..Default::default()
+        };
 
         let summary = build_redacted_config_summary(&cfg);
         let serialized = serde_json::to_string(&summary).unwrap();

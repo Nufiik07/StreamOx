@@ -190,6 +190,7 @@ fn species_palette(species: OverlayPetSpecies, theme_accent: Color32) -> (Color3
 }
 
 /// Paints an unlockable accessory right onto the pet at `(cx, cy)` with radius `r`.
+#[allow(clippy::too_many_arguments)]
 fn paint_accessory(
     painter: &Painter,
     cx: f32,
@@ -608,7 +609,7 @@ pub fn render_pet_v2(
 
     // Speech bubble above pet
     if show_speech_bubble {
-        let speech_txt = pet.speech.as_deref().or_else(|| {
+        let speech_txt = pet.speech.as_deref().or({
             if pet.hunger < 25.0 && !pet.sleeping {
                 Some("Feed me!")
             } else {

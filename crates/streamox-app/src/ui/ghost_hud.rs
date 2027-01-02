@@ -425,11 +425,10 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
     }
 
     // Apply Win32 WDA_EXCLUDEFROMCAPTURE + WS_EX_LAYERED | WS_EX_TRANSPARENT flags
-    if app.ghost_hud_applied_lock != Some(locked) {
-        if crate::win_hud::apply_ghost_hud_flags(GHOST_HUD_TITLE, locked) {
+    if app.ghost_hud_applied_lock != Some(locked)
+        && crate::win_hud::apply_ghost_hud_flags(GHOST_HUD_TITLE, locked) {
             app.ghost_hud_applied_lock = Some(locked);
         }
-    }
 
     if toggle_lock {
         app.config.ghost_hud_locked = !locked;

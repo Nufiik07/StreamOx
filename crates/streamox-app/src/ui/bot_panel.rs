@@ -457,11 +457,10 @@ fn show_timers_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             app.timers_store.timers.push(SmartTimer::default());
             dirty = true;
         }
-        if tool_button(ui, "Starter Timers", false).clicked() {
-            if app.timers_store.add_starter_timers() > 0 {
+        if tool_button(ui, "Starter Timers", false).clicked()
+            && app.timers_store.add_starter_timers() > 0 {
                 dirty = true;
             }
-        }
         ui.label(
             RichText::new("Rotates cleanly — skips when chat is quiet or offline.")
                 .size(11.0)

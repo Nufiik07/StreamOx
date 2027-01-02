@@ -6,7 +6,9 @@ target/
 
 # Local secrets & user state -- NEVER commit (stream keys, OAuth tokens, recordings)
 config.toml
+config.json
 *.local.toml
+achievements.json
 scene.json
 scenes_*.json
 bot.toml
@@ -24,6 +26,10 @@ alert_studio.toml
 alerts.json
 *.soxpatch
 *.soxpack
+*.mp4
+*.mkv
+*.flv
+dist/
 clips/
 recordings/
 packs/

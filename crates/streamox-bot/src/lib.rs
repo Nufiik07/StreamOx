@@ -809,8 +809,10 @@ mod tests {
 
     #[test]
     fn resolved_bot_name_enforces_ox_suffix() {
-        let mut cfg = BotConfig::default();
-        cfg.bot_name_prefix = "".into();
+        let mut cfg = BotConfig {
+            bot_name_prefix: "".into(),
+            ..Default::default()
+        };
         assert_eq!(cfg.resolved_bot_name(), "StreamOx");
 
         cfg.bot_name_prefix = "Tomi".into();

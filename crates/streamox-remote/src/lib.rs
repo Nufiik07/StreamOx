@@ -433,6 +433,7 @@ impl From<&RemoteSnapshot> for ModSafeSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMessage {
     Snapshot { data: RemoteSnapshot },
     ModSnapshot {

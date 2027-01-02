@@ -114,7 +114,7 @@ pub fn pick_windows_asset(assets: &[serde_json::Value]) -> Option<(String, Strin
             0
         };
         if score > 0 {
-            let replace = best.as_ref().map_or(true, |(bs, _, _)| score > *bs);
+            let replace = best.as_ref().is_none_or(|(bs, _, _)| score > *bs);
             if replace {
                 best = Some((score, name.to_string(), url.to_string()));
             }
@@ -453,7 +453,7 @@ pub fn show_banner_and_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let (dr, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
                                 ui.painter().circle_filled(dr.center(), 3.5, EMERALD);
-                                ui.label(bold(&format!("Update {} available", info.tag), 11.5, p.text_primary));
+                                ui.label(bold(format!("Update {} available", info.tag), 11.5, p.text_primary));
                                 if cta_button(ui, "Update", ACCENT, ACCENT_TEXT, vec2(62.0, 22.0)).clicked() {
                                     app.updater.modal_open = true;
                                 }
@@ -539,7 +539,7 @@ pub fn show_banner_and_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                     });
                 }
                 UpdateState::UpToDate => {
-                    ui.label(bold(&format!("You are up to date (v{}).", env!("CARGO_PKG_VERSION")), 13.0, EMERALD));
+                    ui.label(bold(format!("You are up to date (v{}).", env!("CARGO_PKG_VERSION")), 13.0, EMERALD));
                 }
                 UpdateState::Available(info) => {
                     ui.horizontal(|ui| {
@@ -574,7 +574,7 @@ pub fn show_banner_and_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                 UpdateState::Downloading { tag, status } => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(bold(&format!("Updating to {tag}..."), 13.0, p.accent_hover));
+                        ui.label(bold(format!("Updating to {tag}..."), 13.0, p.accent_hover));
                     });
                     ui.add_space(4.0);
                     ui.label(RichText::new(status).size(11.5).color(p.text_muted));
@@ -585,7 +585,7 @@ pub fn show_banner_and_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                     );
                 }
                 UpdateState::ReadyToRestart { tag } => {
-                    ui.label(bold(&format!("Restarting into {tag}..."), 13.0, EMERALD));
+                    ui.label(bold(format!("Restarting into {tag}..."), 13.0, EMERALD));
                 }
                 UpdateState::Error(err) => {
                     ui.label(bold("Update check / install error", 12.5, LIVE_RED));
@@ -603,11 +603,10 @@ pub fn show_banner_and_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let UpdateState::Available(info) = &snap {
-                        if info.download_url.is_some() {
-                            if cta_button(ui, "Download & Install Update", ACCENT, ACCENT_TEXT, vec2(182.0, 28.0)).clicked() {
+                        if info.download_url.is_some()
+                            && cta_button(ui, "Download & Install Update", ACCENT, ACCENT_TEXT, vec2(182.0, 28.0)).clicked() {
                                 start_install = Some(info.clone());
                             }
-                        }
                     }
                     if !app.updater.is_downloading() && ghost_button(ui, "Close", false).clicked() {
                         close = true;

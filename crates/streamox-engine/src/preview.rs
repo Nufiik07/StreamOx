@@ -13,7 +13,7 @@ pub const PREVIEW_HEIGHT: u32 = 540;
 /// Hard ceiling for any texture uploaded to `egui` (never upload raw 4K/8K frames to UI).
 pub const MAX_PREVIEW_TEX_W: u32 = 1280;
 pub const MAX_PREVIEW_TEX_H: u32 = 720;
-pub const FRAME_QUEUE_CAP: usize = 3;
+pub const FRAME_QUEUE_CAP: usize = 2;
 const DEFAULT_PREVIEW_FPS: u32 = 30;
 const IDLE_SLEEP: Duration = Duration::from_millis(120);
 
@@ -83,6 +83,10 @@ impl BoundedFrameQueue {
     /// Returns a consumed RGBA buffer back into the bounded recycle pool.
     pub fn recycle_buffer(&self, mut buf: Vec<u8>) {
         if buf.capacity() == 0 {
+            return;
+        }
+        let max_keep = (PREVIEW_WIDTH as usize) * (PREVIEW_HEIGHT as usize) * 4 + 65_536;
+        if buf.capacity() > max_keep {
             return;
         }
         let mut pool = self.pool.lock().unwrap();
@@ -292,7 +296,7 @@ impl Drop for PreviewCapture {
 
 /// Converts a BGRA buffer from GDI `GetDIBits` into opaque RGBA in-place.
 pub fn bgra_to_rgba_in_place(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
         px[3] = 255;
     }
@@ -379,20 +383,20 @@ fn capture_loop(
 #[cfg(target_os = "windows")]
 mod win_gdi {
     use super::{bgra_to_rgba_in_place, compute_aspect_fit_rect, PreviewTarget};
+    use crate::monitors::resolve_active_monitor;
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors,
-        GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt,
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP, HDC,
-        HMONITOR, MONITORINFO, SRCCOPY,
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        IsIconic, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
+        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
+        IsWindowVisible,
     };
 
     const PW_RENDERFULLCONTENT: u32 = 2;
@@ -412,8 +416,8 @@ mod win_gdi {
                 let screen_dc = GetDC(null_mut());
                 let mem_dc = CreateCompatibleDC(screen_dc);
                 let bmp = CreateCompatibleBitmap(screen_dc, out_w, out_h);
-                let old_obj = SelectObject(mem_dc, bmp as *mut c_void);
-                SetStretchBltMode(mem_dc, COLORONCOLOR as i32);
+                let old_obj = SelectObject(mem_dc, bmp);
+                SetStretchBltMode(mem_dc, COLORONCOLOR);
                 ReleaseDC(null_mut(), screen_dc);
 
                 let mut bmi: BITMAPINFO = std::mem::zeroed();
@@ -473,15 +477,19 @@ mod win_gdi {
         }
 
         fn grab_monitor(&mut self, monitor_index: u32) {
-            let rect = monitor_rect(monitor_index);
-            let src_w = (rect.right - rect.left).max(1);
-            let src_h = (rect.bottom - rect.top).max(1);
+            // Capture ONLY the selected physical monitor rectangle (supporting negative coordinates
+            // and per-monitor DPI via EnumDisplayMonitors + EnumDisplaySettingsW) — NEVER virtual screen!
+            let mon = resolve_active_monitor(monitor_index);
+            let src_x = mon.left;
+            let src_y = mon.top;
+            let src_w = (mon.width as i32).max(1);
+            let src_h = (mon.height as i32).max(1);
             let (dx, dy, dw, dh) = compute_aspect_fit_rect(src_w, src_h, self.out_w, self.out_h);
             unsafe {
                 let screen_dc = GetDC(null_mut());
                 if !screen_dc.is_null() {
-                    // Clear letterbox borders if non-16:9 monitor
-                    if dx > 0 || dy > 0 {
+                    // Always clear letterbox/pillarbox borders cleanly (e.g., portrait monitor in 16:9 stage)
+                    if dx > 0 || dy > 0 || dw < self.out_w || dh < self.out_h {
                         windows_sys::Win32::Graphics::Gdi::PatBlt(
                             self.mem_dc,
                             0,
@@ -498,8 +506,8 @@ mod win_gdi {
                         dw,
                         dh,
                         screen_dc,
-                        rect.left,
-                        rect.top,
+                        src_x,
+                        src_y,
                         src_w,
                         src_h,
                         SRCCOPY,
@@ -531,7 +539,7 @@ mod win_gdi {
                 let win_bmp = CreateCompatibleBitmap(screen_dc, src_w, src_h);
                 if win_dc.is_null() || win_bmp.is_null() {
                     if !win_bmp.is_null() {
-                        DeleteObject(win_bmp as *mut c_void);
+                        DeleteObject(win_bmp);
                     }
                     if !win_dc.is_null() {
                         DeleteDC(win_dc);
@@ -539,7 +547,7 @@ mod win_gdi {
                     ReleaseDC(null_mut(), screen_dc);
                     return false;
                 }
-                let old = SelectObject(win_dc, win_bmp as *mut c_void);
+                let old = SelectObject(win_dc, win_bmp);
                 let ok = PrintWindow(hwnd, win_dc, PW_RENDERFULLCONTENT) != 0;
                 if ok {
                     windows_sys::Win32::Graphics::Gdi::PatBlt(
@@ -554,7 +562,7 @@ mod win_gdi {
                     StretchBlt(self.mem_dc, dx, dy, dw, dh, win_dc, 0, 0, src_w, src_h, SRCCOPY);
                 }
                 SelectObject(win_dc, old);
-                DeleteObject(win_bmp as *mut c_void);
+                DeleteObject(win_bmp);
                 DeleteDC(win_dc);
                 ReleaseDC(null_mut(), screen_dc);
                 ok
@@ -572,45 +580,8 @@ mod win_gdi {
                     DeleteDC(self.mem_dc);
                 }
                 if !self.bmp.is_null() {
-                    DeleteObject(self.bmp as *mut c_void);
+                    DeleteObject(self.bmp);
                 }
-            }
-        }
-    }
-
-    fn monitor_rect(index: u32) -> RECT {
-        let mut rects: Vec<RECT> = Vec::new();
-        unsafe extern "system" fn enum_cb(
-            hmon: HMONITOR,
-            _hdc: HDC,
-            _lprc: *mut RECT,
-            data: LPARAM,
-        ) -> BOOL {
-            let list = &mut *(data as *mut Vec<RECT>);
-            let mut info: MONITORINFO = std::mem::zeroed();
-            info.cbSize = size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(hmon, &mut info) != 0 {
-                list.push(info.rcMonitor);
-            }
-            1
-        }
-        unsafe {
-            EnumDisplayMonitors(
-                null_mut(),
-                std::ptr::null(),
-                Some(enum_cb),
-                (&mut rects as *mut Vec<RECT>) as LPARAM,
-            );
-        }
-        if let Some(&r) = rects.get(index as usize).or_else(|| rects.first()) {
-            return r;
-        }
-        unsafe {
-            RECT {
-                left: 0,
-                top: 0,
-                right: GetSystemMetrics(SM_CXSCREEN).max(1),
-                bottom: GetSystemMetrics(SM_CYSCREEN).max(1),
             }
         }
     }

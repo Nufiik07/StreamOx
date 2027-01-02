@@ -22,10 +22,12 @@ pub fn lat_lon_to_tile(lat: f64, lon: f64, z: u8) -> TileKey {
     TileKey { z, x, y }
 }
 
+type PendingTileQueue = Arc<Mutex<Vec<(TileKey, u32, u32, Vec<u8>)>>>;
+
 pub struct MapTileCache {
     textures: HashMap<TileKey, egui::TextureHandle>,
     in_flight: HashMap<TileKey, bool>,
-    pending: Arc<Mutex<Vec<(TileKey, u32, u32, Vec<u8>)>>>,
+    pending: PendingTileQueue,
 }
 
 impl MapTileCache {

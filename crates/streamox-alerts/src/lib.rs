@@ -6,6 +6,12 @@
 //! - Local Donation Webhook Listener (`axum`) for Ko-fi, TipeeeStream, StreamElements, and Custom JSON webhooks
 //! - Per-alert-type Alert Studio template formatting (`{user}`, `{amount}`, `{detail}`).
 
+pub mod donations;
+pub use donations::{
+    format_tip_amount, parse_custom_tip_payload, parse_streamelements_frame,
+    parse_streamlabs_frame, CustomTipPayload, DonationIntegrationsManager, ParsedDonationTip,
+};
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;

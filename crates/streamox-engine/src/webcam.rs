@@ -30,9 +30,117 @@ pub enum WebcamLutPreset {
     NoirBw,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WebcamResolutionPreset {
+    #[default]
+    Auto,
+    P1080Fps60,
+    P1080Fps30,
+    P720Fps60,
+    P720Fps30,
+    P480Fps30,
+}
+
+impl WebcamResolutionPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::P1080Fps60,
+        Self::P1080Fps30,
+        Self::P720Fps60,
+        Self::P720Fps30,
+        Self::P480Fps30,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Camera Default)",
+            Self::P1080Fps60 => "1920×1080 @ 60 FPS",
+            Self::P1080Fps30 => "1920×1080 @ 30 FPS",
+            Self::P720Fps60 => "1280×720 @ 60 FPS",
+            Self::P720Fps30 => "1280×720 @ 30 FPS",
+            Self::P480Fps30 => "640×480 @ 30 FPS",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "1080p60" | "1920x1080@60" => Self::P1080Fps60,
+            "1080p30" | "1920x1080@30" => Self::P1080Fps30,
+            "720p60" | "1280x720@60" => Self::P720Fps60,
+            "720p30" | "1280x720@30" => Self::P720Fps30,
+            "480p30" | "640x480@30" => Self::P480Fps30,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::P1080Fps60 => "1080p60",
+            Self::P1080Fps30 => "1080p30",
+            Self::P720Fps60 => "720p60",
+            Self::P720Fps30 => "720p30",
+            Self::P480Fps30 => "480p30",
+        }
+    }
+
+    pub fn video_size_and_fps(self) -> Option<(&'static str, u32)> {
+        match self {
+            Self::Auto => None,
+            Self::P1080Fps60 => Some(("1920x1080", 60)),
+            Self::P1080Fps30 => Some(("1920x1080", 30)),
+            Self::P720Fps60 => Some(("1280x720", 60)),
+            Self::P720Fps30 => Some(("1280x720", 30)),
+            Self::P480Fps30 => Some(("640x480", 30)),
+        }
+    }
+}
+
+/// Builds FFmpeg `dshow` arguments supporting Logitech, Elgato, Razer, laptop & virtual cameras.
+/// Automatically handles MJPEG/NV12/YUY2 -> RGBA decoding, with a clean `Auto` fallback if a
+/// camera rejects explicit `-video_size` / `-framerate`.
+pub fn build_webcam_ffmpeg_args(
+    device_name: &str,
+    preset: WebcamResolutionPreset,
+    fallback_auto: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "dshow".into(),
+        "-rtbufsize".into(),
+        "64M".into(),
+    ];
+    if !fallback_auto {
+        if let Some((vsize, fps)) = preset.video_size_and_fps() {
+            args.extend([
+                "-video_size".into(),
+                vsize.into(),
+                "-framerate".into(),
+                fps.to_string(),
+            ]);
+        }
+    }
+    args.extend([
+        "-i".into(),
+        format!("video={}", device_name.trim()),
+        "-vf".into(),
+        format!("scale={WEBCAM_W}:{WEBCAM_H}:flags=fast_bilinear"),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ]);
+    args
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WebcamEffectParams {
     pub flip_h: bool,
+    pub flip_v: bool,
     pub zoom: f32,
     pub brightness: f32,
     pub contrast: f32,
@@ -51,6 +159,7 @@ impl Default for WebcamEffectParams {
     fn default() -> Self {
         Self {
             flip_h: true,
+            flip_v: false,
             zoom: 1.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -159,7 +268,8 @@ pub fn process_webcam_frame_into(
     let half_h = h as f32 * 0.5;
 
     for y in 0..h {
-        let sy = ((y as f32 - half_h) * inv_zoom + half_h)
+        let my = if params.flip_v { h - 1 - y } else { y };
+        let sy = ((my as f32 - half_h) * inv_zoom + half_h)
             .round()
             .clamp(0.0, (h - 1) as f32) as usize;
         for x in 0..w {
@@ -266,6 +376,7 @@ pub fn process_webcam_frame(
 #[derive(Clone)]
 pub struct WebcamCapture {
     active_device: Arc<Mutex<String>>,
+    active_preset: Arc<Mutex<WebcamResolutionPreset>>,
     running: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
     latest: Arc<Mutex<Option<WebcamFrame>>>,
@@ -277,12 +388,17 @@ impl WebcamCapture {
     pub fn new() -> Self {
         Self {
             active_device: Arc::new(Mutex::new(String::new())),
+            active_preset: Arc::new(Mutex::new(WebcamResolutionPreset::Auto)),
             running: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(AtomicU32::new(0)),
             latest: Arc::new(Mutex::new(None)),
             recycle: Arc::new(Mutex::new(None)),
             seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
     pub fn active_device(&self) -> String {
@@ -315,8 +431,14 @@ impl WebcamCapture {
         }
     }
 
-    /// Ensures the capture thread is running for `device_name` (stops if empty).
+    /// Ensures the capture thread is running for `device_name` with `Auto` resolution preset.
     pub fn ensure_device(&self, device_name: &str) {
+        self.ensure_device_with_preset(device_name, WebcamResolutionPreset::Auto);
+    }
+
+    /// Ensures the capture thread is running for `device_name` at `preset`, with automatic fallback
+    /// to native camera `Auto` format if the hardware rejects the explicit mode.
+    pub fn ensure_device_with_preset(&self, device_name: &str, preset: WebcamResolutionPreset) {
         let trimmed = device_name.trim().to_string();
         if trimmed.is_empty() {
             if self.running.load(Ordering::SeqCst) {
@@ -326,12 +448,14 @@ impl WebcamCapture {
         }
         {
             let cur = self.active_device.lock().unwrap();
-            if *cur == trimmed && self.running.load(Ordering::SeqCst) {
+            let cur_p = *self.active_preset.lock().unwrap();
+            if *cur == trimmed && cur_p == preset && self.running.load(Ordering::SeqCst) {
                 return;
             }
         }
         self.stop();
         *self.active_device.lock().unwrap() = trimmed.clone();
+        *self.active_preset.lock().unwrap() = preset;
         self.running.store(true, Ordering::SeqCst);
 
         let running = self.running.clone();
@@ -343,67 +467,67 @@ impl WebcamCapture {
 
         tokio::spawn(async move {
             const FRAME_BYTES: usize = (WEBCAM_W as usize) * (WEBCAM_H as usize) * 4;
-            let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "dshow",
-                "-framerate",
-                "24",
-                "-i",
-                &format!("video={trimmed}"),
-                "-vf",
-                &format!("scale={WEBCAM_W}:{WEBCAM_H}:flags=fast_bilinear"),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "pipe:1",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-
-            let Ok(mut child) = cmd.spawn() else {
-                running.store(false, Ordering::SeqCst);
-                return;
+            // Attempt requested resolution/FPS first; if camera rejects explicit format, fall back to Auto
+            let attempts: &[bool] = if preset == WebcamResolutionPreset::Auto {
+                &[true]
+            } else {
+                &[false, true]
             };
-            pid_slot.store(child.id().unwrap_or(0), Ordering::SeqCst);
-            let Some(mut stdout) = child.stdout.take() else {
+
+            for &fallback_auto in attempts {
+                if !running.load(Ordering::SeqCst) || *active_dev.lock().unwrap() != trimmed {
+                    break;
+                }
+                let args = build_webcam_ffmpeg_args(&trimmed, preset, fallback_auto);
+                let mut cmd = tokio::process::Command::new("ffmpeg");
+                cmd.args(&args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+
+                let Ok(mut child) = cmd.spawn() else {
+                    continue;
+                };
+                pid_slot.store(child.id().unwrap_or(0), Ordering::SeqCst);
+                let Some(mut stdout) = child.stdout.take() else {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    pid_slot.store(0, Ordering::SeqCst);
+                    continue;
+                };
+                let mut got_any_frame = false;
+                while running.load(Ordering::SeqCst) && *active_dev.lock().unwrap() == trimmed {
+                    let mut buf = recycle.lock().unwrap().take().unwrap_or_else(|| vec![0u8; FRAME_BYTES]);
+                    if buf.len() != FRAME_BYTES {
+                        buf.resize(FRAME_BYTES, 0);
+                    }
+                    match stdout.read_exact(&mut buf).await {
+                        Ok(_) => {
+                            got_any_frame = true;
+                            let s = seq.fetch_add(1, Ordering::SeqCst) + 1;
+                            let old = latest.lock().unwrap().replace(WebcamFrame {
+                                width: WEBCAM_W,
+                                height: WEBCAM_H,
+                                rgba: buf,
+                                seq: s,
+                            });
+                            if let Some(prev) = old {
+                                *recycle.lock().unwrap() = Some(prev.rgba);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 pid_slot.store(0, Ordering::SeqCst);
-                running.store(false, Ordering::SeqCst);
-                return;
-            };
-            while running.load(Ordering::SeqCst) && *active_dev.lock().unwrap() == trimmed {
-                let mut buf = recycle.lock().unwrap().take().unwrap_or_else(|| vec![0u8; FRAME_BYTES]);
-                if buf.len() != FRAME_BYTES {
-                    buf.resize(FRAME_BYTES, 0);
-                }
-                match stdout.read_exact(&mut buf).await {
-                    Ok(_) => {
-                        let s = seq.fetch_add(1, Ordering::SeqCst) + 1;
-                        let old = latest.lock().unwrap().replace(WebcamFrame {
-                            width: WEBCAM_W,
-                            height: WEBCAM_H,
-                            rgba: buf,
-                            seq: s,
-                        });
-                        if let Some(prev) = old {
-                            *recycle.lock().unwrap() = Some(prev.rgba);
-                        }
-                    }
-                    Err(_) => break,
+                if got_any_frame {
+                    break;
                 }
             }
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            pid_slot.store(0, Ordering::SeqCst);
+            running.store(false, Ordering::SeqCst);
         });
     }
 }
@@ -508,5 +632,44 @@ mod tests {
         // Center pixel stays unchanged (200), corner pixel gets subtle vignette darkening (< 200)
         assert_eq!(blurred[(4 * 8 + 4) * 4], 200);
         assert!(blurred[0] < 200);
+    }
+
+    #[test]
+    fn webcam_device_config_format_fallback_and_clean_deactivation() {
+        // Explicit 1080p60 args vs Auto fallback args
+        let explicit = build_webcam_ffmpeg_args("Logitech Brio", WebcamResolutionPreset::P1080Fps60, false);
+        assert!(explicit.windows(2).any(|w| w == ["-video_size", "1920x1080"]));
+        assert!(explicit.windows(2).any(|w| w == ["-framerate", "60"]));
+        assert!(explicit.windows(2).any(|w| w == ["-i", "video=Logitech Brio"]));
+
+        let fallback = build_webcam_ffmpeg_args("Logitech Brio", WebcamResolutionPreset::P1080Fps60, true);
+        assert!(!fallback.iter().any(|a| a == "-video_size"));
+        assert!(fallback.windows(2).any(|w| w == ["-i", "video=Logitech Brio"]));
+
+        // Vertical flip swaps top & bottom rows cleanly
+        let src = vec![
+            255, 0, 0, 255, // row 0 red
+            0, 0, 255, 255, // row 1 blue
+        ];
+        let vflip = process_webcam_frame(
+            1,
+            2,
+            &src,
+            WebcamEffectParams {
+                flip_h: false,
+                flip_v: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(&vflip[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&vflip[4..8], &[255, 0, 0, 255]);
+
+        // Clean deactivation state when stopped
+        let cam = WebcamCapture::new();
+        assert!(!cam.is_active());
+        cam.stop();
+        assert!(!cam.is_active());
+        assert!(cam.active_device().is_empty());
+        assert!(cam.latest_frame().is_none());
     }
 }

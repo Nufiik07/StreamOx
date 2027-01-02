@@ -881,6 +881,7 @@ pub fn show_modals(app: &mut StreamOxApp, ctx: &egui::Context) {
                 app.editor.edit_mode = true;
                 app.scene_transition_at = Some(std::time::Instant::now());
                 app.save_scenes();
+                app.notify_pack_installed();
                 app.set_workspace_mode(WorkspaceMode::Studio);
                 let msg = format!("Installed '{}' ({n} scenes, 100% free)", pack.name);
                 app.bus.log(msg.clone());

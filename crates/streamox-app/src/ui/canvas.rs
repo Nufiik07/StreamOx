@@ -225,8 +225,8 @@ pub fn show(app: &mut StreamOxApp, ctx: &egui::Context) {
                         });
                 }
 
-                // Optional compact Live Draw / Telestrator toolbar above the 16:9 stage
-                if app.draw_editor.enabled && !app.scenes.is_empty() {
+                // Optional compact Live Draw / Telestrator toolbar above the 16:9 stage (Classic + Modern)
+                if app.draw_editor.enabled {
                     egui::TopBottomPanel::top("stage_draw_toolbar")
                         .frame(egui::Frame::new().fill(p.bg_elevated).inner_margin(Margin::symmetric(10, 5)))
                         .show_separator_line(false)
@@ -722,6 +722,7 @@ fn widget_type_icon(kind: &WidgetKind) -> Icon {
     match kind {
         WidgetKind::DisplayCapture { .. } | WidgetKind::WindowCapture { .. } | WidgetKind::GameCapture { .. } => Icon::Monitor,
         WidgetKind::WebcamWidget { .. } | WidgetKind::GuestCamWidget { .. } => Icon::VirtualCam,
+        WidgetKind::PhoneCameraWidget { .. } => Icon::MobileRemote,
         WidgetKind::IrlCameraWidget { .. } | WidgetKind::IrlMapWidget { .. } => Icon::IrlSignal,
         WidgetKind::AudioInputSource { .. } => Icon::Mic,
         WidgetKind::AudioOutputSource { .. } | WidgetKind::AppAudioSource { .. } => Icon::Speaker,
@@ -1096,9 +1097,16 @@ fn obs32_left_stacked_docks(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     app.editor.edit_mode = true;
                 }
                 if let Some(id) = toggle_vis {
+                    let mut became_hidden = false;
                     if let Some(w) = app.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&id)) {
                         w.visible = !w.visible;
+                        became_hidden = !w.visible;
                         app.save_scenes_quiet();
+                    }
+                    app.sync_scene_audio_channels();
+                    app.sync_active_scene_capture_to_config();
+                    if became_hidden {
+                        app.reclaim_idle_memory();
                     }
                 }
                 if let Some(id) = toggle_lock {
@@ -1314,17 +1322,38 @@ fn obs32_source_context_bar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     if obs32_ctx_toolbar_btn(ui, Icon::Filters, &flt_lbl, flt_cnt > 0, true).clicked() {
                         app.open_filters_modal(w.id.clone());
                     }
-                    if is_browser {
-                        if obs32_ctx_toolbar_btn(ui, Icon::Pointer, tr(lang, "interact"), false, true).clicked() {
+                    if is_browser
+                        && obs32_ctx_toolbar_btn(ui, Icon::Pointer, tr(lang, "interact"), false, true).clicked() {
                             app.obs_classic.open_properties(&w);
                             app.bus.log(format!("Interact focus -> {}", w.name));
                         }
-                    }
                 } else {
                     ui.label(RichText::new(tr(lang, "no_source_selected")).size(11.5).color(p.text_dim));
                     toolbar_divider(ui, 14.0);
                     let _ = obs32_ctx_toolbar_btn(ui, Icon::SettingsGear, tr(lang, "properties"), false, false);
                     let _ = obs32_ctx_toolbar_btn(ui, Icon::Filters, tr(lang, "filters"), false, false);
+                }
+
+                toolbar_divider(ui, 14.0);
+                if obs32_ctx_toolbar_btn(ui, Icon::Pen, "Draw", app.draw_editor.enabled, true)
+                    .on_hover_text("On-Stream Telestrator / Draw Tool (Ctrl+D or F10)")
+                    .clicked()
+                {
+                    app.toggle_draw_mode();
+                }
+
+                if matches!(
+                    app.state,
+                    StreamState::Starting | StreamState::Live { .. } | StreamState::Reconnecting { .. }
+                ) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if obs32_ctx_toolbar_btn(ui, Icon::Pen, "Edit Stream Info", false, true)
+                            .on_hover_text("Edit live Stream Title & Category without stopping stream")
+                            .clicked()
+                        {
+                            app.open_edit_stream_info();
+                        }
+                    });
                 }
             });
         });
@@ -1489,9 +1518,20 @@ fn obs32_bottom_3pane_dock(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                             }
                         }
                         StreamState::Starting | StreamState::Live { .. } | StreamState::Reconnecting { .. } => {
-                            if obs32_flat_ctrl_btn(ui, tr(lang, "stop_streaming"), false, true, vec2(btn_w, bh)).clicked() {
-                                app.stop_stream();
-                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let edit_w = 72.0;
+                                let stop_w = (btn_w - edit_w - 4.0).max(80.0);
+                                if obs32_flat_ctrl_btn(ui, tr(lang, "stop_streaming"), false, true, vec2(stop_w, bh)).clicked() {
+                                    app.stop_stream();
+                                }
+                                if obs32_flat_ctrl_btn(ui, "Edit Info", false, false, vec2(edit_w, bh))
+                                    .on_hover_text("Edit Stream Title & Category while live")
+                                    .clicked()
+                                {
+                                    app.open_edit_stream_info();
+                                }
+                            });
                         }
                         StreamState::Stopping => {
                             ui.add_enabled(false, egui::Button::new(tr(lang, "stopping")).min_size(vec2(btn_w, bh)));
@@ -1526,15 +1566,36 @@ fn obs32_bottom_3pane_dock(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                         }
                     });
 
-                    // 4. Štúdiový režim
-                    if obs32_flat_ctrl_btn(ui, tr(lang, "studio_mode"), app.config.studio_mode_enabled, false, vec2(btn_w, bh)).clicked() {
-                        app.toggle_studio_mode();
-                    }
+                    // 4. Štúdiový režim + Rýchla scéna (side-by-side compact row)
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let half_w = ((btn_w - 3.0) * 0.5).max(52.0);
+                        if obs32_flat_ctrl_btn(ui, tr(lang, "studio_mode"), app.config.studio_mode_enabled, false, vec2(half_w, bh)).clicked() {
+                            app.toggle_studio_mode();
+                        }
+                        if obs32_flat_ctrl_btn(ui, tr(lang, "quick_scene_btn"), app.quick_scene.open, false, vec2(half_w, bh))
+                            .on_hover_text("Ctrl+Shift+Q")
+                            .clicked()
+                        {
+                            app.quick_scene.open = true;
+                        }
+                    });
 
-                    // 5. Nastavenia
-                    if obs32_flat_ctrl_btn(ui, tr(lang, "settings"), app.draft.is_some(), false, vec2(btn_w, bh)).clicked() {
-                        app.open_settings();
-                    }
+                    // 5. Draw (Telestrator) + Nastavenia
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let draw_w = (btn_w * 0.38).clamp(64.0, 96.0);
+                        let set_w = (btn_w - draw_w - 3.0).max(60.0);
+                        if obs32_flat_ctrl_btn(ui, "Draw", app.draw_editor.enabled, false, vec2(draw_w, bh))
+                            .on_hover_text("On-Stream Telestrator / Draw Tool (Ctrl+D or F10)")
+                            .clicked()
+                        {
+                            app.toggle_draw_mode();
+                        }
+                        if obs32_flat_ctrl_btn(ui, tr(lang, "settings"), app.draft.is_some(), false, vec2(set_w, bh)).clicked() {
+                            app.open_settings();
+                        }
+                    });
                 });
             });
             if cl {
@@ -1822,30 +1883,33 @@ fn sidebar_scenes_section(app: &mut StreamOxApp, ui: &mut egui::Ui) {
         section_label(ui, "SOURCE");
         ui.add_space(4.0);
         let source_text = match app.scenes.active_scene().map(|s| &s.source_binding) {
-            Some(SceneSourceBinding::Display { monitor_index }) => format!("Display {}", monitor_index + 1),
+            Some(SceneSourceBinding::Display { monitor_index }) => app.monitor_label(*monitor_index),
             Some(SceneSourceBinding::Window { exe_name, .. }) => format!("Window: {exe_name}"),
             Some(SceneSourceBinding::AutoGame { exe_name }) => format!("Auto: {exe_name}"),
-            None => "Display 1".to_string(),
+            None => app.monitor_label(0),
         };
+        let mons_list = app.monitors.clone();
         ui.horizontal(|ui| {
             let combo_w = (ui.available_width() - 28.0).max(100.0);
             egui::ComboBox::from_id_salt("sb_source")
                 .selected_text(source_text)
                 .width(combo_w)
                 .show_ui(ui, |ui| {
-                    if ui.button("Display 1 (Primary)").clicked() {
-                        if let Some(s) = app.scenes.active_scene_mut() {
-                            s.source_binding = SceneSourceBinding::Display { monitor_index: 0 };
+                    for mon in &mons_list {
+                        if ui.button(mon.display_label()).clicked() {
+                            if let Some(s) = app.scenes.active_scene_mut() {
+                                s.source_binding = SceneSourceBinding::Display {
+                                    monitor_index: mon.index,
+                                };
+                                for w in &mut s.widgets {
+                                    if let WidgetKind::DisplayCapture { monitor_index, .. } = &mut w.kind {
+                                        *monitor_index = mon.index;
+                                    }
+                                }
+                            }
+                            app.apply_active_scene_source();
+                            app.save_scenes_quiet();
                         }
-                        app.apply_active_scene_source();
-                        app.save_scenes_quiet();
-                    }
-                    if ui.button("Display 2 (Secondary)").clicked() {
-                        if let Some(s) = app.scenes.active_scene_mut() {
-                            s.source_binding = SceneSourceBinding::Display { monitor_index: 1 };
-                        }
-                        app.apply_active_scene_source();
-                        app.save_scenes_quiet();
                     }
                     if !app.visible_windows.is_empty() {
                         ui.separator();
@@ -2139,9 +2203,16 @@ fn sidebar_layers_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
         app.sidebar_tab = SidebarTab::Inspect;
     }
     if let Some(id) = toggle_vis {
+        let mut became_hidden = false;
         if let Some(w) = app.scenes.active_scene_mut().and_then(|s| s.find_widget_mut(&id)) {
             w.visible = !w.visible;
+            became_hidden = !w.visible;
             app.editor.dirty = true;
+        }
+        app.sync_scene_audio_channels();
+        app.sync_active_scene_capture_to_config();
+        if became_hidden {
+            app.reclaim_idle_memory();
         }
     }
     if let Some(id) = toggle_lock {
@@ -2768,8 +2839,11 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             }
             WidgetKind::WebcamWidget {
                 device_name,
+                resolution_preset,
                 shape,
+                corner_radius,
                 flip_h,
+                flip_v,
                 zoom,
                 brightness,
                 contrast,
@@ -2782,6 +2856,7 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 edge_blur_enabled,
                 edge_blur_radius,
                 audio_reactive_border,
+                deactivate_when_hidden,
             } => {
                 ui.label(RichText::new("Camera Device").size(11.5).color(palette().text_muted));
                 ui.horizontal(|ui| {
@@ -2810,6 +2885,19 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     }
                 });
                 ui.add_space(4.0);
+                let cur_pr = streamox_engine::WebcamResolutionPreset::from_code(resolution_preset);
+                egui::ComboBox::from_id_salt("insp_cam_res")
+                    .selected_text(cur_pr.label())
+                    .width(full_w)
+                    .show_ui(ui, |ui| {
+                        for pr in streamox_engine::WebcamResolutionPreset::ALL {
+                            if ui.selectable_label(cur_pr == pr, pr.label()).clicked() {
+                                *resolution_preset = pr.as_code().to_string();
+                                dirty = true;
+                            }
+                        }
+                    });
+                ui.add_space(4.0);
                 ui.label(RichText::new("Mask Shape").size(11.5).color(palette().text_muted));
                 ui.horizontal_wrapped(|ui| {
                     for sh in WebcamShape::all() {
@@ -2819,8 +2907,11 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                         }
                     }
                 });
+                dirty |= ui.add(egui::Slider::new(corner_radius, 0.0..=64.0).text("Radius")).changed();
                 ui.add_space(4.0);
                 dirty |= ui.checkbox(flip_h, "Mirror horizontally").changed();
+                dirty |= ui.checkbox(flip_v, "Flip vertically").changed();
+                dirty |= ui.checkbox(deactivate_when_hidden, "Deactivate when hidden").changed();
                 dirty |= ui.add(egui::Slider::new(zoom, 1.0..=3.0).text("Zoom")).changed();
                 dirty |= ui.add(egui::Slider::new(brightness, -0.5..=0.5).text("Bright")).changed();
                 dirty |= ui.add(egui::Slider::new(contrast, 0.5..=2.0).text("Contrast")).changed();
@@ -2858,6 +2949,40 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                     dirty |= ui.add(egui::Slider::new(edge_blur_radius, 0.25..=0.85).text("Focus")).changed();
                 }
                 dirty |= ui.checkbox(audio_reactive_border, "Audio-Reactive Mic Border").changed();
+            }
+            WidgetKind::PhoneCameraWidget {
+                port,
+                rotation_deg,
+                flip_h,
+                corner_radius,
+                deactivate_when_hidden,
+            } => {
+                let lan_ip = streamox_engine::detect_lan_ip();
+                let payload = streamox_engine::format_phone_cam_qr_payload(&lan_ip, *port);
+                ui.label(
+                    RichText::new(format!("LAN Receiver: {lan_ip}:{port}"))
+                        .monospace()
+                        .size(11.5)
+                        .color(palette().accent_hover),
+                );
+                ui.add_space(4.0);
+                crate::ui::remote_modal::paint_qr(ui, &payload, 118.0);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Port").size(11.5).color(palette().text_muted));
+                    dirty |= ui.add(egui::DragValue::new(port).range(1024..=65535)).changed();
+                });
+                ui.horizontal(|ui| {
+                    for deg in [0u16, 90, 180, 270] {
+                        if tool_button(ui, &format!("{deg}°"), *rotation_deg == deg).clicked() {
+                            *rotation_deg = deg;
+                            dirty = true;
+                        }
+                    }
+                });
+                dirty |= ui.checkbox(flip_h, "Mirror horizontally").changed();
+                dirty |= ui.add(egui::Slider::new(corner_radius, 0.0..=64.0).text("Radius")).changed();
+                dirty |= ui.checkbox(deactivate_when_hidden, "Deactivate when hidden").changed();
             }
             WidgetKind::PollWidget { title, accent_color } => {
                 dirty |= ui.add(egui::TextEdit::singleline(title).desired_width(full_w)).changed();
@@ -3061,15 +3186,22 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 }
             }
             WidgetKind::DisplayCapture { monitor_index, capture_cursor } => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Monitor").size(11.5).color(palette().text_muted));
-                    for idx in 0..4u32 {
-                        if ghost_toggle(ui, &format!("{}", idx + 1), *monitor_index == idx).clicked() {
-                            *monitor_index = idx;
-                            dirty = true;
+                let mons = &app.monitors;
+                let cur_lbl = mons
+                    .iter()
+                    .find(|m| m.index == *monitor_index)
+                    .map(|m| m.display_label())
+                    .unwrap_or_else(|| format!("Monitor {}", *monitor_index + 1));
+                egui::ComboBox::from_id_salt("insp_display_mon")
+                    .selected_text(cur_lbl)
+                    .width(full_w)
+                    .show_ui(ui, |ui| {
+                        for m in mons {
+                            if ui.selectable_value(monitor_index, m.index, m.display_label()).clicked() {
+                                dirty = true;
+                            }
                         }
-                    }
-                });
+                    });
                 dirty |= ui.checkbox(capture_cursor, "Capture cursor").changed();
             }
             WidgetKind::WindowCapture { title, exe_name, capture_cursor, .. } => {
@@ -3379,7 +3511,7 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
     if dirty {
         app.editor.dirty = true;
         app.sync_scene_audio_channels();
-        app.sync_preview_target();
+        app.sync_active_scene_capture_to_config();
     }
 }
 
@@ -3387,13 +3519,12 @@ fn sidebar_inspect_tab(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 // Floating Live Draw / Telestrator Toolbar (shown above 16:9 Stage when active)
 // ============================================================================
 
-const DRAW_SWATCHES: [(&str, &str); 6] = [
-    ("#3B82F6", "Cobalt"),
+const DRAW_SWATCHES: [(&str, &str); 5] = [
+    ("#FFFFFF", "White"),
     ("#EF4444", "Red"),
     ("#53FC18", "Kick Green"),
+    ("#3B82F6", "Electric Blue"),
     ("#FACC15", "Yellow"),
-    ("#FFFFFF", "White"),
-    ("#A855F7", "Purple"),
 ];
 
 fn draw_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
@@ -3408,7 +3539,7 @@ fn draw_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
 
-                    // 1. Tool selector
+                    // 1. Tool selector (Freehand Pen, Arrow, Rectangle/Highlight, Text, Eraser)
                     for tool in DrawTool::all() {
                         if tool_button(ui, tool.label(), app.draw_editor.tool == tool).clicked() {
                             app.draw_editor.tool = tool;
@@ -3417,7 +3548,7 @@ fn draw_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
                     ui.separator();
 
-                    // 2. 6 crisp color swatches + custom color picker
+                    // 2. Quick color swatches (White, Red, Kick Green, Electric Blue, Yellow) + custom picker
                     for (hex, tip) in DRAW_SWATCHES {
                         let col = parse_hex_color(hex);
                         let selected = app.draw_editor.color.eq_ignore_ascii_case(hex);
@@ -3437,27 +3568,23 @@ fn draw_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
                     ui.separator();
 
-                    // 3. Thickness selector (Thin 2px / Med 4px / Bold 8px)
-                    for (lbl, th) in [("2px", 2.0_f32), ("4px", 4.0_f32), ("8px", 8.0_f32)] {
-                        if tool_button(ui, lbl, (app.draw_editor.thickness - th).abs() < 0.5).clicked() {
-                            app.draw_editor.thickness = th;
-                        }
-                    }
+                    // 3. Smooth Brush Size slider (2px–16px)
+                    ui.label(RichText::new("Size").size(11.0).color(p.text_muted));
+                    ui.add(
+                        egui::Slider::new(&mut app.draw_editor.thickness, 2.0..=16.0)
+                            .step_by(1.0)
+                            .suffix("px")
+                            .max_decimals(0),
+                    );
 
                     ui.separator();
 
-                    // 4. Stay vs Auto-Fade (5s)
-                    if tool_button(ui, "Stay", !app.draw_editor.auto_fade)
-                        .on_hover_text("Keep drawings persistent in the scene")
+                    // 4. Auto-Fade (5s) toggle
+                    if tool_button(ui, "Auto-Fade (5s)", app.draw_editor.auto_fade)
+                        .on_hover_text("Telestrator mode: strokes smoothly fade out after 5 seconds (click to toggle persistent)")
                         .clicked()
                     {
-                        app.draw_editor.auto_fade = false;
-                    }
-                    if tool_button(ui, "Auto-Fade 5s", app.draw_editor.auto_fade)
-                        .on_hover_text("Broadcast telestrator mode: strokes smoothly fade out after 5 seconds")
-                        .clicked()
-                    {
-                        app.draw_editor.auto_fade = true;
+                        app.draw_editor.auto_fade = !app.draw_editor.auto_fade;
                     }
 
                     if app.draw_editor.tool == DrawTool::QuickText {
@@ -3466,24 +3593,27 @@ fn draw_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui) {
 
                     ui.separator();
 
-                    // 5. Undo / Clear / Save to Scene
+                    // 5. Undo (Ctrl+Z) / Clear All (C) / Save / Close
                     if tool_button(ui, "Undo", false)
                         .on_hover_text("Undo last stroke (Ctrl+Z)")
                         .clicked()
                     {
                         app.undo_drawing();
                     }
-                    if tool_button(ui, "Clear", false)
-                        .on_hover_text("Clear all drawings (Ctrl+Shift+X)")
+                    if tool_button(ui, "Clear All", false)
+                        .on_hover_text("Clear all drawings (C or Ctrl+Shift+X)")
                         .clicked()
                     {
                         app.clear_all_drawings();
                     }
-                    if cta_button(ui, "Save to Scene", ACCENT, ACCENT_TEXT, vec2(96.0, 26.0))
+                    if cta_button(ui, "Save", p.accent, p.accent_text, vec2(54.0, 24.0))
                         .on_hover_text("Persist current drawings into scene.json")
                         .clicked()
                     {
                         app.save_drawings_to_scene();
+                    }
+                    if icons::icon_button_tinted(ui, Icon::CloseX, 22.0, p.text_muted, p.text_primary, "Exit Draw Mode (Ctrl+D / F10)").clicked() {
+                        app.toggle_draw_mode();
                     }
                 });
             });
@@ -3567,6 +3697,13 @@ fn stage_context_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bo
                 app.toggle_studio_mode();
             }
 
+            if icons::icon_label_button(ui, Icon::Pen, tr(lang, "quick_scene_btn"), 24.0, app.quick_scene.open)
+                .on_hover_text("Off-air Quick Scene / Note Composer (Ctrl+Shift+Q)")
+                .clicked()
+            {
+                app.quick_scene.open = true;
+            }
+
             let edit_icon = if app.editor.edit_mode { Icon::LockOpen } else { Icon::LockClosed };
             if icons::icon_button(
                 ui,
@@ -3583,7 +3720,10 @@ fn stage_context_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bo
                 }
             }
 
-            if icons::icon_button(ui, Icon::Pen, 24.0, app.draw_editor.enabled, "Live Draw / Telestrator (F10)").clicked() {
+            if icons::icon_label_button(ui, Icon::Pen, "Draw", 24.0, app.draw_editor.enabled)
+                .on_hover_text("On-Stream Telestrator / Draw Tool (Ctrl+D or F10)")
+                .clicked()
+            {
                 app.toggle_draw_mode();
             }
 
@@ -3637,7 +3777,7 @@ fn stage_context_toolbar(app: &mut StreamOxApp, ui: &mut egui::Ui, is_bottom: bo
                         }
                         ui.separator();
                     }
-                    if ui.checkbox(&mut app.editor.snap_to_grid, "Snap to 20px Grid").changed() {}
+                    ui.checkbox(&mut app.editor.snap_to_grid, "Snap to 20px Grid").changed();
                     let mut prev_on = app.config.preview_enabled;
                     if ui.checkbox(&mut prev_on, "Live Preview Capture").changed() {
                         app.toggle_preview();

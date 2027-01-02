@@ -182,20 +182,22 @@ impl ReplayBuffer {
         ];
         match config.capture_backend {
             CaptureBackend::GdiGrab => {
-                let target = match config.capture_window.trim() {
-                    "" => "desktop".to_string(),
-                    win => format!("title={win}"),
-                };
-                args.extend([
-                    "-f".into(),
-                    "gdigrab".into(),
-                    "-framerate".into(),
-                    fps.to_string(),
-                    "-draw_mouse".into(),
-                    "1".into(),
-                    "-i".into(),
-                    target,
-                ]);
+                let win = config.capture_window.trim();
+                if win.is_empty() {
+                    let mon = crate::monitors::resolve_active_monitor(config.capture_monitor);
+                    args.extend(crate::monitors::gdigrab_desktop_args(fps, &mon));
+                } else {
+                    args.extend([
+                        "-f".into(),
+                        "gdigrab".into(),
+                        "-framerate".into(),
+                        fps.to_string(),
+                        "-draw_mouse".into(),
+                        "1".into(),
+                        "-i".into(),
+                        format!("title={win}"),
+                    ]);
+                }
             }
             CaptureBackend::DdaGrab => {
                 args.extend([

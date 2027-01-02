@@ -355,6 +355,7 @@ impl Default for CommandEngine {
 impl CommandEngine {
     /// Evaluates an incoming chat command against `CommandsStore`.
     /// Also supports mod counter adjustments: `!deaths reset` and `!deaths set 10`.
+    #[allow(clippy::too_many_arguments)]
     pub fn execute<F>(
         &mut self,
         store: &mut CommandsStore,
@@ -424,11 +425,7 @@ impl CommandEngine {
             ));
         }
 
-        if cmd.response.contains("$(count)") || cmd.response.contains("{count}") {
-            cmd.count = cmd.count.saturating_add(1);
-        } else {
-            cmd.count = cmd.count.saturating_add(1);
-        }
+        cmd.count = cmd.count.saturating_add(1);
         self.global_cd.insert(key.clone(), now);
         self.user_cd.insert((key, user_key), now);
 

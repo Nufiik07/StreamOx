@@ -41,7 +41,7 @@ pub struct AiActionEntry {
 }
 
 fn coord_x(v: f32) -> f32 {
-    if v <= 1.5 && v >= 0.0 {
+    if (0.0..=1.5).contains(&v) {
         (v * CANVAS_W).clamp(0.0, CANVAS_W - 20.0)
     } else {
         v.clamp(0.0, CANVAS_W - 20.0)
@@ -49,7 +49,7 @@ fn coord_x(v: f32) -> f32 {
 }
 
 fn coord_y(v: f32) -> f32 {
-    if v <= 1.5 && v >= 0.0 {
+    if (0.0..=1.5).contains(&v) {
         (v * CANVAS_H).clamp(0.0, CANVAS_H - 20.0)
     } else {
         v.clamp(0.0, CANVAS_H - 20.0)
@@ -176,15 +176,18 @@ fn build_widget_kind_from_args(kind: &str, args: &Value) -> Result<WidgetKind, S
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            resolution_preset: "auto".into(),
             shape: args
                 .get("shape")
                 .and_then(|v| v.as_str())
                 .map(parse_webcam_shape)
                 .unwrap_or(WebcamShape::RoundedCard),
+            corner_radius: 12.0,
             flip_h: args
                 .get("flip_h")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            flip_v: false,
             zoom: 1.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -200,6 +203,7 @@ fn build_widget_kind_from_args(kind: &str, args: &Value) -> Result<WidgetKind, S
             edge_blur_enabled: false,
             edge_blur_radius: 0.55,
             audio_reactive_border: false,
+            deactivate_when_hidden: true,
         },
         "chat" | "chat_box" | "live_chat" => WidgetKind::default_chat_box(
             args.get("max_messages").and_then(|v| v.as_u64()).unwrap_or(10) as usize,
@@ -583,6 +587,9 @@ impl StreamOxApp {
         };
         if name != "streamox_get_state" {
             self.push_ai_log(source, name, summary, res.is_ok());
+        }
+        if res.is_ok() {
+            self.notify_mcp_command();
         }
         res.map(|mut v| {
             sanitize_mcp_value(&mut v);
@@ -982,8 +989,11 @@ impl StreamOxApp {
                     }
                     let cam = sc.add_widget(WidgetKind::WebcamWidget {
                         device_name: String::new(),
+                        resolution_preset: "auto".into(),
                         shape: WebcamShape::RoundedCard,
+                        corner_radius: 12.0,
                         flip_h: false,
+                        flip_v: false,
                         zoom: 1.0,
                         brightness: 0.0,
                         contrast: 1.0,
@@ -996,6 +1006,7 @@ impl StreamOxApp {
                         edge_blur_enabled: false,
                         edge_blur_radius: 0.55,
                         audio_reactive_border: false,
+                        deactivate_when_hidden: true,
                     });
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == cam) {
                         w.x = 40.0; w.y = 40.0; w.width = 1320.0; w.height = 742.0;
@@ -1082,8 +1093,11 @@ impl StreamOxApp {
                     }
                     let cam = sc.add_widget(WidgetKind::WebcamWidget {
                         device_name: String::new(),
+                        resolution_preset: "auto".into(),
                         shape: WebcamShape::RoundedCard,
+                        corner_radius: 12.0,
                         flip_h: false,
+                        flip_v: false,
                         zoom: 1.0,
                         brightness: 0.0,
                         contrast: 1.0,
@@ -1096,6 +1110,7 @@ impl StreamOxApp {
                         edge_blur_enabled: false,
                         edge_blur_radius: 0.55,
                         audio_reactive_border: false,
+                        deactivate_when_hidden: true,
                     });
                     if let Some(w) = sc.widgets.iter_mut().find(|w| w.id == cam) {
                         w.x = 1520.0; w.y = 740.0; w.width = 360.0; w.height = 280.0;
@@ -1406,9 +1421,11 @@ mod tests {
     #[test]
     fn ai_director_undo_snapshot_restores_scenes_and_config_cleanly() {
         let mut scenes = SceneCollection::default();
-        let mut cfg = AppConfig::default();
-        cfg.bitrate_kbps = 6000;
-        cfg.mic_ai_noise_cancel = false;
+        let mut cfg = AppConfig {
+            bitrate_kbps: 6000,
+            mic_ai_noise_cancel: false,
+            ..Default::default()
+        };
 
         // Capture undo snapshot before AI changes
         let snap = AiUndoSnapshot {

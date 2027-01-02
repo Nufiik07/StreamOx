@@ -472,6 +472,58 @@ impl GameCaptureMode {
     }
 }
 
+/// OBS-parity per-channel Audio Monitoring mode (`Off`, `MonitorOnly`, `MonitorAndOutput`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioMonitorMode {
+    /// Route to stream & recording output only (no headphone monitoring).
+    #[default]
+    Off,
+    /// Hear in headphones / monitoring device ONLY; mute from stream & recording output.
+    MonitorOnly,
+    /// Hear in headphones / monitoring device AND send to stream & recording output.
+    MonitorAndOutput,
+}
+
+impl AudioMonitorMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::MonitorOnly, Self::MonitorAndOutput];
+
+    #[inline]
+    pub fn sends_to_monitor(self) -> bool {
+        matches!(self, Self::MonitorOnly | Self::MonitorAndOutput)
+    }
+
+    #[inline]
+    pub fn sends_to_output(self) -> bool {
+        matches!(self, Self::Off | Self::MonitorAndOutput)
+    }
+
+    /// 1-click headphone toggle: `Off` <-> `MonitorAndOutput` (and `MonitorOnly` -> `Off`).
+    #[inline]
+    pub fn toggle_quick(self) -> Self {
+        match self {
+            Self::Off => Self::MonitorAndOutput,
+            Self::MonitorOnly | Self::MonitorAndOutput => Self::Off,
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Off => "monitor_off",
+            Self::MonitorOnly => "monitor_only",
+            Self::MonitorAndOutput => "monitor_and_output",
+        }
+    }
+
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Off => "Monitor Off",
+            Self::MonitorOnly => "Monitor Only (mute output)",
+            Self::MonitorAndOutput => "Monitor and Output",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioChannelConfig {
@@ -482,6 +534,8 @@ pub struct AudioChannelConfig {
     pub muted: bool,
     /// When false, routed to Live Track 1 only and excluded from Twitch VOD Track 2.
     pub vod_track: bool,
+    /// OBS-parity per-channel Audio Monitoring routing mode (defaults to `Off`).
+    pub monitor_mode: AudioMonitorMode,
     /// Optional window title targeted by per-application WASAPI Process Loopback.
     pub window_title: String,
     /// Optional Win32 window class targeted when `match_priority == SameClass`.
@@ -503,6 +557,7 @@ impl Default for AudioChannelConfig {
             gain_pct: 100.0,
             muted: false,
             vod_track: true,
+            monitor_mode: AudioMonitorMode::Off,
             window_title: String::new(),
             window_class: String::new(),
             match_priority: WindowMatchPriority::SameExecutable,
@@ -1809,7 +1864,7 @@ pub fn write_string_resilient(path: &Path, content: &str) -> anyhow::Result<Path
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "write failed")))
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("write failed")))
     };
 
     match try_write_target(path) {
@@ -2083,6 +2138,181 @@ impl Default for ChatReadabilityConfig {
     }
 }
 
+/// Per-event chat highlight & sound ping configuration (Donation, Kicks, Sub, Bits/SuperChat, @Mention).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatHighlightRule {
+    pub enabled: bool,
+    pub color_hex: String,
+    /// Duration in seconds (`0.0..=15.0`, default `5.0`) of animated glow/pulse before settling to static tint.
+    pub pulse_secs: f32,
+    pub ping_enabled: bool,
+    pub ping_volume: f32,
+    pub custom_wav_path: String,
+}
+
+impl Default for ChatHighlightRule {
+    fn default() -> Self {
+        Self::for_kind(crate::events::ChatHighlightKind::Donation)
+    }
+}
+
+impl ChatHighlightRule {
+    pub fn for_kind(kind: crate::events::ChatHighlightKind) -> Self {
+        Self {
+            enabled: true,
+            color_hex: kind.default_color_hex().to_string(),
+            pulse_secs: 5.0,
+            ping_enabled: !matches!(kind, crate::events::ChatHighlightKind::MentionOrQuestion),
+            ping_volume: 0.70,
+            custom_wav_path: String::new(),
+        }
+    }
+
+    /// Returns `Some(0.0..=1.0)` animated glow pulse strength while `age_secs < pulse_secs`,
+    /// or `None` once the pulse timer has decayed into a clean static highlight tint.
+    pub fn pulse_intensity(&self, age_secs: f32) -> Option<f32> {
+        let dur = self.pulse_secs.clamp(0.0, 15.0);
+        if !self.enabled || dur <= 0.01 || age_secs < 0.0 || age_secs >= dur {
+            return None;
+        }
+        let fade = 1.0 - (age_secs / dur).clamp(0.0, 1.0);
+        let wave = 0.55 + 0.45 * (age_secs * 5.2).sin().abs();
+        Some((fade * wave).clamp(0.0, 1.0))
+    }
+}
+
+/// Complete per-event highlight & ping alert settings persisted in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatHighlightsConfig {
+    pub donation: ChatHighlightRule,
+    pub kicks: ChatHighlightRule,
+    pub subscription: ChatHighlightRule,
+    pub bits_superchat: ChatHighlightRule,
+    pub mention: ChatHighlightRule,
+    pub show_highlights_on_overlay: bool,
+}
+
+impl Default for ChatHighlightsConfig {
+    fn default() -> Self {
+        use crate::events::ChatHighlightKind as K;
+        Self {
+            donation: ChatHighlightRule::for_kind(K::Donation),
+            kicks: ChatHighlightRule::for_kind(K::Kicks),
+            subscription: ChatHighlightRule::for_kind(K::Subscription),
+            bits_superchat: ChatHighlightRule::for_kind(K::BitsOrSuperChat),
+            mention: ChatHighlightRule::for_kind(K::MentionOrQuestion),
+            show_highlights_on_overlay: true,
+        }
+    }
+}
+
+impl ChatHighlightsConfig {
+    pub fn rule(&self, kind: crate::events::ChatHighlightKind) -> &ChatHighlightRule {
+        use crate::events::ChatHighlightKind as K;
+        match kind {
+            K::Donation => &self.donation,
+            K::Kicks => &self.kicks,
+            K::Subscription => &self.subscription,
+            K::BitsOrSuperChat => &self.bits_superchat,
+            K::MentionOrQuestion => &self.mention,
+        }
+    }
+
+    pub fn rule_mut(&mut self, kind: crate::events::ChatHighlightKind) -> &mut ChatHighlightRule {
+        use crate::events::ChatHighlightKind as K;
+        match kind {
+            K::Donation => &mut self.donation,
+            K::Kicks => &mut self.kicks,
+            K::Subscription => &mut self.subscription,
+            K::BitsOrSuperChat => &mut self.bits_superchat,
+            K::MentionOrQuestion => &mut self.mention,
+        }
+    }
+}
+
+/// Optional offline local `.png` badge icon overrides (`Settings -> Chat -> Badges`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomBadgeIconsConfig {
+    pub broadcaster_png: String,
+    pub moderator_png: String,
+    pub vip_png: String,
+    pub subscriber_png: String,
+}
+
+/// Strictly opt-in third-party donation & tip listeners (ALL disabled by default = 0 sockets, 0 threads, 0 KB RAM).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DonationIntegrationsConfig {
+    pub streamelements_enabled: bool,
+    pub streamelements_jwt: String,
+    pub streamlabs_enabled: bool,
+    pub streamlabs_socket_token: String,
+    pub custom_webhook_enabled: bool,
+    pub custom_webhook_port: u16,
+}
+
+impl Default for DonationIntegrationsConfig {
+    fn default() -> Self {
+        Self {
+            streamelements_enabled: false,
+            streamelements_jwt: String::new(),
+            streamlabs_enabled: false,
+            streamlabs_socket_token: String::new(),
+            custom_webhook_enabled: false,
+            custom_webhook_port: 9850,
+        }
+    }
+}
+
+impl DonationIntegrationsConfig {
+    pub fn any_enabled(&self) -> bool {
+        (self.streamelements_enabled && !self.streamelements_jwt.trim().is_empty())
+            || (self.streamlabs_enabled && !self.streamlabs_socket_token.trim().is_empty())
+            || self.custom_webhook_enabled
+    }
+}
+
+/// Default StreamOx Discord Application Client ID for Rich Presence (user-editable).
+pub const DEFAULT_STREAMOX_DISCORD_APP_ID: &str = "1348572910456832010";
+
+/// Native Windows Named Pipe Discord Rich Presence + Streamer Mode Hotkey configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordRpcConfig {
+    pub enabled: bool,
+    pub client_id: String,
+    pub stream_url_override: String,
+    pub custom_status_text: String,
+    pub show_live_thumbnail: bool,
+    pub show_elapsed_time: bool,
+    pub show_watch_live_button: bool,
+    pub show_streamox_github_button: bool,
+    pub show_when_off_air: bool,
+    pub auto_streamer_mode_hotkey: bool,
+    pub streamer_mode_hotkey: String,
+}
+
+impl Default for DiscordRpcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            client_id: DEFAULT_STREAMOX_DISCORD_APP_ID.to_string(),
+            stream_url_override: String::new(),
+            custom_status_text: String::new(),
+            show_live_thumbnail: true,
+            show_elapsed_time: true,
+            show_watch_live_button: true,
+            show_streamox_github_button: true,
+            show_when_off_air: true,
+            auto_streamer_mode_hotkey: false,
+            streamer_mode_hotkey: "Ctrl+Alt+Shift+F12".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -2129,6 +2359,8 @@ pub struct AppConfig {
     // Audio & Pro Mic DSP (v0.10 + v1.4 Real WASAPI Engine)
     pub audio_device: Option<String>,
     pub desktop_audio_device: Option<String>,
+    /// Selected Windows WASAPI playback device for low-latency audio monitoring (`None` = Default Playback Device).
+    pub monitoring_device_id: Option<String>,
     pub audio_bitrate_kbps: u32,
     pub mic_muted: bool,
     pub mic_monitor_enabled: bool,
@@ -2172,6 +2404,8 @@ pub struct AppConfig {
     pub auto_pause_minimized: bool,
     /// 1-Click Performance Mode: disables live canvas preview rendering while keeping Stream/Record/Audio/Chat at full speed.
     pub performance_mode: bool,
+    /// Caps live stage preview to 960×540 @ 30 FPS while streaming (actual stream stays full 1080p60) + 85 MB RAM watchdog.
+    pub ultra_low_ram_mode: bool,
     pub composite_overlays_into_stream: bool,
     pub github_update_repo: String,
     pub check_updates_on_startup: bool,
@@ -2213,6 +2447,10 @@ pub struct AppConfig {
     pub chat_popout_compact: bool,
     pub chat_show_timestamps: bool,
     pub chat_readability: ChatReadabilityConfig,
+    pub chat_highlights: ChatHighlightsConfig,
+    pub custom_badge_icons: CustomBadgeIconsConfig,
+    pub donation_integrations: DonationIntegrationsConfig,
+    pub discord_rpc: DiscordRpcConfig,
 
     // Mobile Remote & 1-Monitor Ghost HUD (v0.3 + customizable layout)
     pub remote_enabled: bool,
@@ -2257,6 +2495,7 @@ pub struct AppConfig {
     pub emotes_bttv_enabled: bool,
     pub emotes_ffz_enabled: bool,
     pub soundboard_open: bool,
+    pub show_achievement_notifications: bool,
 
     // Dashboard stream info
     pub stream_title: String,
@@ -2267,6 +2506,7 @@ pub struct AppConfig {
     pub title_presets: Vec<TitlePreset>,
     pub macros: Vec<StudioMacro>,
     pub profiles: Vec<StreamProfile>,
+    pub kick_chatroom_cache: std::collections::HashMap<String, u64>,
 }
 
 impl Default for AppConfig {
@@ -2302,6 +2542,7 @@ impl Default for AppConfig {
             capture_window: String::new(),
             audio_device: None,
             desktop_audio_device: None,
+            monitoring_device_id: None,
             audio_bitrate_kbps: 160,
             mic_muted: false,
             mic_monitor_enabled: false,
@@ -2332,6 +2573,7 @@ impl Default for AppConfig {
             preview_fps: 30,
             auto_pause_minimized: true,
             performance_mode: false,
+            ultra_low_ram_mode: true,
             composite_overlays_into_stream: true,
             github_update_repo: "Nufiik07/streamox".into(),
             check_updates_on_startup: true,
@@ -2365,6 +2607,10 @@ impl Default for AppConfig {
             chat_popout_compact: false,
             chat_show_timestamps: true,
             chat_readability: ChatReadabilityConfig::default(),
+            chat_highlights: ChatHighlightsConfig::default(),
+            custom_badge_icons: CustomBadgeIconsConfig::default(),
+            donation_integrations: DonationIntegrationsConfig::default(),
+            discord_rpc: DiscordRpcConfig::default(),
             remote_enabled: false,
             remote_port: 8787,
             ghost_hud_enabled: false,
@@ -2403,6 +2649,7 @@ impl Default for AppConfig {
             emotes_bttv_enabled: true,
             emotes_ffz_enabled: true,
             soundboard_open: false,
+            show_achievement_notifications: true,
             stream_title: String::new(),
             stream_category: String::new(),
             stream_tags: String::new(),
@@ -2410,6 +2657,7 @@ impl Default for AppConfig {
             title_presets: default_title_presets(),
             macros: default_macros(),
             profiles: default_profiles(),
+            kick_chatroom_cache: std::collections::HashMap::new(),
         }
     }
 }
@@ -2436,11 +2684,10 @@ impl AppConfig {
                 }
                 cfg
             }
-            None => {
-                let mut cfg = Self::default();
-                cfg.language = crate::i18n::detect_os_language();
-                cfg
-            }
+            None => Self {
+                language: crate::i18n::detect_os_language(),
+                ..Self::default()
+            },
         }
     }
 
@@ -2697,18 +2944,20 @@ mod tests {
 
     #[test]
     fn toml_roundtrip() {
-        let mut c = AppConfig::default();
-        c.twitch_channel = "foo".into();
-        c.encoder = EncoderKind::Amf;
-        c.resolution = Resolution::P936;
-        c.audio_device = Some("Mic".into());
-        c.workspace_mode = WorkspaceMode::Dashboard;
-        c.startup_mode = WorkspaceMode::ChatOnly;
-        c.ingest_server = IngestServer::Prague;
-        c.chat_popout_open = true;
-        c.chat_dock_visible = false;
-        c.alert_duration_secs = 7.5;
-        c.stream_title = "Hello".into();
+        let c = AppConfig {
+            twitch_channel: "foo".into(),
+            encoder: EncoderKind::Amf,
+            resolution: Resolution::P936,
+            audio_device: Some("Mic".into()),
+            workspace_mode: WorkspaceMode::Dashboard,
+            startup_mode: WorkspaceMode::ChatOnly,
+            ingest_server: IngestServer::Prague,
+            chat_popout_open: true,
+            chat_dock_visible: false,
+            alert_duration_secs: 7.5,
+            stream_title: "Hello".into(),
+            ..Default::default()
+        };
         let s = toml::to_string_pretty(&c).unwrap();
         let back: AppConfig = toml::from_str(&s).unwrap();
         assert_eq!(c, back);
@@ -2727,8 +2976,10 @@ mod tests {
 
     #[test]
     fn rtmp_url_variants() {
-        let mut c = AppConfig::default();
-        c.stream_key = "live_abc".into();
+        let mut c = AppConfig {
+            stream_key: "live_abc".into(),
+            ..Default::default()
+        };
         assert_eq!(c.rtmp_url(), "rtmp://live.twitch.tv/app/live_abc?bandwidthtest=true");
         c.bandwidth_test = false;
         assert_eq!(c.rtmp_url(), "rtmp://live.twitch.tv/app/live_abc");
@@ -2757,17 +3008,19 @@ mod tests {
     #[test]
     fn all_six_themes_and_custom_theme_toml_roundtrip() {
         for preset in AppThemePreset::all() {
-            let mut c = AppConfig::default();
-            c.theme_preset = preset;
-            c.custom_theme = CustomThemeConfig {
-                bg_base: "#0D0E1B".into(),
-                bg_panel: "#141629".into(),
-                accent: "#38BDF8".into(),
-                text_primary: "#F0F4FF".into(),
-                corner_radius: 0,
-                border_thickness: 2.0,
-                density: UiDensity::Compact,
-                base_layout: StudioLayoutKind::PixelArcade,
+            let c = AppConfig {
+                theme_preset: preset,
+                custom_theme: CustomThemeConfig {
+                    bg_base: "#0D0E1B".into(),
+                    bg_panel: "#141629".into(),
+                    accent: "#38BDF8".into(),
+                    text_primary: "#F0F4FF".into(),
+                    corner_radius: 0,
+                    border_thickness: 2.0,
+                    density: UiDensity::Compact,
+                    base_layout: StudioLayoutKind::PixelArcade,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let s = toml::to_string_pretty(&c).unwrap();
@@ -2780,8 +3033,10 @@ mod tests {
     #[test]
     fn workspace_layout_presets_and_roundtrip() {
         for preset in LayoutPreset::all() {
-            let mut c = AppConfig::default();
-            c.layout = WorkspaceLayoutConfig::from_preset(preset);
+            let mut c = AppConfig {
+                layout: WorkspaceLayoutConfig::from_preset(preset),
+                ..Default::default()
+            };
             c.layout.chat_width = 385.0;
             c.layout.sidebar_width = 272.0;
             let s = toml::to_string_pretty(&c).unwrap();
@@ -2883,10 +3138,12 @@ mod tests {
 
     #[test]
     fn global_panic_snapshot_mutes_all_and_restores_cleanly() {
-        let mut cfg = AppConfig::default();
-        cfg.mic_muted = false;
+        let mut cfg = AppConfig {
+            mic_muted: false,
+            privacy_masks_enabled: false,
+            ..Default::default()
+        };
         cfg.irl.map_hidden = false;
-        cfg.privacy_masks_enabled = false;
         let orig_channels = cfg.audio_channels.clone();
 
         let snap = PanicRestoreSnapshot::capture(&cfg, "scene-gaming", true);
@@ -3008,5 +3265,59 @@ mod tests {
             ..Default::default()
         };
         assert!(!disabled.should_trigger_alert(150));
+    }
+
+    #[test]
+    fn audio_monitor_mode_serde_backward_compat_defaults_to_off() {
+        // Legacy TOML missing both `monitor_mode` and `monitoring_device_id` must deserialize cleanly
+        let legacy_toml = r#"
+            [[audio_channels]]
+            id = "mic"
+            label = "Mic/Aux"
+            exe_name = ""
+            gain_pct = 100.0
+            muted = false
+            vod_track = true
+        "#;
+        let cfg: AppConfig = toml::from_str(legacy_toml).expect("parse legacy audio config");
+        assert!(cfg.monitoring_device_id.is_none());
+        assert_eq!(cfg.audio_channels.len(), 1);
+        assert_eq!(cfg.audio_channels[0].monitor_mode, AudioMonitorMode::Off);
+        assert_eq!(AudioMonitorMode::Off.toggle_quick(), AudioMonitorMode::MonitorAndOutput);
+        assert_eq!(AudioMonitorMode::MonitorAndOutput.toggle_quick(), AudioMonitorMode::Off);
+        assert_eq!(AudioMonitorMode::MonitorOnly.toggle_quick(), AudioMonitorMode::Off);
+    }
+
+    #[test]
+    fn highlight_pulse_decay_and_config_serde_backward_compat() {
+        use crate::events::{match_kick_sub_badge, ChatHighlightKind, KickSubBadgeTier};
+
+        // 1. Kick subscriber_badges tier matching picks highest months <= count, None on empty
+        let tiers = vec![
+            KickSubBadgeTier { months: 1, image_url: "https://cdn.kick.com/1m.png".into() },
+            KickSubBadgeTier { months: 6, image_url: "https://cdn.kick.com/6m.png".into() },
+            KickSubBadgeTier { months: 12, image_url: "https://cdn.kick.com/12m.png".into() },
+        ];
+        assert!(match_kick_sub_badge(&[], 12).is_none());
+        assert!(match_kick_sub_badge(&tiers, 0).is_none());
+        assert_eq!(match_kick_sub_badge(&tiers, 1).unwrap().months, 1);
+        assert_eq!(match_kick_sub_badge(&tiers, 8).unwrap().months, 6);
+        assert_eq!(match_kick_sub_badge(&tiers, 24).unwrap().months, 12);
+
+        // 2. Highlight pulse timer decays smoothly and settles to None after duration_secs
+        let rule = ChatHighlightRule::for_kind(ChatHighlightKind::Donation);
+        assert_eq!(rule.color_hex, "#FFB800");
+        assert!(rule.pulse_intensity(0.5).is_some());
+        assert!(rule.pulse_intensity(4.9).is_some());
+        assert!(rule.pulse_intensity(5.0).is_none());
+        assert!(rule.pulse_intensity(12.0).is_none());
+
+        // 3. Legacy TOML without chat_highlights / custom_badge_icons deserializes with full defaults
+        let cfg: AppConfig = toml::from_str("fps = 60\n").expect("legacy parse");
+        assert!(cfg.chat_highlights.donation.enabled);
+        assert_eq!(cfg.chat_highlights.kicks.color_hex, "#53FC18");
+        assert_eq!(cfg.chat_highlights.subscription.color_hex, "#9146FF");
+        assert!(cfg.chat_highlights.show_highlights_on_overlay);
+        assert!(cfg.custom_badge_icons.moderator_png.is_empty());
     }
 }

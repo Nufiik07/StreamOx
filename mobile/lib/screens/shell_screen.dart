@@ -10,6 +10,7 @@ import '../models/streamox_models.dart';
 import '../services/broadcast_engine.dart';
 import '../services/streamox_client.dart';
 import '../theme/streamox_theme.dart';
+import 'camera_tab.dart';
 import 'chat_tab.dart';
 import 'connect_screen.dart';
 import 'deck_tab.dart';
@@ -49,6 +50,7 @@ class _ShellScreenState extends State<ShellScreen> {
     final tabs = [
       HomeTab(client: c, broadcast: widget.broadcast),
       DeckTab(client: c),
+      CameraTab(client: c),
       IrlTab(client: c, broadcast: widget.broadcast),
       ChatTab(client: c),
       SettingsTab(client: c),
@@ -57,6 +59,7 @@ class _ShellScreenState extends State<ShellScreen> {
     final navItems = [
       (CupertinoIcons.house, CupertinoIcons.house_fill, trMob(c.lang, 'home')),
       (CupertinoIcons.square_grid_2x2, CupertinoIcons.square_grid_2x2_fill, trMob(c.lang, 'deck')),
+      (CupertinoIcons.camera, CupertinoIcons.camera_fill, 'Camera'),
       (CupertinoIcons.video_camera, CupertinoIcons.video_camera_solid, trMob(c.lang, 'irl')),
       (CupertinoIcons.chat_bubble_2, CupertinoIcons.chat_bubble_2_fill, trMob(c.lang, 'chat')),
       (CupertinoIcons.slider_horizontal_3, CupertinoIcons.slider_horizontal_3, trMob(c.lang, 'settings')),

@@ -1436,7 +1436,7 @@ fn activity_feed_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
         }
 
         ui.add_space(8.0);
-        let feed_h = (ui.available_height().max(260.0)).min(460.0);
+        let feed_h = ui.available_height().clamp(260.0, 460.0);
         egui::ScrollArea::vertical()
             .id_salt("activity_feed_scroll")
             .max_height(feed_h)

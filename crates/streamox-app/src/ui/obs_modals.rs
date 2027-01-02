@@ -148,6 +148,8 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
     let mut do_ok = false;
     let mut do_cancel = false;
     let mut do_defaults = false;
+    let mut do_refresh_cams = false;
+    let phone_connected = app.phone_cam.is_connected();
     let mut do_refresh_windows = false;
     let mut pick_file_path: Option<String> = None;
     let mut fire_test_alert_kind: Option<AlertKind> = None;
@@ -262,6 +264,14 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                         ) {
                             ui.painter().image(tex, fit_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         }
+                    } else if let Some(tex) = stage_state.webcam_texture {
+                        if matches!(cur_widget.kind, WidgetKind::WebcamWidget { .. }) {
+                            ui.painter().image(tex, fit_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                    } else if let Some(tex) = stage_state.phone_cam_texture {
+                        if matches!(cur_widget.kind, WidgetKind::PhoneCameraWidget { .. }) {
+                            ui.painter().image(tex, fit_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
                     }
                     render_clean_surface_with_state(
                         ui.ctx(),
@@ -295,15 +305,30 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
 
                                 match &mut w.kind {
                                     WidgetKind::DisplayCapture { monitor_index, capture_cursor } => {
+                                        let mons = &app.monitors;
+                                        let cur_lbl = mons
+                                            .iter()
+                                            .find(|m| m.index == *monitor_index)
+                                            .map(|m| m.display_label())
+                                            .unwrap_or_else(|| format!("Monitor {}", *monitor_index + 1));
                                         prop_row(ui, "Monitor", |ui, cw| {
-                                            egui::ComboBox::from_id_salt("obs_prop_mon")
-                                                .selected_text(format!("Display {}", *monitor_index + 1))
-                                                .width(cw.min(220.0))
-                                                .show_ui(ui, |ui| {
-                                                    for i in 0..4u32 {
-                                                        ui.selectable_value(monitor_index, i, format!("Display {}", i + 1));
-                                                    }
-                                                });
+                                            ui.horizontal(|ui| {
+                                                egui::ComboBox::from_id_salt("obs_prop_mon")
+                                                    .selected_text(cur_lbl)
+                                                    .width((cw - 32.0).clamp(160.0, 290.0))
+                                                    .show_ui(ui, |ui| {
+                                                        for m in mons {
+                                                            ui.selectable_value(
+                                                                monitor_index,
+                                                                m.index,
+                                                                m.display_label(),
+                                                            );
+                                                        }
+                                                    });
+                                                if icons::icon_button(ui, Icon::Refresh, 24.0, false, "Refresh monitors").clicked() {
+                                                    do_refresh_windows = true;
+                                                }
+                                            });
                                         });
                                         prop_row(ui, "Cursor", |ui, _| {
                                             ui.checkbox(capture_cursor, "Capture Cursor");
@@ -564,20 +589,112 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
                                             ui.add(egui::DragValue::new(corner_radius).range(0.0..=64.0).suffix(" px"));
                                         });
                                     }
-                                    WidgetKind::WebcamWidget { device_name, flip_h, chroma_key_enabled, .. } => {
+                                    WidgetKind::WebcamWidget {
+                                        device_name,
+                                        resolution_preset,
+                                        shape,
+                                        corner_radius,
+                                        flip_h,
+                                        flip_v,
+                                        chroma_key_enabled,
+                                        deactivate_when_hidden,
+                                        ..
+                                    } => {
                                         prop_row(ui, "Device", |ui, cw| {
                                             egui::ComboBox::from_id_salt("obs_prop_cam")
                                                 .selected_text(if device_name.is_empty() { "Default Camera".into() } else { device_name.clone() })
-                                                .width(cw)
+                                                .width((cw - 32.0).max(120.0))
                                                 .show_ui(ui, |ui| {
                                                     for d in &video_devs {
                                                         ui.selectable_value(device_name, d.clone(), d);
                                                     }
                                                 });
+                                            if icons::icon_button(ui, Icon::Refresh, 24.0, false, "Refresh webcams").clicked() {
+                                                do_refresh_cams = true;
+                                            }
                                         });
-                                        prop_row(ui, "Video", |ui, _| {
-                                            ui.checkbox(flip_h, "Flip Horizontally");
+                                        prop_row(ui, tr(lang, "webcam_res_fps"), |ui, cw| {
+                                            let cur_preset = streamox_engine::WebcamResolutionPreset::from_code(resolution_preset);
+                                            egui::ComboBox::from_id_salt("obs_prop_cam_res")
+                                                .selected_text(cur_preset.label())
+                                                .width(cw)
+                                                .show_ui(ui, |ui| {
+                                                    for pr in streamox_engine::WebcamResolutionPreset::ALL {
+                                                        if ui.selectable_label(cur_preset == pr, pr.label()).clicked() {
+                                                            *resolution_preset = pr.as_code().to_string();
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        prop_row(ui, "Orientation", |ui, _| {
+                                            ui.checkbox(flip_h, tr(lang, "webcam_flip_h"));
+                                            ui.checkbox(flip_v, tr(lang, "webcam_flip_v"));
                                             ui.checkbox(chroma_key_enabled, "Chroma Key");
+                                        });
+                                        prop_row(ui, "Frame / Crop", |ui, _| {
+                                            for sh in streamox_overlay::WebcamShape::all() {
+                                                if tool_button(ui, sh.label(), *shape == sh).clicked() {
+                                                    *shape = sh;
+                                                }
+                                            }
+                                        });
+                                        prop_row(ui, tr(lang, "webcam_corner_radius"), |ui, _| {
+                                            ui.add(egui::Slider::new(corner_radius, 0.0..=64.0).suffix(" px"));
+                                        });
+                                        prop_row(ui, "Power", |ui, _| {
+                                            ui.checkbox(deactivate_when_hidden, tr(lang, "webcam_deactivate_hidden"));
+                                        });
+                                    }
+                                    WidgetKind::PhoneCameraWidget {
+                                        port,
+                                        rotation_deg,
+                                        flip_h,
+                                        corner_radius,
+                                        deactivate_when_hidden,
+                                    } => {
+                                        let lan_ip = streamox_engine::detect_lan_ip();
+                                        let payload = streamox_engine::format_phone_cam_qr_payload(&lan_ip, *port);
+                                        let connected = phone_connected;
+                                        prop_row(ui, "Status", |ui, _| {
+                                            let (col, txt) = if connected {
+                                                (EMERALD, "Connected — Live Phone Feed")
+                                            } else {
+                                                (AMBER, "Waiting for StreamOx Mobile...")
+                                            };
+                                            status_chip(ui, col, txt, p.text_primary);
+                                        });
+                                        prop_row(ui, "LAN IP / Port", |ui, _| {
+                                            ui.label(
+                                                RichText::new(format!("{lan_ip}:"))
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(p.accent_hover),
+                                            );
+                                            ui.add(egui::DragValue::new(port).range(1024..=65535));
+                                        });
+                                        prop_row(ui, "QR Pair", |ui, _| {
+                                            ui.vertical(|ui| {
+                                                crate::ui::remote_modal::paint_qr(ui, &payload, 132.0);
+                                                ui.label(
+                                                    RichText::new(tr(lang, "phone_cam_scan_hint"))
+                                                        .size(10.5)
+                                                        .color(p.text_muted),
+                                                );
+                                            });
+                                        });
+                                        prop_row(ui, tr(lang, "phone_cam_rotation"), |ui, _| {
+                                            for deg in [0u16, 90, 180, 270] {
+                                                if tool_button(ui, &format!("{deg}°"), *rotation_deg == deg).clicked() {
+                                                    *rotation_deg = deg;
+                                                }
+                                            }
+                                        });
+                                        prop_row(ui, "Options", |ui, _| {
+                                            ui.checkbox(flip_h, tr(lang, "webcam_flip_h"));
+                                            ui.checkbox(deactivate_when_hidden, tr(lang, "webcam_deactivate_hidden"));
+                                        });
+                                        prop_row(ui, tr(lang, "webcam_corner_radius"), |ui, _| {
+                                            ui.add(egui::Slider::new(corner_radius, 0.0..=64.0).suffix(" px"));
                                         });
                                     }
                                     WidgetKind::AudioInputSource { device_name, gain_pct, muted } => {
@@ -828,6 +945,9 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
     if do_refresh_windows {
         app.refresh_visible_windows();
     }
+    if do_refresh_cams {
+        app.refresh_video_devices();
+    }
 
     if let Some(kind) = fire_test_alert_kind {
         app.trigger_test_alert(kind);
@@ -904,11 +1024,29 @@ pub fn show_properties_modal(app: &mut StreamOxApp, ctx: &egui::Context) {
         }
         app.obs_classic.properties_widget_id = None;
     } else if do_ok {
+        let has_per_app_audio = app
+            .scenes
+            .active_scene()
+            .and_then(|s| s.find_widget(&wid))
+            .map(|w| {
+                matches!(
+                    w.kind,
+                    WidgetKind::AppAudioSource { .. }
+                        | WidgetKind::GameCapture {
+                            capture_audio: true,
+                            ..
+                        }
+                )
+            })
+            .unwrap_or(false);
         app.obs_classic.properties_backup = None;
         app.obs_classic.properties_widget_id = None;
         app.editor.dirty = true;
         app.sync_scene_audio_channels();
-        app.sync_preview_target();
+        app.sync_active_scene_capture_to_config();
+        if has_per_app_audio {
+            app.notify_per_app_audio();
+        }
         app.save_scenes_quiet();
     }
 }

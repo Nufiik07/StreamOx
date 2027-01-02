@@ -187,6 +187,8 @@ struct RawAuthorDetails {
     is_chat_moderator: bool,
     #[serde(rename = "isChatSponsor", default)]
     is_chat_sponsor: bool,
+    #[serde(rename = "isVerified", default)]
+    is_verified: bool,
 }
 
 fn parse_micros_units(raw: Option<&str>) -> Option<f32> {
@@ -214,6 +216,9 @@ pub fn parse_youtube_live_chat_response(raw: &str) -> anyhow::Result<YouTubeChat
         }
         if item.author_details.is_chat_sponsor {
             badges.push(ChatBadge::Subscriber);
+        }
+        if item.author_details.is_verified {
+            badges.push(ChatBadge::Verified);
         }
 
         let (text, sc_display, sc_units, sc_currency) = match item.snippet.kind.as_str() {

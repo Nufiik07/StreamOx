@@ -283,11 +283,10 @@ mod win_impl {
             let mut wr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             if GetWindowRect(hwnd, &mut wr) != 0 {
                 // Skip invisible 0x0 helper / webview host windows
-                if (wr.right - wr.left) <= 0 || (wr.bottom - wr.top) <= 0 {
-                    if IsIconic(hwnd) == 0 {
+                if ((wr.right - wr.left) <= 0 || (wr.bottom - wr.top) <= 0)
+                    && IsIconic(hwnd) == 0 {
                         return None;
                     }
-                }
             }
             let mut buf = vec![0u16; (len + 1) as usize];
             let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);

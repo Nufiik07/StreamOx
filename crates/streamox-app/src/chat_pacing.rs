@@ -10,8 +10,8 @@ use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use streamox_core::{ChatBadge, ChatPaceMode, ChatReadabilityConfig};
 
-pub const MAX_VISIBLE_CHAT: usize = 400;
-pub const MAX_PENDING_QUEUE: usize = 200;
+pub const MAX_VISIBLE_CHAT: usize = 150;
+pub const MAX_PENDING_QUEUE: usize = 150;
 const MAX_SEEN_USERS: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -206,7 +206,8 @@ impl ChatPacer {
             )
         });
         let is_sub_or_alert = item.badges.contains(&ChatBadge::Subscriber)
-            || item.id.starts_with("alert-");
+            || item.id.starts_with("alert-")
+            || item.highlight_kind.is_some();
         DisplayChatEntry {
             item,
             repeat_count: 1,
@@ -356,6 +357,9 @@ mod tests {
             timestamp_hm: "12:00".into(),
             received_at: Instant::now(),
             deleted: false,
+            highlight_kind: None,
+            highlight_badge: None,
+            sub_months: 0,
         }
     }
 

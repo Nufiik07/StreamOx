@@ -99,8 +99,10 @@ mod tests {
 
     #[test]
     fn muted_strip_meter_is_zero() {
-        let mut ch = AudioChannelConfig::default();
-        ch.muted = true;
+        let ch = AudioChannelConfig {
+            muted: true,
+            ..Default::default()
+        };
         assert_eq!(compute_strip_meter(&ch, true, 1.5, 0), 0.0);
     }
 }

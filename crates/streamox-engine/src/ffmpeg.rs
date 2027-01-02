@@ -1,3 +1,4 @@
+use crate::monitors::{gdigrab_desktop_args, list_monitors, resolve_monitor, MonitorInfo};
 use crate::progress::parse_ffmpeg_progress;
 use crate::wasapi_audio::{spawn_named_pipe_audio_feeder, AudioPipeFeederHandle, RealAudioEngine};
 use async_trait::async_trait;
@@ -43,6 +44,19 @@ pub fn build_ffmpeg_args_with_pipes(
     overlay_png: Option<&std::path::Path>,
     live_audio_pipe: Option<&str>,
 ) -> Vec<String> {
+    let monitors = list_monitors();
+    build_ffmpeg_args_for_monitors(config, encoder_override, overlay_png, live_audio_pipe, &monitors)
+}
+
+/// Pure, deterministic FFmpeg argument builder taking an explicit physical monitor list
+/// (used both in production via [`list_monitors`] and in multi-monitor unit tests).
+pub fn build_ffmpeg_args_for_monitors(
+    config: &AppConfig,
+    encoder_override: Option<EncoderKind>,
+    overlay_png: Option<&std::path::Path>,
+    live_audio_pipe: Option<&str>,
+    monitors: &[MonitorInfo],
+) -> Vec<String> {
     let encoder = encoder_override.unwrap_or(config.encoder);
     let (raw_w, raw_h) = config.resolution.dimensions();
     let w = (raw_w & !1).max(320);
@@ -54,15 +68,30 @@ pub fn build_ffmpeg_args_with_pipes(
 
     push(&["-hide_banner", "-loglevel", "info", "-stats", "-y"]);
 
-    // Video source
+    // Video source: ALWAYS bind gdigrab desktop capture to exact single-monitor physical bounds
+    // with clean, minimal input options strictly before `-i` (no `-thread_queue_size`, `-probesize`,
+    // or `-analyzeduration` on `gdigrab` so FFmpeg 9+ never rejects or warns on `desktop`).
     let mut next_idx: usize = 0;
     let gdi_video_idx = match config.capture_backend {
         CaptureBackend::GdiGrab => {
-            let target = match config.capture_window.trim() {
-                "" => "desktop".to_string(),
-                win => format!("title={win}"),
-            };
-            push(&["-f", "gdigrab", "-framerate", &fps.to_string(), "-draw_mouse", "1", "-i", &target]);
+            let win = config.capture_window.trim();
+            if win.is_empty() {
+                let mon = resolve_monitor(monitors, config.capture_monitor);
+                let gdi_args = gdigrab_desktop_args(fps, &mon);
+                let refs: Vec<&str> = gdi_args.iter().map(|s| s.as_str()).collect();
+                push(&refs);
+            } else {
+                push(&[
+                    "-f",
+                    "gdigrab",
+                    "-framerate",
+                    &fps.to_string(),
+                    "-draw_mouse",
+                    "1",
+                    "-i",
+                    &format!("title={win}"),
+                ]);
+            }
             let i = next_idx;
             next_idx += 1;
             Some(i)
@@ -119,7 +148,7 @@ pub fn build_ffmpeg_args_with_pipes(
             push(&[
                 "-filter_complex",
                 &format!(
-                    "[{vi}:v]scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
+                    "[{vi}:v]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]"
                 ),
                 "-map", "[vout]", "-map", &format!("{audio_idx}:a:0"),
             ]);
@@ -128,7 +157,7 @@ pub fn build_ffmpeg_args_with_pipes(
             push(&[
                 "-filter_complex",
                 &format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black[base];[{oi}:v]scale={w}:{h}[ov];[base][ov]overlay=0:0:shortest=0,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map", "[vout]", "-map", &format!("{audio_idx}:a:0"),
@@ -138,14 +167,14 @@ pub fn build_ffmpeg_args_with_pipes(
             let vi = gdi_video_idx.unwrap_or(0);
             push(&[
                 "-map", &format!("{vi}:v:0"), "-map", &format!("{audio_idx}:a:0"),
-                "-vf", &format!("scale={w}:{h}:flags=lanczos,format=yuv420p"),
+                "-vf", &format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p"),
             ]);
         }
         (CaptureBackend::DdaGrab, None) => {
             push(&[
                 "-filter_complex",
                 &format!(
-                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:flags=lanczos,format=yuv420p[vout]",
+                    "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p[vout]",
                     config.capture_monitor
                 ),
                 "-map", "[vout]", "-map", &format!("{audio_idx}:a:0"),
@@ -164,7 +193,7 @@ pub fn build_ffmpeg_args_with_pipes(
             "-c:v", "h264_qsv", "-preset", "veryfast", "-look_ahead", "0", "-profile:v", "high",
         ]),
         EncoderKind::X264 => push(&[
-            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "high",
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-threads", "4", "-profile:v", "high",
         ]),
     }
 
@@ -178,6 +207,7 @@ pub fn build_ffmpeg_args_with_pipes(
         "-maxrate", &format!("{bitrate}k"),
         "-bufsize", &format!("{}k", bitrate * 2),
         "-c:a", "aac", "-b:a", &format!("{audio_kbps}k"), "-ar", audio_out_rate, "-ac", "2",
+        "-max_muxing_queue_size", "128",
     ]);
 
     let targets = config.active_rtmp_targets();
@@ -217,7 +247,7 @@ pub fn redact_ffmpeg_args(args: &[String], config: &AppConfig) -> String {
     for arg in args {
         let mut clean = arg.clone();
         for s in &secrets {
-            clean = clean.replace(s, "********");
+            clean = clean.replace(s, "***");
         }
         out.push(' ');
         if clean.contains(' ') {
@@ -229,6 +259,20 @@ pub fn redact_ffmpeg_args(args: &[String], config: &AppConfig) -> String {
         }
     }
     out
+}
+
+/// Resolves the active `ffmpeg` executable path on PATH for diagnostic logging.
+pub fn resolve_ffmpeg_exe_display() -> String {
+    if let Ok(paths) = std::env::var("PATH") {
+        let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return cand.display().to_string();
+            }
+        }
+    }
+    "ffmpeg".to_string()
 }
 
 struct Inner {
@@ -348,10 +392,11 @@ impl Inner {
             _live_audio_feeder.as_ref().map(|h| h.pipe_path.as_str()),
         );
         self.bus.log(format!(
-            "Starting FFmpeg ({}, {}) -> {}",
+            "Starting FFmpeg ({}, {}) -> {} [exe: {}]",
             encoder.ffmpeg_codec(),
             config.active_destination_label(),
-            config.redacted_destination_summary()
+            config.redacted_destination_summary(),
+            resolve_ffmpeg_exe_display(),
         ));
         self.bus.log(format!("FFmpeg cmd: {}", redact_ffmpeg_args(&args, config)));
 
@@ -409,13 +454,13 @@ impl Inner {
                     let mut line = String::from_utf8_lossy(&cur).to_string();
                     cur.clear();
                     if !twitch_key.is_empty() {
-                        line = line.replace(&twitch_key, "********");
+                        line = line.replace(&twitch_key, "***");
                     }
                     if !kick_key.is_empty() {
-                        line = line.replace(&kick_key, "********");
+                        line = line.replace(&kick_key, "***");
                     }
                     if !youtube_key.is_empty() {
-                        line = line.replace(&youtube_key, "********");
+                        line = line.replace(&youtube_key, "***");
                     }
                     let mut st = this.stats.lock().unwrap().clone();
                     if parse_ffmpeg_progress(&line, &mut st) {
@@ -427,15 +472,12 @@ impl Inner {
                             this.set_state(StreamState::Live { test_mode });
                         }
                     } else {
-                        let lower = line.to_lowercase();
-                        if ["error", "failed", "could not", "unable", "invalid", "no such", "cannot", "not found", "refused", "denied", "unknown encoder"]
-                            .iter()
-                            .any(|k| lower.contains(k))
-                        {
-                            this.bus.log(format!("ffmpeg: {line}"));
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            this.bus.log(format!("ffmpeg: {trimmed}"));
                         }
                         tail.push(line);
-                        if tail.len() > 6 {
+                        if tail.len() > 8 {
                             tail.remove(0);
                         }
                     }
@@ -717,7 +759,11 @@ mod tests {
         );
         let j = args.join(" ");
         assert!(j.contains(r"-f s16le -ar 48000 -ac 2 -i \\.\pipe\streamox_audio_stream_live_42"));
-        assert!(!j.contains("-thread_queue_size"), "FFmpeg 9+ rejects -thread_queue_size on named pipes");
+        let pipe_tail = j.split("-f s16le").nth(1).unwrap_or("");
+        assert!(
+            !pipe_tail.contains("-thread_queue_size"),
+            "FFmpeg 9+ rejects -thread_queue_size on named pipe audio inputs"
+        );
         assert!(j.contains("-ar 48000 -ac 2"));
         assert!(!j.contains("anullsrc"));
 
@@ -725,7 +771,7 @@ mod tests {
         assert!(!redacted.contains("live_key"));
         assert!(!redacted.contains("kick_super_secret"));
         assert!(!redacted.contains("yt_super_secret"));
-        assert!(redacted.contains("********"));
+        assert!(redacted.contains("***"));
     }
 
     #[test]
@@ -776,5 +822,200 @@ mod tests {
         assert!(yt_s.ends_with("rtmp://a.rtmp.youtube.com/live2/yt_key_999"));
         assert!(!yt_s.contains("live2//yt_key_999"));
         assert!(!redact_ffmpeg_args(&yt, &c).contains("yt_key_999"));
+    }
+
+    #[test]
+    fn mixed_dual_monitor_streaming_bounds_and_negative_offsets() {
+        let monitors = vec![
+            MonitorInfo {
+                index: 0,
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+                device_name: r"\\.\DISPLAY1".into(),
+            },
+            MonitorInfo {
+                index: 1,
+                left: -1080,
+                top: -300,
+                width: 1080,
+                height: 1920,
+                is_primary: false,
+                device_name: r"\\.\DISPLAY2".into(),
+            },
+        ];
+
+        // Monitor 1 (Primary 1920x1080 at 0,0)
+        let mut c1 = cfg();
+        c1.capture_monitor = 0;
+        let a1 = build_ffmpeg_args_for_monitors(&c1, Some(EncoderKind::X264), None, None, &monitors);
+        let i1 = a1.iter().position(|x| x == "desktop").expect("desktop input");
+        assert_eq!(
+            &a1[i1 - 7..=i1],
+            &["-offset_x", "0", "-offset_y", "0", "-video_size", "1920x1080", "-i", "desktop"]
+        );
+
+        // Monitor 2 (Vertical 1080x1920 at -1080,-300)
+        let mut c2 = cfg();
+        c2.capture_monitor = 1;
+        let a2 = build_ffmpeg_args_for_monitors(&c2, Some(EncoderKind::X264), None, None, &monitors);
+        let i2 = a2.iter().position(|x| x == "desktop").expect("desktop input");
+        assert_eq!(
+            &a2[i2 - 7..=i2],
+            &["-offset_x", "-1080", "-offset_y", "-300", "-video_size", "1080x1920", "-i", "desktop"]
+        );
+
+        // Invalid monitor index falls back strictly to Primary, NEVER bare `-i desktop`
+        let mut c_bad = cfg();
+        c_bad.capture_monitor = 9;
+        let ab = build_ffmpeg_args_for_monitors(&c_bad, Some(EncoderKind::X264), None, None, &monitors);
+        let ib = ab.iter().position(|x| x == "desktop").expect("desktop input");
+        assert_eq!(
+            &ab[ib - 7..=ib],
+            &["-offset_x", "0", "-offset_y", "0", "-video_size", "1920x1080", "-i", "desktop"]
+        );
+    }
+
+    #[test]
+    fn low_ram_ffmpeg_streaming_args_for_nvenc_and_x264() {
+        let c = cfg();
+        let nv = build_ffmpeg_args(&c, Some(EncoderKind::Nvenc));
+        let nv_s = nv.join(" ");
+        assert!(
+            !nv_s.contains("-thread_queue_size"),
+            "gdigrab must NOT receive -thread_queue_size (Windows FFmpeg rejects it on desktop): {nv_s}"
+        );
+        assert!(
+            !nv_s.contains("-probesize") && !nv_s.contains("-analyzeduration"),
+            "gdigrab input options must stay clean and minimal: {nv_s}"
+        );
+        assert!(nv_s.contains("-rc-lookahead 0"), "missing NVENC -rc-lookahead 0: {nv_s}");
+        assert!(nv_s.contains("-max_muxing_queue_size 128"), "missing -max_muxing_queue_size 128: {nv_s}");
+
+        let x2 = build_ffmpeg_args(&c, Some(EncoderKind::X264));
+        let x2_s = x2.join(" ");
+        assert!(!x2_s.contains("-thread_queue_size"));
+        assert!(x2_s.contains("-tune zerolatency"));
+        assert!(x2_s.contains("-threads 4"));
+        assert!(x2_s.contains("-max_muxing_queue_size 128"));
+    }
+
+    #[test]
+    fn ffmpeg_all_input_options_strictly_precede_their_i_flag() {
+        let mut c = cfg();
+        c.composite_overlays_into_stream = true;
+        let ov_path = std::path::Path::new("overlay_compositor.png");
+        let args = build_ffmpeg_args_with_pipes(
+            &c,
+            Some(EncoderKind::Nvenc),
+            Some(ov_path),
+            Some(r"\\.\pipe\streamox_audio_live_test"),
+        );
+
+        let i_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tok)| if tok == "-i" { Some(idx) } else { None })
+            .collect();
+        assert_eq!(i_positions.len(), 3, "expected video + audio + overlay -i inputs: {args:?}");
+        let video_i = i_positions[0];
+        let audio_i = i_positions[1];
+        let ov_i = i_positions[2];
+        let output_start = ov_i + 2;
+
+        // Every input-only option for input 1 (gdigrab) must strictly precede video_i
+        for flag in ["-framerate", "-offset_x", "-offset_y", "-video_size", "-draw_mouse"] {
+            let pos = args[..video_i]
+                .iter()
+                .position(|t| t == flag)
+                .unwrap_or_else(|| panic!("expected {flag} strictly before first -i in {args:?}"));
+            assert!(pos < video_i);
+        }
+
+        // Input 2 (audio pipe) options must lie strictly between video_i+2 and audio_i
+        let audio_slice = &args[video_i + 2..audio_i];
+        assert!(audio_slice.windows(2).any(|w| w == ["-f", "s16le"]));
+        assert!(audio_slice.windows(2).any(|w| w == ["-ar", "48000"]));
+        assert!(audio_slice.windows(2).any(|w| w == ["-ac", "2"]));
+
+        // Input 3 (overlay PNG) options must lie strictly between audio_i+2 and ov_i
+        let ov_slice = &args[audio_i + 2..ov_i];
+        assert!(ov_slice.windows(2).any(|w| w == ["-loop", "1"]));
+
+        // Output section (after last -i) must NEVER contain input-only flags
+        let output_slice = &args[output_start..];
+        for forbidden in [
+            "-probesize",
+            "-analyzeduration",
+            "-thread_queue_size",
+            "-offset_x",
+            "-offset_y",
+            "-video_size",
+            "-draw_mouse",
+            "-loop",
+            "-i",
+        ] {
+            assert!(
+                !output_slice.iter().any(|t| t == forbidden),
+                "input-only flag {forbidden} leaked into output section: {output_slice:?}"
+            );
+        }
+        // And output muxer queue size must strictly be in the output section
+        assert!(output_slice.windows(2).any(|w| w == ["-max_muxing_queue_size", "128"]));
+        // Never emit -thread_queue_size on gdigrab or named pipes
+        assert!(!args.iter().any(|t| t == "-thread_queue_size"));
+    }
+
+    #[test]
+    #[ignore = "Live end-to-end test invoking real ffmpeg.exe against primary display -> NUL"]
+    fn live_test_a_real_ffmpeg_stream_3s_to_null() {
+        let mut c = AppConfig {
+            stream_key: "live_selftest_secret".into(),
+            bandwidth_test: false,
+            composite_overlays_into_stream: false,
+            fps: 30,
+            bitrate_kbps: 4500,
+            encoder: crate::detect_best_hardware_encoder(),
+            ..Default::default()
+        };
+        c.audio_device = None;
+        let mut args = build_ffmpeg_args_with_pipes(&c, Some(c.encoder), None, None);
+        // Replace final RTMP URL with Windows NUL sink and cap duration to 3s right before `-f flv`
+        let flv_pos = args
+            .iter()
+            .rposition(|t| t == "-f")
+            .expect("expected -f flv in production stream args");
+        args.pop(); // remove rtmp URL
+        args.push(if cfg!(windows) { "NUL".into() } else { "/dev/null".into() });
+        args.insert(flv_pos, "3".into());
+        args.insert(flv_pos, "-t".into());
+
+        println!("EXE: {}", resolve_ffmpeg_exe_display());
+        println!("SANITIZED STREAM CMD: {}", redact_ffmpeg_args(&args, &c));
+
+        let out = std::process::Command::new("ffmpeg")
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("failed to execute real ffmpeg.exe");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        println!("FFMPEG STREAM EXIT: {:?}", out.status.code());
+        println!("FFMPEG STREAM STDERR:\n{stderr}");
+
+        assert!(
+            out.status.success(),
+            "Real ffmpeg.exe stream failed (exit {:?}):\n{stderr}",
+            out.status.code()
+        );
+        assert!(
+            !stderr.contains("Invalid argument") && !stderr.contains("cannot be applied to input url"),
+            "Unexpected FFmpeg option error:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("frame="),
+            "Expected encoded frame progress in FFmpeg output:\n{stderr}"
+        );
     }
 }

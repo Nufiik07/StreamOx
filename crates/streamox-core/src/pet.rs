@@ -283,9 +283,11 @@ mod tests {
 
     #[test]
     fn pet_feed_pet_play_and_level_up_state_machine() {
-        let mut pet = PetState::default();
-        pet.hunger = 40.0;
-        pet.happiness = 50.0;
+        let mut pet = PetState {
+            hunger: 40.0,
+            happiness: 50.0,
+            ..Default::default()
+        };
         assert_eq!(pet.level, 1);
         assert_eq!(pet.xp_for_next_level(), 50);
 

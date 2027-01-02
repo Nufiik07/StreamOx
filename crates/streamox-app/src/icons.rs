@@ -56,6 +56,9 @@ pub enum Icon {
     Undock,
     MoreVertical,
     Pointer,
+    Trophy,
+    Headphones,
+    Bell,
 }
 
 #[inline]
@@ -568,6 +571,84 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 sp(c.x - r * 0.55, c.y - r * 0.82),
             ];
             painter.add(egui::Shape::line(pts, thin));
+        }
+        Icon::Trophy => {
+            // Crisp symmetrical vector trophy cup + handles + stem + base
+            let cup_top = c.y - r * 0.82;
+            let cup_mid = c.y + r * 0.08;
+            let cup_w = r * 0.56;
+            let cup_pts = vec![
+                sp(c.x - cup_w, cup_top),
+                sp(c.x + cup_w, cup_top),
+                sp(c.x + cup_w * 0.78, cup_mid),
+                sp(c.x + cup_w * 0.25, cup_mid + r * 0.24),
+                sp(c.x - cup_w * 0.25, cup_mid + r * 0.24),
+                sp(c.x - cup_w * 0.78, cup_mid),
+                sp(c.x - cup_w, cup_top),
+            ];
+            painter.add(egui::Shape::line(cup_pts, thin));
+            // Left & right handles
+            let lh = vec![
+                sp(c.x - cup_w, cup_top + r * 0.16),
+                sp(c.x - cup_w - r * 0.36, cup_top + r * 0.22),
+                sp(c.x - cup_w - r * 0.30, cup_mid - r * 0.06),
+                sp(c.x - cup_w * 0.78, cup_mid - r * 0.06),
+            ];
+            let rh = vec![
+                sp(c.x + cup_w, cup_top + r * 0.16),
+                sp(c.x + cup_w + r * 0.36, cup_top + r * 0.22),
+                sp(c.x + cup_w + r * 0.30, cup_mid - r * 0.06),
+                sp(c.x + cup_w * 0.78, cup_mid - r * 0.06),
+            ];
+            painter.add(egui::Shape::line(lh, thin));
+            painter.add(egui::Shape::line(rh, thin));
+            // Stem & pedestal base
+            painter.line_segment(
+                [sp(c.x, cup_mid + r * 0.24), sp(c.x, c.y + r * 0.76)],
+                thin,
+            );
+            painter.line_segment(
+                [sp(c.x - r * 0.52, c.y + r * 0.78), sp(c.x + r * 0.52, c.y + r * 0.78)],
+                st,
+            );
+        }
+        Icon::Headphones => {
+            // Crisp over-ear headphones arch + left & right earcups
+            let mut arch = Vec::with_capacity(13);
+            let ar = r * 0.86;
+            for i in 0..=12 {
+                let ang = std::f32::consts::PI + (i as f32 / 12.0) * std::f32::consts::PI;
+                arch.push(pos2(c.x + ar * ang.cos(), c.y + r * 0.08 + ar * ang.sin()));
+            }
+            painter.add(egui::Shape::line(arch, thin));
+            let l_cup = Rect::from_min_max(
+                pos2(c.x - r * 0.98, c.y + r * 0.02),
+                pos2(c.x - r * 0.50, c.y + r * 0.82),
+            );
+            let r_cup = Rect::from_min_max(
+                pos2(c.x + r * 0.50, c.y + r * 0.02),
+                pos2(c.x + r * 0.98, c.y + r * 0.82),
+            );
+            painter.rect_filled(l_cup, CornerRadius::same(2), color);
+            painter.rect_filled(r_cup, CornerRadius::same(2), color);
+        }
+        Icon::Bell => {
+            // Crisp notification bell dome + flared rim + clapper dot
+            let mut dome = Vec::with_capacity(9);
+            let br = r * 0.56;
+            for i in 0..=8 {
+                let ang = std::f32::consts::PI + (i as f32 / 8.0) * std::f32::consts::PI;
+                dome.push(pos2(c.x + br * ang.cos(), c.y - r * 0.14 + br * ang.sin()));
+            }
+            let mut body = vec![pos2(c.x - r * 0.78, c.y + r * 0.48)];
+            body.extend(dome);
+            body.push(pos2(c.x + r * 0.78, c.y + r * 0.48));
+            painter.add(egui::Shape::line(body, thin));
+            painter.line_segment(
+                [pos2(c.x - r * 0.85, c.y + r * 0.48), pos2(c.x + r * 0.85, c.y + r * 0.48)],
+                thin,
+            );
+            painter.circle_filled(pos2(c.x, c.y + r * 0.76), (r * 0.18).max(1.2), color);
         }
     }
 }

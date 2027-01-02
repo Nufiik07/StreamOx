@@ -1,0 +1,89 @@
+name: StreamOx Mobile APK Build
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-build.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build StreamOx Mobile APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Ensure valid Android project & desugaring
+        working-directory: mobile
+        run: |
+          if [ ! -f android/gradlew ]; then
+            if [ -f android/app/src/main/AndroidManifest.xml ]; then
+              cp android/app/src/main/AndroidManifest.xml /tmp/StreamOxAndroidManifest.xml
+            fi
+            flutter create --platforms=android --org dev.streamox --project-name streamox_mobile .
+            if [ -f /tmp/StreamOxAndroidManifest.xml ]; then
+              cp /tmp/StreamOxAndroidManifest.xml android/app/src/main/AndroidManifest.xml
+            fi
+          fi
+          python3 - <<'PY'
+          import pathlib, re
+          kts = pathlib.Path("android/app/build.gradle.kts")
+          if kts.exists():
+              txt = kts.read_text(encoding="utf-8")
+              txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 23", txt)
+              if "isCoreLibraryDesugaringEnabled" not in txt:
+                  txt = txt.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in txt:
+                  if "\ndependencies {" in txt:
+                      txt = txt.replace(
+                          "\ndependencies {",
+                          '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
+                          1,
+                      )
+                  else:
+                      txt += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+              kts.write_text(txt, encoding="utf-8")
+          PY
+
+      - name: Install dependencies & analyze
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+
+      - name: Build Android Release APK
+        working-directory: mobile
+        run: |
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk StreamOx-Mobile.apk
+
+      - name: Upload StreamOx-Mobile.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamOx-Mobile-APK
+          path: mobile/StreamOx-Mobile.apk
+          retention-days: 30

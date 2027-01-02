@@ -76,7 +76,7 @@ pub fn show_card(app: &mut StreamOxApp, ui: &mut egui::Ui) {
             .enumerate()
             .filter(|(_, c)| {
                 app.soundboard_category_filter
-                    .map_or(true, |cat| c.category == cat)
+                    .is_none_or(|cat| c.category == cat)
             })
             .map(|(i, _)| i)
             .collect();

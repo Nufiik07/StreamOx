@@ -5,7 +5,7 @@ use egui::{pos2, vec2, Align, Color32, CornerRadius, Layout, Margin, Rect, RichT
 use qrcode::QrCode;
 
 /// Paints a crisp scannable QR code directly with `egui::Painter` (zero external image files).
-fn paint_qr(ui: &mut egui::Ui, data: &str, size: f32) {
+pub fn paint_qr(ui: &mut egui::Ui, data: &str, size: f32) {
     let Ok(code) = QrCode::new(data.as_bytes()) else {
         ui.label(RichText::new("Failed to encode QR").color(LIVE_RED));
         return;

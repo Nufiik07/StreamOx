@@ -44,7 +44,7 @@ fn unescape_tag(v: &str) -> String {
     out
 }
 
-/// Parses Twitch IRCv3 `badges` tag (e.g. `broadcaster/1,moderator/1,subscriber/12`).
+/// Parses Twitch IRCv3 `badges` tag (e.g. `broadcaster/1,moderator/1,vip/1,subscriber/12`).
 pub fn parse_badges(raw: &str) -> Vec<ChatBadge> {
     let mut out = Vec::new();
     for entry in raw.split(',').filter(|s| !s.is_empty()) {
@@ -53,7 +53,11 @@ pub fn parse_badges(raw: &str) -> Vec<ChatBadge> {
             "broadcaster" => Some(ChatBadge::Broadcaster),
             "moderator" => Some(ChatBadge::Moderator),
             "vip" => Some(ChatBadge::Vip),
-            "subscriber" | "founder" => Some(ChatBadge::Subscriber),
+            "partner" => Some(ChatBadge::Verified),
+            "subscriber" => Some(ChatBadge::Subscriber),
+            "founder" => Some(ChatBadge::OgFounder),
+            "sub-gifter" | "sub-gift-leader" => Some(ChatBadge::SubGifter),
+            "staff" | "admin" | "global_mod" => Some(ChatBadge::Staff),
             _ => None,
         };
         if let Some(b) = badge {
@@ -121,7 +125,12 @@ pub fn parse_irc_line(line: &str) -> IrcMessage {
             let color = tags.get("color").filter(|s| !s.is_empty()).cloned();
             let id = tags.get("id").cloned().unwrap_or_default();
             let user_id = tags.get("user-id").cloned().unwrap_or_default();
-            let badges = tags.get("badges").map(|b| parse_badges(b)).unwrap_or_default();
+            let mut badges = tags.get("badges").map(|b| parse_badges(b)).unwrap_or_default();
+            if tags.get("first-msg").map(|v| v == "1").unwrap_or(false)
+                && !badges.contains(&ChatBadge::FirstTime)
+            {
+                badges.push(ChatBadge::FirstTime);
+            }
             let text = match text
                 .strip_prefix('\u{1}')
                 .and_then(|t| t.strip_prefix("ACTION "))
@@ -152,6 +161,21 @@ mod tests {
                 badges: vec![ChatBadge::Broadcaster, ChatBadge::Subscriber, ChatBadge::Vip],
                 text: "hello world".into(),
             }
+        );
+        // Full Twitch badge tag parsing including mod, verified partner, sub-gifter, founder, staff
+        let all_b = parse_badges("broadcaster/1,moderator/1,vip/1,partner/1,subscriber/12,sub-gifter/5,founder/0,staff/1");
+        assert_eq!(
+            all_b,
+            vec![
+                ChatBadge::Broadcaster,
+                ChatBadge::Moderator,
+                ChatBadge::Vip,
+                ChatBadge::Verified,
+                ChatBadge::Subscriber,
+                ChatBadge::SubGifter,
+                ChatBadge::OgFounder,
+                ChatBadge::Staff,
+            ]
         );
     }
 

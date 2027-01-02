@@ -47,7 +47,7 @@ pub fn format_youtube_chapters(chapters: &[TimelineChapter]) -> String {
         });
     }
 
-    if cleaned.first().map_or(true, |c| c.offset_secs > 0) {
+    if cleaned.first().is_none_or(|c| c.offset_secs > 0) {
         cleaned.insert(
             0,
             TimelineChapter {

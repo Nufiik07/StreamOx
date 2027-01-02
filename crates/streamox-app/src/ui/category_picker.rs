@@ -58,14 +58,13 @@ pub fn show_category_picker_button(
                     picked = Some(Some(app.cat_search_query.trim().to_string()));
                     ui.memory_mut(|m| m.close_popup());
                 }
-                if app.config.has_helix_credentials() {
-                    if tool_button(ui, "Twitch", app.cat_helix_loading)
+                if app.config.has_helix_credentials()
+                    && tool_button(ui, "Twitch", app.cat_helix_loading)
                         .on_hover_text("Search live Twitch Helix categories")
                         .clicked()
                     {
                         app.trigger_helix_category_search();
                     }
-                }
             });
 
             ui.add_space(5.0);
@@ -99,15 +98,14 @@ pub fn show_category_picker_button(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    if allow_keep_current {
-                        if ui
+                    if allow_keep_current
+                        && ui
                             .selectable_label(current_label.is_empty(), "(Keep current category)")
                             .clicked()
                         {
                             picked = Some(None);
                             ui.memory_mut(|m| m.close_popup());
                         }
-                    }
                     let q_trim = app.cat_search_query.trim().to_string();
                     if !q_trim.is_empty() && !results.iter().any(|r| r.eq_ignore_ascii_case(&q_trim)) {
                         if cta_button(

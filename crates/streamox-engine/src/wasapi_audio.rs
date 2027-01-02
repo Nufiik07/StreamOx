@@ -19,7 +19,7 @@ use crate::dsp::{
 };
 use crate::process_loopback::{run_process_loopback_worker, PROCESS_RING_CAP};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, StreamConfig};
+use cpal::{BufferSize, SampleFormat, StreamConfig};
 use rodio::Source;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -28,7 +28,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use streamox_core::AppConfig;
+use streamox_core::{AppConfig, AudioMonitorMode, ChatHighlightKind};
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -71,8 +71,11 @@ pub struct AudioDiagnostic {
     pub status_text: String,
     pub mic_stream_active: bool,
     pub desktop_stream_active: bool,
+    pub monitor_stream_active: bool,
+    pub desktop_feedback_guarded: bool,
     pub active_mic_name: String,
     pub active_desktop_name: String,
+    pub active_monitor_name: String,
 }
 
 impl Default for AudioDiagnostic {
@@ -86,8 +89,11 @@ impl Default for AudioDiagnostic {
             status_text: "Ready — click Test Mic".into(),
             mic_stream_active: false,
             desktop_stream_active: false,
+            monitor_stream_active: false,
+            desktop_feedback_guarded: false,
             active_mic_name: "System Default".into(),
             active_desktop_name: "System Default".into(),
+            active_monitor_name: "Default".into(),
         }
     }
 }
@@ -114,6 +120,7 @@ struct AppLoopbackSlot {
     gain_pct: f32,
     muted: bool,
     vod_track: bool,
+    monitor_mode: AudioMonitorMode,
 }
 
 impl Drop for AppLoopbackSlot {
@@ -130,19 +137,24 @@ impl Drop for AppLoopbackSlot {
 struct AudioEngineControl {
     mic_device: Option<String>,
     desktop_device: Option<String>,
+    monitor_device: Option<String>,
     mic_gain_pct: f32,
     mic_muted: bool,
     mic_vod: bool,
+    mic_monitor_mode: AudioMonitorMode,
     desktop_gain_pct: f32,
     desktop_muted: bool,
     desktop_vod: bool,
+    desktop_monitor_mode: AudioMonitorMode,
     soundboard_gain_pct: f32,
     soundboard_vod: bool,
     dsp: MicDspSettings,
-    mic_monitor_enabled: bool,
+    monitor_active: bool,
+    desktop_feedback_guarded: bool,
     mic_test_until: Option<Instant>,
     mic_test_peak_db: f32,
     device_generation: u64,
+    monitor_generation: u64,
 }
 
 impl Default for AudioEngineControl {
@@ -150,19 +162,105 @@ impl Default for AudioEngineControl {
         Self {
             mic_device: None,
             desktop_device: None,
+            monitor_device: None,
             mic_gain_pct: 100.0,
             mic_muted: false,
             mic_vod: true,
+            mic_monitor_mode: AudioMonitorMode::Off,
             desktop_gain_pct: 100.0,
             desktop_muted: false,
             desktop_vod: true,
+            desktop_monitor_mode: AudioMonitorMode::Off,
             soundboard_gain_pct: 100.0,
             soundboard_vod: true,
             dsp: MicDspSettings::default(),
-            mic_monitor_enabled: false,
+            monitor_active: false,
+            desktop_feedback_guarded: false,
             mic_test_until: None,
             mic_test_peak_db: FLOOR_DBFS,
             device_generation: 1,
+            monitor_generation: 1,
+        }
+    }
+}
+
+/// Detects whether monitoring `Desktop Audio` onto `monitoring_device` would cause an infinite
+/// acoustic/loopback feedback echo because both target the exact same Windows playback endpoint.
+pub fn is_desktop_monitor_feedback_loop(
+    desktop_device: Option<&str>,
+    monitoring_device: Option<&str>,
+    system_default_output: Option<&str>,
+) -> bool {
+    let norm = |opt: Option<&str>| -> Option<String> {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase())
+    };
+    let sys_def = norm(system_default_output);
+    let desk = norm(desktop_device).or_else(|| sys_def.clone());
+    let mon = norm(monitoring_device).or(sys_def);
+    match (desk, mon) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Returns `true` when at least one channel actively routes audio to the lazy WASAPI monitor worker.
+pub fn any_monitoring_active(
+    mic_mode: AudioMonitorMode,
+    desktop_mode: AudioMonitorMode,
+    desktop_feedback_blocked: bool,
+    app_modes: &[AudioMonitorMode],
+) -> bool {
+    mic_mode.sends_to_monitor()
+        || (desktop_mode.sends_to_monitor() && !desktop_feedback_blocked)
+        || app_modes.iter().any(|m| m.sends_to_monitor())
+}
+
+/// Pure, zero-allocation stereo channel router enforcing `AudioMonitorMode` semantics:
+/// - `Off`: adds post-fader signal to `stream_l/r` only.
+/// - `MonitorOnly`: adds post-fader signal to `monitor_l/r` only (muted from `stream_l/r`).
+/// - `MonitorAndOutput`: adds post-fader signal to BOTH `stream_l/r` and `monitor_l/r`.
+/// - When `feedback_blocked == true`, suppresses routing into `monitor_l/r` to prevent echo.
+#[allow(clippy::too_many_arguments)]
+pub fn route_channel_stereo(
+    mode: AudioMonitorMode,
+    muted: bool,
+    feedback_blocked: bool,
+    src_l: &[f32],
+    src_r: &[f32],
+    gain: f32,
+    stream_l: &mut [f32],
+    stream_r: &mut [f32],
+    monitor_l: &mut [f32],
+    monitor_r: &mut [f32],
+) {
+    if muted || gain <= 0.0 {
+        return;
+    }
+    let to_stream = mode.sends_to_output();
+    let to_monitor = mode.sends_to_monitor() && !feedback_blocked;
+    if !to_stream && !to_monitor {
+        return;
+    }
+    let n = src_l
+        .len()
+        .min(src_r.len())
+        .min(stream_l.len())
+        .min(stream_r.len())
+        .min(monitor_l.len())
+        .min(monitor_r.len());
+    for i in 0..n {
+        let sl = (src_l[i] * gain).clamp(-1.0, 1.0);
+        let sr = (src_r[i] * gain).clamp(-1.0, 1.0);
+        if to_stream {
+            stream_l[i] = (stream_l[i] + sl).clamp(-1.0, 1.0);
+            stream_r[i] = (stream_r[i] + sr).clamp(-1.0, 1.0);
+        }
+        if to_monitor {
+            monitor_l[i] = (monitor_l[i] + sl).clamp(-1.0, 1.0);
+            monitor_r[i] = (monitor_r[i] + sr).clamp(-1.0, 1.0);
         }
     }
 }
@@ -246,8 +344,9 @@ impl RealAudioEngine {
             Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
         let desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
-        let monitor_ring: Arc<Mutex<VecDeque<f32>>> =
-            Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 8)));
+        // Lazy stereo monitor ring: 0 initial capacity until at least one channel enables monitoring
+        let monitor_ring: Arc<Mutex<VecDeque<(f32, f32)>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
         let soundboard_queue: Arc<Mutex<VecDeque<f32>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_FRAME_SAMPLES * 32)));
         let subscribers: Arc<Mutex<Vec<PcmSubscriber>>> = Arc::new(Mutex::new(Vec::new()));
@@ -285,14 +384,15 @@ impl RealAudioEngine {
                 .spawn(move || desktop_loopback_loop(ctrl, ring, m, run));
         }
 
-        // 3. Optional Mic Monitor output playback worker
+        // 3. Lazy low-latency WASAPI Audio Monitor playback worker (opens ONLY when monitoring != Off)
         {
             let ctrl = control.clone();
             let mon = monitor_ring.clone();
+            let m = meters.clone();
             let run = running.clone();
             let _ = std::thread::Builder::new()
                 .name("streamox-wasapi-monitor".into())
-                .spawn(move || mic_monitor_loop(ctrl, mon, run));
+                .spawn(move || monitor_output_loop(ctrl, mon, m, run));
         }
 
         // 4. 48 kHz 10 ms Master Mixer + DSP + Metering + Named Pipe broadcast thread
@@ -323,24 +423,38 @@ impl RealAudioEngine {
         engine
     }
 
-    /// Synchronizes all mixer gains, mutes, VOD flags, DSP toggles, and device selections from `AppConfig`.
+    /// Synchronizes all mixer gains, mutes, VOD flags, monitor modes, DSP toggles, and device selections from `AppConfig`.
     pub fn sync_from_config(&self, cfg: &AppConfig) {
+        let sys_default_out = default_wasapi_output_name();
         let mut g = self.control.lock().unwrap();
         let dev_changed =
             g.mic_device != cfg.audio_device || g.desktop_device != cfg.desktop_audio_device;
+        let mon_dev_changed = g.monitor_device != cfg.monitoring_device_id;
         g.mic_device = cfg.audio_device.clone();
         g.desktop_device = cfg.desktop_audio_device.clone();
+        g.monitor_device = cfg.monitoring_device_id.clone();
         if dev_changed {
             g.device_generation = g.device_generation.wrapping_add(1);
         }
+        if mon_dev_changed {
+            g.monitor_generation = g.monitor_generation.wrapping_add(1);
+        }
 
-        // Extract Mic strip settings
+        // Extract Mic strip settings (honor legacy `cfg.mic_monitor_enabled` cleanly too)
         let mic_strip = cfg.audio_channels.iter().find(|c| c.id == "mic");
         g.mic_gain_pct = mic_strip.map(|c| c.gain_pct).unwrap_or(100.0);
         g.mic_muted = cfg.mic_muted || mic_strip.map(|c| c.muted).unwrap_or(false);
         g.mic_vod = mic_strip.map(|c| c.vod_track).unwrap_or(true);
+        let strip_mic_mon = mic_strip.map(|c| c.monitor_mode).unwrap_or(AudioMonitorMode::Off);
+        g.mic_monitor_mode = if strip_mic_mon != AudioMonitorMode::Off {
+            strip_mic_mon
+        } else if cfg.mic_monitor_enabled {
+            AudioMonitorMode::MonitorAndOutput
+        } else {
+            AudioMonitorMode::Off
+        };
 
-        // Global Desktop Audio strip settings
+        // Global Desktop Audio strip settings + Feedback Loop Guard
         let desk_strip = cfg.audio_channels.iter().find(|c| c.id == "desktop" || c.id == "game");
         g.desktop_gain_pct = desk_strip.map(|c| c.gain_pct).unwrap_or(100.0);
         g.desktop_muted = desk_strip.map(|c| c.muted).unwrap_or(false);
@@ -349,6 +463,29 @@ impl RealAudioEngine {
         } else {
             true
         };
+        g.desktop_monitor_mode = desk_strip
+            .map(|c| c.monitor_mode)
+            .unwrap_or(AudioMonitorMode::Off);
+        let feedback_loop = is_desktop_monitor_feedback_loop(
+            cfg.desktop_audio_device.as_deref(),
+            cfg.monitoring_device_id.as_deref(),
+            sys_default_out.as_deref(),
+        );
+        g.desktop_feedback_guarded =
+            g.desktop_monitor_mode.sends_to_monitor() && feedback_loop;
+
+        let app_modes: Vec<AudioMonitorMode> = cfg
+            .audio_channels
+            .iter()
+            .filter(|c| c.id != "mic" && c.id != "desktop")
+            .map(|c| c.monitor_mode)
+            .collect();
+        g.monitor_active = any_monitoring_active(
+            g.mic_monitor_mode,
+            g.desktop_monitor_mode,
+            feedback_loop,
+            &app_modes,
+        );
 
         g.dsp = MicDspSettings {
             ai_noise_cancel: cfg.mic_ai_noise_cancel,
@@ -357,8 +494,11 @@ impl RealAudioEngine {
             duck_release_ms: cfg.mic_duck_release_ms,
             limiter_enabled: cfg.mic_limiter_enabled,
         };
-        g.mic_monitor_enabled = cfg.mic_monitor_enabled;
+        let guarded_now = g.desktop_feedback_guarded;
         drop(g);
+        if let Ok(mut m) = self.meters.lock() {
+            m.diagnostic.desktop_feedback_guarded = guarded_now;
+        }
 
         // Reconcile per-application WASAPI Process Loopback workers lazily (0 threads when none configured)
         let mut wanted_ids: HashSet<String> = HashSet::new();
@@ -373,6 +513,7 @@ impl RealAudioEngine {
                 slot.gain_pct = ch.gain_pct;
                 slot.muted = ch.muted;
                 slot.vod_track = if cfg.vod_track_enabled { ch.vod_track } else { true };
+                slot.monitor_mode = ch.monitor_mode;
                 slot.target_pid.store(ch.target_pid, Ordering::Relaxed);
             } else {
                 let target_pid = Arc::new(AtomicU32::new(ch.target_pid));
@@ -400,6 +541,7 @@ impl RealAudioEngine {
                         gain_pct: ch.gain_pct,
                         muted: ch.muted,
                         vod_track: if cfg.vod_track_enabled { ch.vod_track } else { true },
+                        monitor_mode: ch.monitor_mode,
                     },
                 );
             }
@@ -514,6 +656,33 @@ impl RealAudioEngine {
         q.shrink_to_fit();
     }
 
+    /// Plays a short, clean pure-Rust synthesized notification chime (or optional custom `.wav`)
+    /// directly to the user's monitoring/playback device (never leaks into the FFmpeg stream mix).
+    pub fn play_highlight_ping(
+        &self,
+        kind: ChatHighlightKind,
+        volume: f32,
+        custom_wav_path: &str,
+    ) {
+        let vol = volume.clamp(0.0, 1.0);
+        if vol <= 0.005 {
+            return;
+        }
+        let target_dev = self.control.lock().unwrap().monitor_device.clone();
+        let custom_wav = custom_wav_path.trim().to_string();
+        let _ = std::thread::Builder::new()
+            .name("streamox-chat-ping".into())
+            .spawn(move || {
+                let pcm = if !custom_wav.is_empty() && Path::new(&custom_wav).exists() {
+                    decode_file_to_stereo_48k(Path::new(&custom_wav), vol)
+                        .unwrap_or_else(|_| synthesize_chime_stereo_48k(kind, vol))
+                } else {
+                    synthesize_chime_stereo_48k(kind, vol)
+                };
+                play_one_shot_stereo_48k(target_dev.as_deref(), &pcm);
+            });
+    }
+
     /// Reclaims idle queue capacity after streaming/recording stops.
     pub fn shrink_idle_buffers(&self) {
         {
@@ -551,6 +720,143 @@ impl RealAudioEngine {
 
     pub fn shutdown(&self) {
         self.running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Synthesizes a clean, pleasant 2-note notification chime (48 kHz interleaved stereo `f32`, ~260 ms)
+/// with distinct musical intervals for Donation, Kicks, Sub, Bits/SuperChat, and @Mention.
+pub fn synthesize_chime_stereo_48k(kind: ChatHighlightKind, volume: f32) -> Vec<f32> {
+    let vol = (volume.clamp(0.0, 1.0) * 0.35).clamp(0.0, 0.5);
+    let (f1, f2): (f32, f32) = match kind {
+        ChatHighlightKind::Donation => (880.0, 1318.5),       // Bright A5 -> E6
+        ChatHighlightKind::Kicks => (740.0, 1108.7),          // Snappy F#5 -> C#6
+        ChatHighlightKind::Subscription => (587.3, 880.0),    // Warm D5 -> A5
+        ChatHighlightKind::BitsOrSuperChat => (659.3, 987.8), // Crisp E5 -> B5
+        ChatHighlightKind::MentionOrQuestion => (523.3, 659.3), // Gentle C5 -> E5
+    };
+    let sr = AUDIO_SAMPLE_RATE as f32;
+    let total_frames = (AUDIO_SAMPLE_RATE as usize * 260) / 1000;
+    let split = total_frames * 42 / 100;
+    let mut out = Vec::with_capacity(total_frames * 2);
+    for i in 0..total_frames {
+        let (freq, local_t) = if i < split {
+            (f1, i as f32 / sr)
+        } else {
+            (f2, (i - split) as f32 / sr)
+        };
+        let env = (local_t * 95.0).min(1.0) * (-local_t * 14.0).exp();
+        let s = (2.0 * std::f32::consts::PI * freq * local_t).sin() * env * vol;
+        out.push(s);
+        out.push(s);
+    }
+    out
+}
+
+fn play_one_shot_stereo_48k(device_name: Option<&str>, interleaved_stereo_48k: &[f32]) {
+    if interleaved_stereo_48k.len() < 2 {
+        return;
+    }
+    let Some((device, _)) = find_output_device(device_name) else {
+        return;
+    };
+    let Ok(supported) = device.default_output_config() else {
+        return;
+    };
+    let channels = supported.channels().max(1) as usize;
+    let out_rate = supported.sample_rate().0.max(8000);
+    let sample_fmt = supported.sample_format();
+    let cfg: StreamConfig = supported.into();
+
+    let src_frames = interleaved_stereo_48k.len() / 2;
+    let dst_frames =
+        ((src_frames as f64) * (out_rate as f64 / AUDIO_SAMPLE_RATE as f64)).round() as usize;
+    let mut resampled: Vec<(f32, f32)> = Vec::with_capacity(dst_frames);
+    for df in 0..dst_frames {
+        let pos = df as f64 * (AUDIO_SAMPLE_RATE as f64 / out_rate as f64);
+        let i0 = (pos.floor() as usize).min(src_frames.saturating_sub(1));
+        let i1 = (i0 + 1).min(src_frames.saturating_sub(1));
+        let t = (pos - i0 as f64) as f32;
+        let l = interleaved_stereo_48k[i0 * 2]
+            + (interleaved_stereo_48k[i1 * 2] - interleaved_stereo_48k[i0 * 2]) * t;
+        let r = interleaved_stereo_48k[i0 * 2 + 1]
+            + (interleaved_stereo_48k[i1 * 2 + 1] - interleaved_stereo_48k[i0 * 2 + 1]) * t;
+        resampled.push((l, r));
+    }
+
+    let cursor = Arc::new(Mutex::new(0usize));
+    let done = Arc::new(AtomicBool::new(false));
+    let samples = Arc::new(resampled);
+    let cur_cb = cursor.clone();
+    let done_cb = done.clone();
+    let sam_cb = samples.clone();
+
+    let stream = match sample_fmt {
+        SampleFormat::F32 => device.build_output_stream(
+            &cfg,
+            move |out: &mut [f32], _| {
+                let mut idx = cur_cb.lock().unwrap();
+                let frames = out.len() / channels;
+                for f in 0..frames {
+                    let (l, r) = if *idx < sam_cb.len() {
+                        let p = sam_cb[*idx];
+                        *idx += 1;
+                        p
+                    } else {
+                        done_cb.store(true, Ordering::Relaxed);
+                        (0.0, 0.0)
+                    };
+                    if channels == 1 {
+                        out[f] = (l + r) * 0.5;
+                    } else {
+                        out[f * channels] = l;
+                        out[f * channels + 1] = r;
+                        for c in 2..channels {
+                            out[f * channels + c] = 0.0;
+                        }
+                    }
+                }
+            },
+            |_| {},
+            None,
+        ),
+        SampleFormat::I16 => device.build_output_stream(
+            &cfg,
+            move |out: &mut [i16], _| {
+                let mut idx = cur_cb.lock().unwrap();
+                let frames = out.len() / channels;
+                for f in 0..frames {
+                    let (l, r) = if *idx < sam_cb.len() {
+                        let p = sam_cb[*idx];
+                        *idx += 1;
+                        p
+                    } else {
+                        done_cb.store(true, Ordering::Relaxed);
+                        (0.0, 0.0)
+                    };
+                    if channels == 1 {
+                        out[f] = (((l + r) * 0.5).clamp(-1.0, 1.0) * 32767.0) as i16;
+                    } else {
+                        out[f * channels] = (l.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        out[f * channels + 1] = (r.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        for c in 2..channels {
+                            out[f * channels + c] = 0;
+                        }
+                    }
+                }
+            },
+            |_| {},
+            None,
+        ),
+        _ => return,
+    };
+
+    if let Ok(st) = stream {
+        if st.play().is_ok() {
+            let start = Instant::now();
+            while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_millis(600) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 }
 
@@ -1050,82 +1356,159 @@ fn desktop_loopback_loop(
     }
 }
 
-/// Optional real-time microphone monitoring playback loop (active only when `mic_monitor_enabled`).
-fn mic_monitor_loop(
+/// Lazy low-latency WASAPI Shared-Mode stereo monitor playback worker (~10–20 ms target buffer).
+/// Opens the Windows playback stream ONLY while at least one channel has `monitor_mode != Off`;
+/// closes and releases all buffers immediately when all channels return to `Off` (0% idle CPU/RAM).
+fn monitor_output_loop(
     control: Arc<Mutex<AudioEngineControl>>,
-    monitor_ring: Arc<Mutex<VecDeque<f32>>>,
+    monitor_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
+    meters: Arc<Mutex<AudioMeterSnapshot>>,
     running: Arc<AtomicBool>,
 ) {
     while running.load(Ordering::SeqCst) {
-        let enabled = control.lock().unwrap().mic_monitor_enabled;
+        let (enabled, target_dev, mon_gen) = {
+            let g = control.lock().unwrap();
+            (g.monitor_active, g.monitor_device.clone(), g.monitor_generation)
+        };
         if !enabled {
-            monitor_ring.lock().unwrap().clear();
+            {
+                let mut q = monitor_ring.lock().unwrap();
+                if !q.is_empty() || q.capacity() > 0 {
+                    q.clear();
+                    q.shrink_to_fit();
+                }
+            }
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.monitor_stream_active = false;
+            }
             std::thread::sleep(Duration::from_millis(120));
             continue;
         }
 
-        let Some((device, _)) = find_output_device(None) else {
-            std::thread::sleep(Duration::from_millis(500));
+        let Some((device, active_name)) = find_output_device(target_dev.as_deref()) else {
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.monitor_stream_active = false;
+                m.diagnostic.active_monitor_name = "No Playback Device".into();
+            }
+            std::thread::sleep(Duration::from_millis(400));
             continue;
         };
         let Ok(supported) = device.default_output_config() else {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(400));
             continue;
         };
 
         let channels = supported.channels().max(1) as usize;
+        let out_rate = supported.sample_rate().0.max(8000);
         let sample_fmt = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let ring_cb = monitor_ring.clone();
+        let base_cfg: StreamConfig = supported.into();
+        // Target ~10 ms low-latency shared-mode buffer; fall back to driver default if rejected
+        let low_lat_frames = (out_rate / 100).clamp(256, 960);
+        let low_lat_cfg = StreamConfig {
+            buffer_size: BufferSize::Fixed(low_lat_frames),
+            ..base_cfg.clone()
+        };
 
-        let err_fn = |_| {};
-        let stream_res = match sample_fmt {
-            SampleFormat::F32 => device.build_output_stream(
-                &config,
-                move |out: &mut [f32], _| {
-                    let mut q = ring_cb.lock().unwrap();
-                    let frames = out.len() / channels;
-                    for f in 0..frames {
-                        let s = q.pop_front().unwrap_or(0.0);
-                        for c in 0..channels {
-                            out[f * channels + c] = s;
+        let build_for_cfg = |cfg: &StreamConfig| {
+            let ring_cb = monitor_ring.clone();
+            let err_fn = |_| {};
+            // Linear step ratio for exact pitch if headset runs at 44.1 kHz instead of 48 kHz
+            let step = AUDIO_SAMPLE_RATE as f64 / out_rate as f64;
+            let mut frac_pos: f64 = 0.0;
+            let mut cur_sample = (0.0_f32, 0.0_f32);
+            let mut next_sample = (0.0_f32, 0.0_f32);
+            match sample_fmt {
+                SampleFormat::F32 => device.build_output_stream(
+                    cfg,
+                    move |out: &mut [f32], _| {
+                        let mut q = ring_cb.lock().unwrap();
+                        let frames = out.len() / channels;
+                        for f in 0..frames {
+                            let (l, r) = if out_rate == AUDIO_SAMPLE_RATE {
+                                q.pop_front().unwrap_or((0.0, 0.0))
+                            } else {
+                                while frac_pos >= 1.0 {
+                                    cur_sample = next_sample;
+                                    next_sample = q.pop_front().unwrap_or((0.0, 0.0));
+                                    frac_pos -= 1.0;
+                                }
+                                let t = frac_pos as f32;
+                                let l = cur_sample.0 + (next_sample.0 - cur_sample.0) * t;
+                                let r = cur_sample.1 + (next_sample.1 - cur_sample.1) * t;
+                                frac_pos += step;
+                                (l, r)
+                            };
+                            if channels == 1 {
+                                out[f] = ((l + r) * 0.5).clamp(-1.0, 1.0);
+                            } else {
+                                out[f * channels] = l.clamp(-1.0, 1.0);
+                                out[f * channels + 1] = r.clamp(-1.0, 1.0);
+                                for c in 2..channels {
+                                    out[f * channels + c] = 0.0;
+                                }
+                            }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            ),
-            SampleFormat::I16 => device.build_output_stream(
-                &config,
-                move |out: &mut [i16], _| {
-                    let mut q = ring_cb.lock().unwrap();
-                    let frames = out.len() / channels;
-                    for f in 0..frames {
-                        let s = (q.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) as i16;
-                        for c in 0..channels {
-                            out[f * channels + c] = s;
+                    },
+                    err_fn,
+                    None,
+                ),
+                SampleFormat::I16 => device.build_output_stream(
+                    cfg,
+                    move |out: &mut [i16], _| {
+                        let mut q = ring_cb.lock().unwrap();
+                        let frames = out.len() / channels;
+                        for f in 0..frames {
+                            let (l, r) = q.pop_front().unwrap_or((0.0, 0.0));
+                            let li = (l.clamp(-1.0, 1.0) * 32767.0) as i16;
+                            let ri = (r.clamp(-1.0, 1.0) * 32767.0) as i16;
+                            if channels == 1 {
+                                out[f] = (((l + r) * 0.5).clamp(-1.0, 1.0) * 32767.0) as i16;
+                            } else {
+                                out[f * channels] = li;
+                                out[f * channels + 1] = ri;
+                                for c in 2..channels {
+                                    out[f * channels + c] = 0;
+                                }
+                            }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            ),
-            _ => {
-                std::thread::sleep(Duration::from_millis(500));
-                continue;
+                    },
+                    err_fn,
+                    None,
+                ),
+                _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
             }
         };
 
-        let Ok(stream) = stream_res else {
-            std::thread::sleep(Duration::from_millis(500));
+        let Ok(stream) = build_for_cfg(&low_lat_cfg).or_else(|_| build_for_cfg(&base_cfg)) else {
+            if let Ok(mut m) = meters.lock() {
+                m.diagnostic.monitor_stream_active = false;
+            }
+            std::thread::sleep(Duration::from_millis(400));
             continue;
         };
-        let _ = stream.play();
+        if stream.play().is_err() {
+            std::thread::sleep(Duration::from_millis(400));
+            continue;
+        }
+        if let Ok(mut m) = meters.lock() {
+            m.diagnostic.monitor_stream_active = true;
+            m.diagnostic.active_monitor_name = active_name;
+        }
 
-        while running.load(Ordering::SeqCst) && control.lock().unwrap().mic_monitor_enabled {
-            std::thread::sleep(Duration::from_millis(80));
+        while running.load(Ordering::SeqCst) {
+            let (still_on, cur_gen) = {
+                let g = control.lock().unwrap();
+                (g.monitor_active, g.monitor_generation)
+            };
+            if !still_on || cur_gen != mon_gen {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
         }
         drop(stream);
+        if let Ok(mut m) = meters.lock() {
+            m.diagnostic.monitor_stream_active = false;
+        }
     }
 }
 
@@ -1191,7 +1574,7 @@ fn master_mixer_loop(
     control: Arc<Mutex<AudioEngineControl>>,
     mic_ring: Arc<Mutex<VecDeque<f32>>>,
     desktop_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
-    monitor_ring: Arc<Mutex<VecDeque<f32>>>,
+    monitor_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,
     app_loopbacks: Arc<Mutex<HashMap<String, AppLoopbackSlot>>>,
     soundboard_queue: Arc<Mutex<VecDeque<f32>>>,
     meters: Arc<Mutex<AudioMeterSnapshot>>,
@@ -1214,6 +1597,10 @@ fn master_mixer_loop(
     let mut app_live_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
     let mut app_vod_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
     let mut app_vod_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut mon_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut mon_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut dummy_stream_l = [0.0_f32; AUDIO_FRAME_SAMPLES];
+    let mut dummy_stream_r = [0.0_f32; AUDIO_FRAME_SAMPLES];
 
     while running.load(Ordering::SeqCst) {
         let now = Instant::now();
@@ -1291,15 +1678,42 @@ fn master_mixer_loop(
             (0.0, 1.0)
         };
 
-        // 5. Feed mic monitor output if enabled
-        if ctrl.mic_monitor_enabled && !ctrl.mic_muted {
-            let mut mon = monitor_ring.lock().unwrap();
-            let mg = (ctrl.mic_gain_pct / 100.0).clamp(0.0, 1.5);
-            for &s in &mic_frame {
-                mon.push_back((s * mg).clamp(-1.0, 1.0));
+        // 5. Route post-DSP Mic & Desktop channels into the stereo Monitor mix (respecting feedback-loop guard)
+        mon_l.fill(0.0);
+        mon_r.fill(0.0);
+        if ctrl.monitor_active {
+            if ctrl.mic_monitor_mode.sends_to_monitor() && !ctrl.mic_muted {
+                let mg = (ctrl.mic_gain_pct / 100.0).clamp(0.0, 1.5);
+                route_channel_stereo(
+                    AudioMonitorMode::MonitorOnly,
+                    false,
+                    false,
+                    &mic_frame,
+                    &mic_frame,
+                    mg,
+                    &mut dummy_stream_l,
+                    &mut dummy_stream_r,
+                    &mut mon_l,
+                    &mut mon_r,
+                );
             }
-            while mon.len() > AUDIO_FRAME_SAMPLES * 6 {
-                mon.pop_front();
+            if ctrl.desktop_monitor_mode.sends_to_monitor()
+                && !ctrl.desktop_muted
+                && !ctrl.desktop_feedback_guarded
+            {
+                let dg = (ctrl.desktop_gain_pct / 100.0).clamp(0.0, 1.5) * duck_linear;
+                route_channel_stereo(
+                    AudioMonitorMode::MonitorOnly,
+                    false,
+                    ctrl.desktop_feedback_guarded,
+                    &desk_l,
+                    &desk_r,
+                    dg,
+                    &mut dummy_stream_l,
+                    &mut dummy_stream_r,
+                    &mut mon_l,
+                    &mut mon_r,
+                );
             }
         }
 
@@ -1358,16 +1772,24 @@ fn master_mixer_loop(
                         (slot.gain_pct / 100.0).clamp(0.0, 1.5) * duck_linear
                     };
                     if got && g > 0.0 {
+                        let send_out = slot.monitor_mode.sends_to_output();
+                        let send_mon = ctrl.monitor_active && slot.monitor_mode.sends_to_monitor();
                         for i in 0..AUDIO_FRAME_SAMPLES {
                             let sl = (app_l_scratch[i] * g).clamp(-1.0, 1.0);
                             let sr = (app_r_scratch[i] * g).clamp(-1.0, 1.0);
                             app_l_scratch[i] = sl;
                             app_r_scratch[i] = sr;
-                            app_live_l[i] = (app_live_l[i] + sl).clamp(-1.0, 1.0);
-                            app_live_r[i] = (app_live_r[i] + sr).clamp(-1.0, 1.0);
-                            if slot.vod_track {
-                                app_vod_l[i] = (app_vod_l[i] + sl).clamp(-1.0, 1.0);
-                                app_vod_r[i] = (app_vod_r[i] + sr).clamp(-1.0, 1.0);
+                            if send_out {
+                                app_live_l[i] = (app_live_l[i] + sl).clamp(-1.0, 1.0);
+                                app_live_r[i] = (app_live_r[i] + sr).clamp(-1.0, 1.0);
+                                if slot.vod_track {
+                                    app_vod_l[i] = (app_vod_l[i] + sl).clamp(-1.0, 1.0);
+                                    app_vod_r[i] = (app_vod_r[i] + sr).clamp(-1.0, 1.0);
+                                }
+                            }
+                            if send_mon {
+                                mon_l[i] = (mon_l[i] + sl).clamp(-1.0, 1.0);
+                                mon_r[i] = (mon_r[i] + sr).clamp(-1.0, 1.0);
                             }
                         }
                     } else {
@@ -1382,18 +1804,32 @@ fn master_mixer_loop(
             }
         }
 
+        // 6c. Push low-latency stereo monitor frame (~20 ms max ring ceiling) ONLY when monitoring is active
+        if ctrl.monitor_active {
+            let mut mon = monitor_ring.lock().unwrap();
+            for i in 0..AUDIO_FRAME_SAMPLES {
+                mon.push_back((mon_l[i], mon_r[i]));
+            }
+            // Cap at 20 ms (960 frames @ 48 kHz) so voice monitoring stays ultra-responsive
+            while mon.len() > AUDIO_FRAME_SAMPLES * 2 {
+                mon.pop_front();
+            }
+        }
+
         // 7. Only allocate & serialize s16le PCM frames when FFmpeg stream/recording subscribers are active
         let has_subs = !subscribers.lock().unwrap().is_empty();
+        let mic_muted_for_stream = ctrl.mic_muted || !ctrl.mic_monitor_mode.sends_to_output();
+        let desk_muted_for_stream = ctrl.desktop_muted || !ctrl.desktop_monitor_mode.sends_to_output();
         let mixed = if has_subs {
             let mut mx = mix_stereo_frame(
                 &mic_frame,
                 ctrl.mic_gain_pct,
-                ctrl.mic_muted,
+                mic_muted_for_stream,
                 ctrl.mic_vod,
                 &desk_l,
                 &desk_r,
                 ctrl.desktop_gain_pct,
-                ctrl.desktop_muted,
+                desk_muted_for_stream,
                 ctrl.desktop_vod,
                 &sb_interleaved,
                 ctrl.soundboard_gain_pct,
@@ -1565,5 +2001,82 @@ mod tests {
         let m_loud = update_meter_state(ChannelMeterState::default(), &loud, &loud, true);
         assert!(m_loud.rms_l_norm > 0.5);
         assert!(m_loud.has_signal);
+    }
+
+    #[test]
+    fn audio_monitor_mode_routing_off_only_and_output() {
+        let src_l = [0.4_f32; 8];
+        let src_r = [0.2_f32; 8];
+
+        // 1. Off -> stream mix ONLY, monitor mix stays silent
+        let (mut sl, mut sr, mut ml, mut mr) = ([0.0; 8], [0.0; 8], [0.0; 8], [0.0; 8]);
+        route_channel_stereo(AudioMonitorMode::Off, false, false, &src_l, &src_r, 1.0, &mut sl, &mut sr, &mut ml, &mut mr);
+        assert!((sl[0] - 0.4).abs() < 1e-5 && (sr[0] - 0.2).abs() < 1e-5);
+        assert_eq!(ml[0], 0.0);
+        assert_eq!(mr[0], 0.0);
+
+        // 2. MonitorOnly -> monitor mix ONLY, stream mix stays silent
+        let (mut sl, mut sr, mut ml, mut mr) = ([0.0; 8], [0.0; 8], [0.0; 8], [0.0; 8]);
+        route_channel_stereo(AudioMonitorMode::MonitorOnly, false, false, &src_l, &src_r, 1.0, &mut sl, &mut sr, &mut ml, &mut mr);
+        assert_eq!(sl[0], 0.0);
+        assert_eq!(sr[0], 0.0);
+        assert!((ml[0] - 0.4).abs() < 1e-5 && (mr[0] - 0.2).abs() < 1e-5);
+
+        // 3. MonitorAndOutput -> BOTH stream mix AND monitor mix receive post-fader audio
+        let (mut sl, mut sr, mut ml, mut mr) = ([0.0; 8], [0.0; 8], [0.0; 8], [0.0; 8]);
+        route_channel_stereo(AudioMonitorMode::MonitorAndOutput, false, false, &src_l, &src_r, 0.5, &mut sl, &mut sr, &mut ml, &mut mr);
+        assert!((sl[0] - 0.2).abs() < 1e-5 && (sr[0] - 0.1).abs() < 1e-5);
+        assert!((ml[0] - 0.2).abs() < 1e-5 && (mr[0] - 0.1).abs() < 1e-5);
+
+        // 4. Muted channel sends to NEITHER stream nor monitor
+        let (mut sl, mut sr, mut ml, mut mr) = ([0.0; 8], [0.0; 8], [0.0; 8], [0.0; 8]);
+        route_channel_stereo(AudioMonitorMode::MonitorAndOutput, true, false, &src_l, &src_r, 1.0, &mut sl, &mut sr, &mut ml, &mut mr);
+        assert_eq!(sl[0], 0.0);
+        assert_eq!(ml[0], 0.0);
+    }
+
+    #[test]
+    fn desktop_feedback_loop_guard_detects_same_endpoint_and_allows_separate_headphones() {
+        // Both Default -> feedback loop detected!
+        assert!(is_desktop_monitor_feedback_loop(None, None, Some("Speakers (Realtek)")));
+        // Explicit Desktop matches Default Monitoring endpoint -> feedback loop detected!
+        assert!(is_desktop_monitor_feedback_loop(
+            Some("Speakers (Realtek)"),
+            None,
+            Some("speakers (realtek)")
+        ));
+        // Explicit same endpoint -> feedback loop detected!
+        assert!(is_desktop_monitor_feedback_loop(
+            Some("Headphones (USB)"),
+            Some("headphones (usb)"),
+            Some("Speakers (Realtek)")
+        ));
+        // Separate Headphones for monitoring vs Speakers for desktop -> SAFE!
+        assert!(!is_desktop_monitor_feedback_loop(
+            Some("Speakers (Realtek)"),
+            Some("Headphones (USB)"),
+            Some("Speakers (Realtek)")
+        ));
+
+        // When feedback_blocked = true, Desktop Audio MonitorAndOutput still goes to stream but NEVER echoes into monitor!
+        let src = [0.5_f32; 8];
+        let (mut sl, mut sr, mut ml, mut mr) = ([0.0; 8], [0.0; 8], [0.0; 8], [0.0; 8]);
+        route_channel_stereo(AudioMonitorMode::MonitorAndOutput, false, true, &src, &src, 1.0, &mut sl, &mut sr, &mut ml, &mut mr);
+        assert!((sl[0] - 0.5).abs() < 1e-5);
+        assert_eq!(ml[0], 0.0, "feedback guard must suppress monitor loopback");
+
+        // Lazy monitor worker stays OFF if the only monitored channel is feedback-blocked Desktop Audio
+        assert!(!any_monitoring_active(
+            AudioMonitorMode::Off,
+            AudioMonitorMode::MonitorAndOutput,
+            true,
+            &[]
+        ));
+        assert!(any_monitoring_active(
+            AudioMonitorMode::MonitorAndOutput,
+            AudioMonitorMode::Off,
+            true,
+            &[]
+        ));
     }
 }
